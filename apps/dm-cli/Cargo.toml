@@ -1,0 +1,17 @@
+[package]
+name = "dm-cli"
+description = "deploy-manager のコマンドライン（人・CI・AI が使う）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dm"
+path = "src/main.rs"
+
+[dependencies]
+dm-core.workspace = true
+dm-ops.workspace = true
+serde_json.workspace = true

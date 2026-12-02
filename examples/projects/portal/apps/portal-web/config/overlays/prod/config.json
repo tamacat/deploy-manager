@@ -1,0 +1,4 @@
+{
+  "api": { "baseUrl": "https://portal.example.com/api" },
+  "features": { "chat": true }
+}

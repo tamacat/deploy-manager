@@ -1,0 +1,16 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://example.com/vex/billing-web-api-2026-12",
+  "author": "billing team",
+  "timestamp": "2026-12-03T00:00:00Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": { "name": "CVE-2020-36518" },
+      "products": [ { "@id": "pkg:maven/com.example/billing-web-api" } ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "深くネストした JSON を受け付けない入力検証がある（サンプル）"
+    }
+  ]
+}

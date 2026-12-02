@@ -1,0 +1,5 @@
+# 請求システムの管理リポジトリ（サンプル）
+id = "billing"
+name = "請求システム"
+description = "Azure DevOps で開発し、CD 用に AWS CodeCommit へ反映する構成の例"
+environments = ["dev", "test", "stage", "prod"]

@@ -1,0 +1,4 @@
+name = "本番"
+production = true
+approvals = 2
+publish_roles = ["publisher-prod"]

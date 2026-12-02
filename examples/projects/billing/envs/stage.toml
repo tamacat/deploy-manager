@@ -1,0 +1,3 @@
+name = "ステージング"
+publish_roles = ["publisher-nonprod"]
+approvals = 1

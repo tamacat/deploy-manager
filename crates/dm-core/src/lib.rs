@@ -1,0 +1,17 @@
+//! deploy-manager のドメインモデル。
+//!
+//! - [`project`] — 管理リポジトリ（1 プロジェクト = 1 リポジトリ）の読み込みと検証
+//! - [`workspace`] — ツールを使う場所ごとの設定（登録したプロジェクト一覧、状態の保存先）
+//! - [`finding`] — 検出事項（脆弱性・更新候補・EOL など）の共通モデル
+//! - [`audit`] — 監査ログ（追記のみ、ハッシュチェーン）
+
+pub mod audit;
+pub mod error;
+pub mod finding;
+pub mod id;
+pub mod model;
+pub mod project;
+pub mod time;
+pub mod workspace;
+
+pub use error::{Error, Result};

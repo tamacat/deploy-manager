@@ -1,0 +1,20 @@
+# 設定キーの属性（docs/design.md 5.3）
+[keys."spring.datasource.url"]
+env_specific = true
+description = "環境ごとの DB"
+
+[keys."server.base-url"]
+env_specific = true
+
+[keys."logging.level.*"]
+env_specific = true
+
+[keys."spring.datasource.password"]
+secret = true
+
+[keys."payment.api-key"]
+secret = true
+
+[keys."feature.*"]
+must_equal = ["stage", "prod"]
+description = "stage で確認した機能フラグのまま本番へ出す"

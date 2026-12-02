@@ -1,0 +1,12 @@
+# ロールの割り当て（P1 で使う）
+[[assign]]
+principal = "group:billing-dev"
+roles = ["reader", "proposer", "publisher-nonprod"]
+
+[[assign]]
+principal = "group:billing-lead"
+roles = ["approver", "publisher-prod"]
+
+[[assign]]
+principal = "agent:*"
+roles = ["reader", "proposer"]

@@ -1,0 +1,4 @@
+[keys."DB_URL"]
+env_specific = true
+[keys."DB_PASSWORD"]
+secret = true

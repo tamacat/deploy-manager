@@ -1,0 +1,13 @@
+[package]
+name = "dm-mcp"
+description = "deploy-manager の MCP サーバ（stdio）。AI に公開する操作だけをツールとして出す"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dm-core.workspace = true
+dm-ops.workspace = true
+serde_json.workspace = true

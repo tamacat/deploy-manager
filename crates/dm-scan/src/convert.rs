@@ -1,0 +1,264 @@
+//! software-update-checker-cli の JSON（`--format json`）を Finding に変換する。
+//!
+//! CLI の出力形式に依存するのはこのファイルだけにする（docs/adr/0006）。
+//! 将来の項目追加に耐えるよう、型付きの構造体ではなく `serde_json::Value` から必要な項目だけを読む。
+//! 確認済みの版: 0.3.2（`tests/fixtures/suc-0.3.2-npm.json`）。
+
+use dm_core::finding::*;
+use dm_core::id::stable_id;
+use serde_json::Value;
+
+/// 変換の文脈（どのプロジェクト・App・リポジトリ・入力ファイルの結果か）。
+pub struct Context<'a> {
+    pub project: &'a str,
+    pub app: &'a str,
+    pub repo: &'a str,
+    pub source: &'a str,
+    pub detected_at: &'a str,
+}
+
+/// 変換結果。
+#[derive(Debug, Clone, Default)]
+pub struct Converted {
+    pub tool: String,
+    pub components: usize,
+    pub findings: Vec<Finding>,
+    pub warnings: Vec<String>,
+}
+
+fn s(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn strings(v: &Value, key: &str) -> Vec<String> {
+    v.get(key)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+fn component(v: &Value) -> ComponentRef {
+    ComponentRef {
+        ecosystem: s(v, "ecosystem").unwrap_or_else(|| "other".into()),
+        group: s(v, "group"),
+        name: s(v, "name").unwrap_or_default(),
+        version: s(v, "version"),
+        purl: s(v, "purl"),
+        direct: v.get("direct").and_then(Value::as_bool),
+    }
+}
+
+fn fix(v: Option<&Value>) -> Option<FixRef> {
+    let v = v.filter(|v| v.is_object())?;
+    let f = FixRef { in_series: s(v, "inSeries"), in_major: s(v, "inMajor"), minimum: s(v, "minimum") };
+    (f != FixRef::default()).then_some(f)
+}
+
+fn component_key(c: &ComponentRef) -> String {
+    c.purl.clone().unwrap_or_else(|| format!("{}@{}", c.display_name(), c.version.as_deref().unwrap_or("")))
+}
+
+fn label(c: &ComponentRef) -> String {
+    match &c.version {
+        Some(v) => format!("{} {v}", c.display_name()),
+        None => c.display_name(),
+    }
+}
+
+pub fn convert(doc: &Value, ctx: &Context) -> Result<Converted, String> {
+    let tool_v = doc.get("tool").ok_or("tool がありません（software-update-checker-cli の JSON ではないようです）")?;
+    let tool = format!(
+        "{}-cli {}",
+        s(tool_v, "name").unwrap_or_else(|| "software-update-checker".into()),
+        s(tool_v, "version").unwrap_or_else(|| "?".into())
+    );
+    let mut out = Converted { tool: tool.clone(), ..Default::default() };
+    out.warnings = doc.get("input").map(|i| strings(i, "warnings")).unwrap_or_default();
+    let components = doc.get("components").and_then(Value::as_array).cloned().unwrap_or_default();
+    out.components = components.len();
+
+    let base = |kind: FindingKind,
+                severity: Severity,
+                kev: bool,
+                epss: Option<f64>,
+                title: String,
+                c: ComponentRef,
+                extra: &str| Finding {
+        id: stable_id("F", &[ctx.project, ctx.app, ctx.repo, ctx.source, kind.as_str(), &component_key(&c), extra]),
+        kind,
+        severity,
+        priority: priority(kind, severity, kev, epss),
+        title,
+        project: ctx.project.into(),
+        app: ctx.app.into(),
+        repo: ctx.repo.into(),
+        source: ctx.source.into(),
+        component: c,
+        vulnerability: None,
+        fix: None,
+        latest: None,
+        update_kind: None,
+        detected_by: tool.clone(),
+        detected_at: ctx.detected_at.into(),
+    };
+
+    for f in doc.get("findings").and_then(Value::as_array).into_iter().flatten() {
+        let c = component(f.get("component").unwrap_or(&Value::Null));
+        match f.get("type").and_then(Value::as_str) {
+            Some("vulnerability") => {
+                let v = f.get("vulnerability").unwrap_or(&Value::Null);
+                let id = s(v, "id").unwrap_or_default();
+                let malicious = v.get("malicious").and_then(Value::as_bool).unwrap_or(false) || id.starts_with("MAL-");
+                let kev = v.get("kev").is_some_and(|k| !k.is_null());
+                let epss = v.get("epss").and_then(|e| e.get("score")).and_then(Value::as_f64);
+                let (kind, severity) = if malicious {
+                    (FindingKind::Malicious, Severity::Critical)
+                } else {
+                    (
+                        FindingKind::Vulnerability,
+                        s(v, "severity").and_then(|x| Severity::parse(&x)).unwrap_or(Severity::Unknown),
+                    )
+                };
+                let vuln = VulnRef {
+                    id: id.clone(),
+                    aliases: strings(v, "aliases"),
+                    summary: s(v, "summary"),
+                    cvss: v.get("score").and_then(Value::as_f64),
+                    kev,
+                    epss,
+                    fixed_versions: strings(v, "fixedVersions"),
+                    url: s(v, "url"),
+                };
+                let mut title = format!("{} {}", label(&c), vuln.cve().unwrap_or(&id));
+                if let Some(sum) = &vuln.summary {
+                    title.push_str(&format!(": {sum}"));
+                }
+                let mut finding = base(kind, severity, kev, epss, title, c, &id);
+                finding.vulnerability = Some(vuln);
+                finding.fix = fix(f.get("fix"));
+                out.findings.push(finding);
+            }
+            Some("eol") => {
+                let product = s(f, "product").unwrap_or_default();
+                let cycle = s(f, "cycle").unwrap_or_default();
+                let since =
+                    f.get("eolFrom").and_then(Value::as_str).map(|d| format!("（{d} から）")).unwrap_or_default();
+                let title = format!("{} はサポート終了: {product} {cycle}{since}", label(&c));
+                out.findings.push(base(
+                    FindingKind::Eol,
+                    Severity::Medium,
+                    false,
+                    None,
+                    title,
+                    c,
+                    &format!("{product}/{cycle}"),
+                ));
+            }
+            Some("deprecated") => {
+                let reason = s(f, "reason").unwrap_or_default();
+                let title = format!("{} は非推奨: {reason}", label(&c));
+                out.findings.push(base(FindingKind::Deprecated, Severity::Low, false, None, title, c, ""));
+            }
+            Some(other) => out.warnings.push(format!("未対応の finding の種類 {other:?} を無視しました")),
+            None => out.warnings.push("type の無い finding を無視しました".into()),
+        }
+    }
+
+    // 更新候補（直接依存のみ。判定できないものも含める）
+    for comp in &components {
+        let c = component(comp);
+        if c.direct == Some(false) {
+            continue;
+        }
+        let Some(version) = comp.get("check").and_then(|ch| ch.get("version")).filter(|v| v.is_object()) else {
+            continue;
+        };
+        let kind = s(version, "updateKind").unwrap_or_default();
+        if !matches!(kind.as_str(), "patch" | "minor" | "major") {
+            continue;
+        }
+        let latest = match kind.as_str() {
+            "patch" => s(version, "latestInMinor"),
+            "minor" => s(version, "latestInMajor"),
+            _ => s(version, "latest"),
+        }
+        .or_else(|| s(version, "latest"));
+        let title = format!("{} → {}（{kind}）", label(&c), latest.as_deref().unwrap_or("?"));
+        let mut finding = base(FindingKind::Outdated, Severity::Info, false, None, title, c, "");
+        finding.latest = latest;
+        finding.update_kind = Some(kind);
+        out.findings.push(finding);
+    }
+
+    out.findings.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.title.cmp(&b.title)));
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> Context<'static> {
+        Context {
+            project: "portal",
+            app: "portal-web",
+            repo: "web",
+            source: "package-lock.json",
+            detected_at: "2026-12-03T00:00:00Z",
+        }
+    }
+
+    #[test]
+    fn converts_recorded_output() {
+        let doc: Value = serde_json::from_str(include_str!("../tests/fixtures/suc-0.3.2-npm.json")).unwrap();
+        let out = convert(&doc, &ctx()).unwrap();
+        assert_eq!(out.tool, "software-update-checker-cli 0.3.2");
+        assert_eq!(out.components, 2);
+        let vulns: Vec<&Finding> = out.findings.iter().filter(|f| f.kind == FindingKind::Vulnerability).collect();
+        assert_eq!(vulns.len(), 7);
+        // 先頭は critical の minimist（優先度順）
+        let first = &out.findings[0];
+        assert_eq!(first.component.name, "minimist");
+        assert_eq!(first.severity, Severity::Critical);
+        assert_eq!(first.vulnerability.as_ref().unwrap().cve(), Some("CVE-2021-44906"));
+        assert_eq!(first.fix.as_ref().unwrap().minimum.as_deref(), Some("1.2.6"));
+        assert!(first.title.starts_with("minimist 1.2.0 CVE-2021-44906"), "{}", first.title);
+        // 更新候補は優先度が最も低い
+        let outdated: Vec<&Finding> = out.findings.iter().filter(|f| f.kind == FindingKind::Outdated).collect();
+        assert!(!outdated.is_empty());
+        assert!(out.findings.last().unwrap().kind == FindingKind::Outdated);
+        let lodash = outdated.iter().find(|f| f.component.name == "lodash").unwrap();
+        assert_eq!(lodash.update_kind.as_deref(), Some("minor"));
+        // ID は安定で、一意
+        let again = convert(&doc, &ctx()).unwrap();
+        assert_eq!(out.findings[0].id, again.findings[0].id);
+        let ids: std::collections::BTreeSet<&str> = out.findings.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids.len(), out.findings.len());
+    }
+
+    #[test]
+    fn handles_malicious_eol_and_unknown_types() {
+        let doc = serde_json::json!({
+            "tool": {"name": "software-update-checker", "version": "9.9.9"},
+            "findings": [
+                {"type": "vulnerability", "component": {"ecosystem": "npm", "name": "evil", "version": "1.0.0"},
+                 "vulnerability": {"id": "MAL-2025-1", "aliases": [], "severity": "unknown", "malicious": true}},
+                {"type": "vulnerability", "component": {"ecosystem": "maven", "group": "org.apache.logging.log4j", "name": "log4j-core", "version": "2.14.1"},
+                 "vulnerability": {"id": "GHSA-jfh8-c2jp-5v3q", "aliases": ["CVE-2021-44228"], "severity": "critical", "score": 10.0,
+                                   "kev": {"cve": "CVE-2021-44228"}, "epss": {"score": 0.94}}},
+                {"type": "eol", "component": {"ecosystem": "maven", "name": "tomcat", "version": "8.5.0"},
+                 "product": "tomcat", "cycle": "8.5", "eolFrom": "2024-03-31"},
+                {"type": "something-new", "component": {"name": "x"}}
+            ],
+            "components": []
+        });
+        let out = convert(&doc, &ctx()).unwrap();
+        let kinds: Vec<FindingKind> = out.findings.iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, [FindingKind::Malicious, FindingKind::Vulnerability, FindingKind::Eol]);
+        assert!(out.findings[1].vulnerability.as_ref().unwrap().kev);
+        assert!(out.findings[1].title.contains("org.apache.logging.log4j:log4j-core 2.14.1 CVE-2021-44228"));
+        assert!(out.findings[2].title.contains("2024-03-31"));
+        assert_eq!(out.warnings.len(), 1);
+        assert!(convert(&serde_json::json!({}), &ctx()).is_err());
+    }
+}

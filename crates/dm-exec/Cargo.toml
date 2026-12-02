@@ -1,0 +1,12 @@
+[package]
+name = "dm-exec"
+description = "外部ツールの子プロセス実行（版固定・チェックサム検証・タイムアウト・環境変数の制限）。docs/adr/0002"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dm-core.workspace = true
+serde.workspace = true

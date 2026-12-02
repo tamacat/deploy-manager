@@ -1,0 +1,18 @@
+name = "請求 API"
+description = "請求書の発行 API（Java / Maven）"
+
+[[repo]]
+id = "api"
+role = "source"
+branch = "main"
+updater = "maven"
+remotes = [
+  { name = "origin", forge = "azdo-main", path = "billing/_git/web-api", primary = true },
+]
+
+[[repo]]
+id = "api-delivery"
+role = "deploy"
+remotes = [
+  { name = "aws", forge = "codecommit-tokyo", path = "billing-web-api-delivery", primary = true },
+]

@@ -1,0 +1,13 @@
+[package]
+name = "dm-git"
+description = "system git の呼び出し（作業コピーの状態、履歴、clone / fetch）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dm-core.workspace = true
+dm-exec.workspace = true
+serde.workspace = true

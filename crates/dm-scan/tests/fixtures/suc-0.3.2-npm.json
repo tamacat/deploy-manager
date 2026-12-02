@@ -1,0 +1,586 @@
+{
+  "components": [
+    {
+      "check": {
+        "componentId": "npm:lodash@4.17.15",
+        "eol": null,
+        "errors": [],
+        "fix": {
+          "inMajor": "4.18.0",
+          "inSeries": null,
+          "minimum": "4.18.0",
+          "unfixed": []
+        },
+        "licenses": [
+          "MIT"
+        ],
+        "supplyChain": null,
+        "version": {
+          "currentNotFound": false,
+          "currentPublishedAt": "2019-07-19T02:28:46Z",
+          "deprecated": null,
+          "lastReleaseAt": "2026-04-01T21:01:20Z",
+          "latest": "4.18.1",
+          "latestInMajor": "4.18.1",
+          "latestInMinor": "4.17.23",
+          "latestPublishedAt": "2026-04-01T21:01:20Z",
+          "series": [
+            {
+              "isCurrent": false,
+              "latest": "4.18.1",
+              "publishedAt": "2026-04-01T21:01:20Z",
+              "series": "4.18"
+            },
+            {
+              "isCurrent": true,
+              "latest": "4.17.23",
+              "publishedAt": "2026-01-21T17:29:52Z",
+              "series": "4.17"
+            }
+          ],
+          "stale": false,
+          "updateKind": "minor"
+        },
+        "vulnerabilities": [
+          {
+            "aliases": [
+              "CVE-2021-23337"
+            ],
+            "epss": {
+              "cve": "CVE-2021-23337",
+              "date": "2026-12-02",
+              "percentile": 0.97576,
+              "score": 0.20608
+            },
+            "fixedVersions": [
+              "4.17.21"
+            ],
+            "id": "GHSA-35jh-r3h4-6jhm",
+            "kev": null,
+            "malicious": false,
+            "published": "2021-05-06T16:05:51Z",
+            "score": 7.2,
+            "severity": "high",
+            "summary": "Command Injection in lodash",
+            "url": "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm"
+          },
+          {
+            "aliases": [
+              "CVE-2020-8203"
+            ],
+            "epss": {
+              "cve": "CVE-2020-8203",
+              "date": "2026-12-02",
+              "percentile": 0.92688,
+              "score": 0.05213
+            },
+            "fixedVersions": [
+              "4.17.19"
+            ],
+            "id": "GHSA-p6mc-m468-83gw",
+            "kev": null,
+            "malicious": false,
+            "published": "2020-07-15T19:15:48Z",
+            "score": 7.4,
+            "severity": "high",
+            "summary": "Prototype Pollution in lodash",
+            "url": "https://osv.dev/vulnerability/GHSA-p6mc-m468-83gw"
+          },
+          {
+            "aliases": [
+              "CVE-2026-4800"
+            ],
+            "epss": {
+              "cve": "CVE-2026-4800",
+              "date": "2026-12-02",
+              "percentile": 0.88001,
+              "score": 0.03067
+            },
+            "fixedVersions": [
+              "4.18.0"
+            ],
+            "id": "GHSA-r5fr-rjxr-66jc",
+            "kev": null,
+            "malicious": false,
+            "published": "2026-04-01T23:51:12Z",
+            "score": 8.1,
+            "severity": "high",
+            "summary": "lodash vulnerable to Code Injection via `_.template` imports key names",
+            "url": "https://osv.dev/vulnerability/GHSA-r5fr-rjxr-66jc"
+          },
+          {
+            "aliases": [
+              "CVE-2020-28500"
+            ],
+            "epss": {
+              "cve": "CVE-2020-28500",
+              "date": "2026-12-02",
+              "percentile": 0.94576,
+              "score": 0.07424
+            },
+            "fixedVersions": [
+              "4.17.21"
+            ],
+            "id": "GHSA-29mw-wpgm-hmr9",
+            "kev": null,
+            "malicious": false,
+            "published": "2022-01-06T20:30:46Z",
+            "score": 5.3,
+            "severity": "medium",
+            "summary": "Regular Expression Denial of Service (ReDoS) in lodash",
+            "url": "https://osv.dev/vulnerability/GHSA-29mw-wpgm-hmr9"
+          },
+          {
+            "aliases": [
+              "CVE-2025-13465"
+            ],
+            "epss": {
+              "cve": "CVE-2025-13465",
+              "date": "2026-12-02",
+              "percentile": 0.79433,
+              "score": 0.01823
+            },
+            "fixedVersions": [
+              "4.17.23"
+            ],
+            "id": "GHSA-xxjr-mmjv-4gpg",
+            "kev": null,
+            "malicious": false,
+            "published": "2026-01-21T23:01:22Z",
+            "score": 6.5,
+            "severity": "medium",
+            "summary": "Lodash has Prototype Pollution Vulnerability in `_.unset`, `_.omit`, and `_.pullAt` functions",
+            "url": "https://osv.dev/vulnerability/GHSA-xxjr-mmjv-4gpg"
+          }
+        ]
+      },
+      "dependencies": [],
+      "direct": true,
+      "ecosystem": "npm",
+      "group": null,
+      "id": "npm:lodash@4.17.15",
+      "licenses": [],
+      "name": "lodash",
+      "notes": [],
+      "purl": "pkg:npm/lodash@4.17.15",
+      "scope": null,
+      "version": "4.17.15"
+    },
+    {
+      "check": {
+        "componentId": "npm:minimist@1.2.0",
+        "eol": null,
+        "errors": [],
+        "fix": {
+          "inMajor": "1.2.6",
+          "inSeries": "1.2.6",
+          "minimum": "1.2.6",
+          "unfixed": []
+        },
+        "licenses": [
+          "MIT"
+        ],
+        "supplyChain": null,
+        "version": {
+          "currentNotFound": false,
+          "currentPublishedAt": "2015-08-24T13:56:27Z",
+          "deprecated": null,
+          "lastReleaseAt": "2023-02-25T06:18:06Z",
+          "latest": "1.2.8",
+          "latestInMajor": "1.2.8",
+          "latestInMinor": "1.2.8",
+          "latestPublishedAt": "2023-02-09T20:59:49Z",
+          "series": [
+            {
+              "isCurrent": true,
+              "latest": "1.2.8",
+              "publishedAt": "2023-02-09T20:59:49Z",
+              "series": "1.2"
+            }
+          ],
+          "stale": true,
+          "updateKind": "patch"
+        },
+        "vulnerabilities": [
+          {
+            "aliases": [
+              "CVE-2021-44906"
+            ],
+            "epss": {
+              "cve": "CVE-2021-44906",
+              "date": "2026-12-02",
+              "percentile": 0.91841,
+              "score": 0.04581
+            },
+            "fixedVersions": [
+              "0.2.4",
+              "1.2.6"
+            ],
+            "id": "GHSA-xvch-5gv4-984h",
+            "kev": null,
+            "malicious": false,
+            "published": "2022-03-18T00:01:09Z",
+            "score": 9.8,
+            "severity": "critical",
+            "summary": "Prototype Pollution in minimist",
+            "url": "https://osv.dev/vulnerability/GHSA-xvch-5gv4-984h"
+          },
+          {
+            "aliases": [
+              "CVE-2020-7598"
+            ],
+            "epss": {
+              "cve": "CVE-2020-7598",
+              "date": "2026-12-02",
+              "percentile": 0.80641,
+              "score": 0.01931
+            },
+            "fixedVersions": [
+              "0.2.1",
+              "1.2.3"
+            ],
+            "id": "GHSA-vh95-rmgr-6w4m",
+            "kev": null,
+            "malicious": false,
+            "published": "2020-04-03T21:48:32Z",
+            "score": 5.6,
+            "severity": "medium",
+            "summary": "Prototype Pollution in minimist",
+            "url": "https://osv.dev/vulnerability/GHSA-vh95-rmgr-6w4m"
+          }
+        ]
+      },
+      "dependencies": [],
+      "direct": true,
+      "ecosystem": "npm",
+      "group": null,
+      "id": "npm:minimist@1.2.0",
+      "licenses": [],
+      "name": "minimist",
+      "notes": [],
+      "purl": "pkg:npm/minimist@1.2.0",
+      "scope": null,
+      "version": "1.2.0"
+    }
+  ],
+  "findings": [
+    {
+      "component": {
+        "direct": true,
+        "ecosystem": "npm",
+        "group": null,
+        "id": "npm:minimist@1.2.0",
+        "name": "minimist",
+        "purl": "pkg:npm/minimist@1.2.0",
+        "version": "1.2.0"
+      },
+      "failing": true,
+      "fix": {
+        "inMajor": "1.2.6",
+        "inSeries": "1.2.6",
+        "minimum": "1.2.6",
+        "unfixed": []
+      },
+      "matchedRules": [
+        "critical"
+      ],
+      "type": "vulnerability",
+      "vulnerability": {
+        "aliases": [
+          "CVE-2021-44906"
+        ],
+        "epss": {
+          "cve": "CVE-2021-44906",
+          "date": "2026-12-02",
+          "percentile": 0.91841,
+          "score": 0.04581
+        },
+        "fixedVersions": [
+          "0.2.4",
+          "1.2.6"
+        ],
+        "id": "GHSA-xvch-5gv4-984h",
+        "kev": null,
+        "malicious": false,
+        "published": "2022-03-18T00:01:09Z",
+        "score": 9.8,
+        "severity": "critical",
+        "summary": "Prototype Pollution in minimist",
+        "url": "https://osv.dev/vulnerability/GHSA-xvch-5gv4-984h"
+      }
+    },
+    {
+      "component": {
+        "direct": true,
+        "ecosystem": "npm",
+        "group": null,
+        "id": "npm:lodash@4.17.15",
+        "name": "lodash",
+        "purl": "pkg:npm/lodash@4.17.15",
+        "version": "4.17.15"
+      },
+      "failing": false,
+      "fix": {
+        "inMajor": "4.18.0",
+        "inSeries": null,
+        "minimum": "4.18.0",
+        "unfixed": []
+      },
+      "matchedRules": [],
+      "type": "vulnerability",
+      "vulnerability": {
+        "aliases": [
+          "CVE-2021-23337"
+        ],
+        "epss": {
+          "cve": "CVE-2021-23337",
+          "date": "2026-12-02",
+          "percentile": 0.97576,
+          "score": 0.20608
+        },
+        "fixedVersions": [
+          "4.17.21"
+        ],
+        "id": "GHSA-35jh-r3h4-6jhm",
+        "kev": null,
+        "malicious": false,
+        "published": "2021-05-06T16:05:51Z",
+        "score": 7.2,
+        "severity": "high",
+        "summary": "Command Injection in lodash",
+        "url": "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm"
+      }
+    },
+    {
+      "component": {
+        "direct": true,
+        "ecosystem": "npm",
+        "group": null,
+        "id": "npm:lodash@4.17.15",
+        "name": "lodash",
+        "purl": "pkg:npm/lodash@4.17.15",
+        "version": "4.17.15"
+      },
+      "failing": false,
+      "fix": {
+        "inMajor": "4.18.0",
+        "inSeries": null,
+        "minimum": "4.18.0",
+        "unfixed": []
+      },
+      "matchedRules": [],
+      "type": "vulnerability",
+      "vulnerability": {
+        "aliases": [
+          "CVE-2020-8203"
+        ],
+        "epss": {
+          "cve": "CVE-2020-8203",
+          "date": "2026-12-02",
+          "percentile": 0.92688,
+          "score": 0.05213
+        },
+        "fixedVersions": [
+          "4.17.19"
+        ],
+        "id": "GHSA-p6mc-m468-83gw",
+        "kev": null,
+        "malicious": false,
+        "published": "2020-07-15T19:15:48Z",
+        "score": 7.4,
+        "severity": "high",
+        "summary": "Prototype Pollution in lodash",
+        "url": "https://osv.dev/vulnerability/GHSA-p6mc-m468-83gw"
+      }
+    },
+    {
+      "component": {
+        "direct": true,
+        "ecosystem": "npm",
+        "group": null,
+        "id": "npm:lodash@4.17.15",
+        "name": "lodash",
+        "purl": "pkg:npm/lodash@4.17.15",
+        "version": "4.17.15"
+      },
+      "failing": false,
+      "fix": {
+        "inMajor": "4.18.0",
+        "inSeries": null,
+        "minimum": "4.18.0",
+        "unfixed": []
+      },
+      "matchedRules": [],
+      "type": "vulnerability",
+      "vulnerability": {
+        "aliases": [
+          "CVE-2026-4800"
+        ],
+        "epss": {
+          "cve": "CVE-2026-4800",
+          "date": "2026-12-02",
+          "percentile": 0.88001,
+          "score": 0.03067
+        },
+        "fixedVersions": [
+          "4.18.0"
+        ],
+        "id": "GHSA-r5fr-rjxr-66jc",
+        "kev": null,
+        "malicious": false,
+        "published": "2026-04-01T23:51:12Z",
+        "score": 8.1,
+        "severity": "high",
+        "summary": "lodash vulnerable to Code Injection via `_.template` imports key names",
+        "url": "https://osv.dev/vulnerability/GHSA-r5fr-rjxr-66jc"
+      }
+    },
+    {
+      "component": {
+        "direct": true,
+        "ecosystem": "npm",
+        "group": null,
+        "id": "npm:lodash@4.17.15",
+        "name": "lodash",
+        "purl": "pkg:npm/lodash@4.17.15",
+        "version": "4.17.15"
+      },
+      "failing": false,
+      "fix": {
+        "inMajor": "4.18.0",
+        "inSeries": null,
+        "minimum": "4.18.0",
+        "unfixed": []
+      },
+      "matchedRules": [],
+      "type": "vulnerability",
+      "vulnerability": {
+        "aliases": [
+          "CVE-2020-28500"
+        ],
+        "epss": {
+          "cve": "CVE-2020-28500",
+          "date": "2026-12-02",
+          "percentile": 0.94576,
+          "score": 0.07424
+        },
+        "fixedVersions": [
+          "4.17.21"
+        ],
+        "id": "GHSA-29mw-wpgm-hmr9",
+        "kev": null,
+        "malicious": false,
+        "published": "2022-01-06T20:30:46Z",
+        "score": 5.3,
+        "severity": "medium",
+        "summary": "Regular Expression Denial of Service (ReDoS) in lodash",
+        "url": "https://osv.dev/vulnerability/GHSA-29mw-wpgm-hmr9"
+      }
+    },
+    {
+      "component": {
+        "direct": true,
+        "ecosystem": "npm",
+        "group": null,
+        "id": "npm:lodash@4.17.15",
+        "name": "lodash",
+        "purl": "pkg:npm/lodash@4.17.15",
+        "version": "4.17.15"
+      },
+      "failing": false,
+      "fix": {
+        "inMajor": "4.18.0",
+        "inSeries": null,
+        "minimum": "4.18.0",
+        "unfixed": []
+      },
+      "matchedRules": [],
+      "type": "vulnerability",
+      "vulnerability": {
+        "aliases": [
+          "CVE-2025-13465"
+        ],
+        "epss": {
+          "cve": "CVE-2025-13465",
+          "date": "2026-12-02",
+          "percentile": 0.79433,
+          "score": 0.01823
+        },
+        "fixedVersions": [
+          "4.17.23"
+        ],
+        "id": "GHSA-xxjr-mmjv-4gpg",
+        "kev": null,
+        "malicious": false,
+        "published": "2026-01-21T23:01:22Z",
+        "score": 6.5,
+        "severity": "medium",
+        "summary": "Lodash has Prototype Pollution Vulnerability in `_.unset`, `_.omit`, and `_.pullAt` functions",
+        "url": "https://osv.dev/vulnerability/GHSA-xxjr-mmjv-4gpg"
+      }
+    },
+    {
+      "component": {
+        "direct": true,
+        "ecosystem": "npm",
+        "group": null,
+        "id": "npm:minimist@1.2.0",
+        "name": "minimist",
+        "purl": "pkg:npm/minimist@1.2.0",
+        "version": "1.2.0"
+      },
+      "failing": false,
+      "fix": {
+        "inMajor": "1.2.6",
+        "inSeries": "1.2.6",
+        "minimum": "1.2.6",
+        "unfixed": []
+      },
+      "matchedRules": [],
+      "type": "vulnerability",
+      "vulnerability": {
+        "aliases": [
+          "CVE-2020-7598"
+        ],
+        "epss": {
+          "cve": "CVE-2020-7598",
+          "date": "2026-12-02",
+          "percentile": 0.80641,
+          "score": 0.01931
+        },
+        "fixedVersions": [
+          "0.2.1",
+          "1.2.3"
+        ],
+        "id": "GHSA-vh95-rmgr-6w4m",
+        "kev": null,
+        "malicious": false,
+        "published": "2020-04-03T21:48:32Z",
+        "score": 5.6,
+        "severity": "medium",
+        "summary": "Prototype Pollution in minimist",
+        "url": "https://osv.dev/vulnerability/GHSA-vh95-rmgr-6w4m"
+      }
+    }
+  ],
+  "input": {
+    "format": "npm-package-lock",
+    "path": "package-lock.json",
+    "projectName": "portal-web@1.0.0",
+    "warnings": []
+  },
+  "summary": {
+    "components": 2,
+    "failOn": [
+      "malicious",
+      "kev",
+      "critical"
+    ],
+    "failing": 1,
+    "findings": 7
+  },
+  "tool": {
+    "name": "software-update-checker",
+    "version": "0.3.2"
+  }
+}

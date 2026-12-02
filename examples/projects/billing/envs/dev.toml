@@ -1,0 +1,2 @@
+name = "開発"
+publish_roles = ["publisher-nonprod"]

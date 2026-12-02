@@ -1,0 +1,41 @@
+# deploy-manager の Cargo workspace。
+# 依存クレートは最小限にする（docs/adr/0001, 0002）。追加するときは理由を docs に残す。
+[workspace]
+resolver = "3"
+members = [
+    "crates/dm-core",
+    "crates/dm-config",
+    "crates/dm-exec",
+    "crates/dm-scan",
+    "crates/dm-git",
+    "crates/dm-forge",
+    "crates/dm-ops",
+    "apps/dm-cli",
+    "apps/dm-mcp",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse", "display"] }
+sha2 = "0.10"
+
+dm-core = { path = "crates/dm-core" }
+dm-config = { path = "crates/dm-config" }
+dm-exec = { path = "crates/dm-exec" }
+dm-scan = { path = "crates/dm-scan" }
+dm-git = { path = "crates/dm-git" }
+dm-forge = { path = "crates/dm-forge" }
+dm-ops = { path = "crates/dm-ops" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

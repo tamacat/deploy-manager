@@ -1,0 +1,14 @@
+[package]
+name = "dm-config"
+description = "環境ごとの設定の重ね合わせ（base + overlay）、キー属性、環境差分（docs/design.md 5.3）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dm-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true

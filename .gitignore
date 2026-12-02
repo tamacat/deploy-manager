@@ -1,0 +1,3 @@
+/target
+# ワークスペースの状態（clone、スキャン結果、監査ログ）。examples で生成される
+/examples/state/

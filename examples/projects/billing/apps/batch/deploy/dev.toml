@@ -1,0 +1,4 @@
+[target]
+repo = "batch"
+mode = "branch"
+branch = "release/dev"

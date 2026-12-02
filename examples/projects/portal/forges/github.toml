@@ -1,0 +1,2 @@
+kind = "github"
+auth = { method = "github-app" }

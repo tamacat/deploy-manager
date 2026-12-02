@@ -1,0 +1,4 @@
+# 顧客ポータルの管理リポジトリ（サンプル）
+id = "portal"
+name = "顧客ポータル"
+environments = ["dev", "prod"]

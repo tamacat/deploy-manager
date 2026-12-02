@@ -1,0 +1,452 @@
+//! 管理リポジトリの読み込みと検証（docs/design.md 5.1、docs/adr/0007-project-hierarchy.md）。
+//!
+//! ```text
+//! <管理リポジトリ>/
+//!   project.toml
+//!   envs/<env>.toml
+//!   forges/<forge-id>.toml
+//!   clouds/<cloud-id>.toml
+//!   roles.toml
+//!   apps/<app>/app.toml
+//!   apps/<app>/deploy/<env>.toml
+//!   apps/<app>/config.schema.toml
+//!   apps/<app>/config/base/
+//!   apps/<app>/config/overlays/<env>/
+//! ```
+//!
+//! 形式の誤り（TOML の構文、未知のキー）は読み込みエラーにする。
+//! 参照の不整合（存在しない環境・Forge など）は [`Issue`] として集め、読み込み自体は続ける。
+
+use crate::error::{Error, Result};
+use crate::id::is_valid_id;
+use crate::model::*;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// 検証で見つかった問題。
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    /// `error` / `warning`
+    pub level: &'static str,
+    /// 管理リポジトリからの相対パス
+    pub location: String,
+    pub message: String,
+}
+
+impl Issue {
+    fn error(location: impl Into<String>, message: impl Into<String>) -> Self {
+        Self { level: "error", location: location.into(), message: message.into() }
+    }
+    fn warning(location: impl Into<String>, message: impl Into<String>) -> Self {
+        Self { level: "warning", location: location.into(), message: message.into() }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Env {
+    pub id: String,
+    pub def: EnvFile,
+}
+
+#[derive(Debug, Clone)]
+pub struct App {
+    pub id: String,
+    /// `apps/<app>/` の絶対パス
+    pub dir: PathBuf,
+    pub def: AppFile,
+    /// 環境 ID → Deployment
+    pub deploys: BTreeMap<String, DeployFile>,
+    pub schema: SchemaFile,
+    /// この App が存在する環境（プロジェクトの環境の順序に並べたもの）
+    pub envs: Vec<String>,
+}
+
+impl App {
+    pub fn repo(&self, id: &str) -> Option<&RepoDef> {
+        self.def.repos.iter().find(|r| r.id == id)
+    }
+    pub fn display_name(&self) -> &str {
+        self.def.name.as_deref().unwrap_or(&self.id)
+    }
+    pub fn config_base_dir(&self) -> PathBuf {
+        self.dir.join("config").join("base")
+    }
+    /// 環境の設定 overlay のディレクトリ（Deployment の `overlay` を反映）。
+    pub fn config_overlay_dir(&self, env: &str) -> PathBuf {
+        let name = self.deploys.get(env).and_then(|d| d.overlay.as_deref()).unwrap_or(env);
+        self.dir.join("config").join("overlays").join(name)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Project {
+    /// 管理リポジトリの絶対パス
+    pub root: PathBuf,
+    pub def: ProjectFile,
+    /// `environments` の順
+    pub envs: Vec<Env>,
+    pub forges: BTreeMap<String, ForgeFile>,
+    pub clouds: BTreeMap<String, CloudFile>,
+    /// `roles.toml`（P0 では読み込むだけ）
+    pub roles: Option<toml::Table>,
+    /// ID の順
+    pub apps: Vec<App>,
+    pub issues: Vec<Issue>,
+}
+
+impl Project {
+    pub fn id(&self) -> &str {
+        &self.def.id
+    }
+    pub fn app(&self, id: &str) -> Result<&App> {
+        self.apps
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or_else(|| Error::not_found(format!("プロジェクト {} に App {id} はありません", self.id())))
+    }
+    pub fn env(&self, id: &str) -> Result<&Env> {
+        self.envs
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| Error::not_found(format!("プロジェクト {} に環境 {id} はありません", self.id())))
+    }
+    pub fn has_errors(&self) -> bool {
+        self.issues.iter().any(|i| i.level == "error")
+    }
+
+    /// 管理リポジトリを読み込む。
+    pub fn load(root: &Path) -> Result<Project> {
+        let root = fs::canonicalize(root).map_err(|e| Error::io_at(root, e))?;
+        let root = strip_verbatim(root);
+        let mut issues = Vec::new();
+
+        let def: ProjectFile = read_toml(&root, "project.toml")?;
+        if !is_valid_id(&def.id) {
+            issues.push(Issue::error(
+                "project.toml",
+                format!("プロジェクト ID {:?} は使えません（英小文字・数字・-・_）", def.id),
+            ));
+        }
+        if def.environments.is_empty() {
+            issues.push(Issue::error("project.toml", "environments に環境が 1 つもありません"));
+        }
+
+        // 環境
+        let env_files: BTreeMap<String, EnvFile> = read_dir_tomls(&root, "envs")?;
+        let mut envs = Vec::new();
+        let mut seen = BTreeSet::new();
+        for id in &def.environments {
+            if !is_valid_id(id) {
+                issues.push(Issue::error("project.toml", format!("環境 ID {id:?} は使えません")));
+            }
+            if !seen.insert(id.clone()) {
+                issues.push(Issue::error("project.toml", format!("環境 {id} が重複しています")));
+                continue;
+            }
+            envs.push(Env { id: id.clone(), def: env_files.get(id).cloned().unwrap_or_default() });
+        }
+        for id in env_files.keys() {
+            if !seen.contains(id) {
+                issues.push(Issue::error(
+                    format!("envs/{id}.toml"),
+                    format!("環境 {id} は project.toml の environments にありません"),
+                ));
+            }
+        }
+        for e in &envs {
+            if e.def.production && e.def.approvals == 0 {
+                issues.push(Issue::warning(
+                    format!("envs/{}.toml", e.id),
+                    "本番環境なのに approvals が 0 です（人の承認なしで publish できます）",
+                ));
+            }
+        }
+
+        // 接続
+        let forges: BTreeMap<String, ForgeFile> = read_dir_tomls(&root, "forges")?;
+        for (id, f) in &forges {
+            let loc = format!("forges/{id}.toml");
+            if !is_valid_id(id) {
+                issues.push(Issue::error(&loc, format!("Forge ID {id:?} は使えません")));
+            }
+            if f.kind == ForgeKind::Codecommit && f.region.is_none() {
+                issues.push(Issue::error(&loc, "codecommit には region が必要です"));
+            }
+            if matches!(f.kind, ForgeKind::AzureDevops | ForgeKind::Gitlab | ForgeKind::Gitea) && f.base_url.is_none() {
+                issues.push(Issue::error(&loc, format!("{} には base_url が必要です", f.kind.as_str())));
+            }
+        }
+        let clouds: BTreeMap<String, CloudFile> = read_dir_tomls(&root, "clouds")?;
+        let roles = read_optional_toml::<toml::Table>(&root, "roles.toml")?;
+
+        // App
+        let env_ids: Vec<String> = envs.iter().map(|e| e.id.clone()).collect();
+        let mut apps = Vec::new();
+        for (id, dir) in list_dirs(&root.join("apps"))? {
+            if !dir.join("app.toml").is_file() {
+                continue;
+            }
+            apps.push(load_app(&root, &id, &dir, &env_ids, &forges, &mut issues)?);
+        }
+
+        Ok(Project { root, def, envs, forges, clouds, roles, apps, issues })
+    }
+}
+
+fn load_app(
+    root: &Path,
+    id: &str,
+    dir: &Path,
+    env_ids: &[String],
+    forges: &BTreeMap<String, ForgeFile>,
+    issues: &mut Vec<Issue>,
+) -> Result<App> {
+    let rel = format!("apps/{id}");
+    if !is_valid_id(id) {
+        issues.push(Issue::error(&rel, format!("App ID {id:?} は使えません")));
+    }
+    let def: AppFile = read_toml(root, &format!("{rel}/app.toml"))?;
+
+    // 存在する環境（プロジェクトの順序に並べる）
+    let envs: Vec<String> = match &def.envs {
+        None => env_ids.to_vec(),
+        Some(list) => {
+            for e in list {
+                if !env_ids.contains(e) {
+                    issues
+                        .push(Issue::error(format!("{rel}/app.toml"), format!("環境 {e} はプロジェクトにありません")));
+                }
+            }
+            env_ids.iter().filter(|e| list.contains(e)).cloned().collect()
+        }
+    };
+
+    // リポジトリ
+    let mut repo_ids = BTreeSet::new();
+    for r in &def.repos {
+        let loc = format!("{rel}/app.toml#repo.{}", r.id);
+        if !is_valid_id(&r.id) {
+            issues.push(Issue::error(&loc, format!("リポジトリ ID {:?} は使えません", r.id)));
+        }
+        if !repo_ids.insert(r.id.clone()) {
+            issues.push(Issue::error(&loc, format!("リポジトリ {} が重複しています", r.id)));
+        }
+        let mut names = BTreeSet::new();
+        for rm in &r.remotes {
+            if !names.insert(rm.name.clone()) {
+                issues.push(Issue::error(&loc, format!("リモート名 {} が重複しています", rm.name)));
+            }
+            if !forges.contains_key(&rm.forge) {
+                issues.push(Issue::error(
+                    &loc,
+                    format!("Forge 接続 {} がありません（forges/{}.toml）", rm.forge, rm.forge),
+                ));
+            }
+        }
+        let primaries = r.remotes.iter().filter(|rm| rm.primary).count();
+        if primaries > 1 {
+            issues.push(Issue::error(&loc, "primary のリモートが複数あります"));
+        } else if primaries == 0 && r.remotes.len() > 1 {
+            issues.push(Issue::warning(&loc, "リモートが複数あるのに primary がありません（先頭を正とします）"));
+        }
+        if r.remotes.is_empty() {
+            issues.push(Issue::warning(
+                &loc,
+                "リモートがありません（ワークスペースの local_repos で場所を指定した場合だけ使えます）",
+            ));
+        }
+        for s in &r.scan {
+            if Path::new(s).is_absolute() || s.split(['/', '\\']).any(|p| p == "..") {
+                issues.push(Issue::error(&loc, format!("scan のパス {s:?} はリポジトリ内の相対パスにしてください")));
+            }
+        }
+    }
+
+    // Deployment
+    let deploys: BTreeMap<String, DeployFile> = read_dir_tomls(dir, "deploy").map_err(|e| prefix_err(&rel, e))?;
+    for (env, d) in &deploys {
+        let loc = format!("{rel}/deploy/{env}.toml");
+        if !envs.contains(env) {
+            issues.push(Issue::error(&loc, format!("環境 {env} はこの App の envs にありません")));
+        }
+        let Some(t) = &d.target else { continue };
+        match def.repos.iter().find(|r| r.id == t.repo) {
+            None => issues.push(Issue::error(&loc, format!("target.repo {} はこの App にありません", t.repo))),
+            Some(r) => {
+                if let Some(name) = &t.remote
+                    && !r.remotes.iter().any(|rm| &rm.name == name)
+                {
+                    issues.push(Issue::error(&loc, format!("target.remote {name} はリポジトリ {} にありません", r.id)));
+                }
+            }
+        }
+        match t.mode {
+            PublishMode::Tag if t.tag_pattern.is_none() => {
+                issues.push(Issue::error(&loc, "mode = \"tag\" には tag_pattern が必要です"))
+            }
+            PublishMode::Branch | PublishMode::PullRequest | PublishMode::Mirror if t.branch.is_none() => {
+                issues.push(Issue::error(&loc, "この mode には branch が必要です"))
+            }
+            _ => {}
+        }
+    }
+
+    // 設定スキーマと overlay
+    let schema: SchemaFile = read_optional_toml(root, &format!("{rel}/config.schema.toml"))?.unwrap_or_default();
+    for (pattern, attr) in &schema.keys {
+        for e in &attr.must_equal {
+            if !envs.contains(e) {
+                issues.push(Issue::error(
+                    format!("{rel}/config.schema.toml"),
+                    format!("keys.{pattern:?} の must_equal の環境 {e} はこの App にありません"),
+                ));
+            }
+        }
+        if attr.secret && attr.env_specific {
+            issues.push(Issue::warning(
+                format!("{rel}/config.schema.toml"),
+                format!("keys.{pattern:?} は secret と env_specific の両方です"),
+            ));
+        }
+    }
+    let overlay_names: BTreeSet<String> =
+        envs.iter().map(|e| deploys.get(e).and_then(|d| d.overlay.clone()).unwrap_or_else(|| e.clone())).collect();
+    for (name, _) in list_dirs(&dir.join("config").join("overlays"))? {
+        if !overlay_names.contains(&name) {
+            issues.push(Issue::warning(
+                format!("{rel}/config/overlays/{name}"),
+                "どの環境からも使われていない overlay です",
+            ));
+        }
+    }
+
+    Ok(App { id: id.to_string(), dir: dir.to_path_buf(), def, deploys, schema, envs })
+}
+
+fn prefix_err(prefix: &str, e: Error) -> Error {
+    Error::new(e.kind, format!("{prefix}/{}", e.message))
+}
+
+/// Windows の `\\?\` 付きパスを通常の形にする（表示と外部ツールへの受け渡しのため）。
+pub fn strip_verbatim(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p
+    }
+}
+
+fn read_toml<T: DeserializeOwned>(root: &Path, rel: &str) -> Result<T> {
+    let path = root.join(rel);
+    let text = fs::read_to_string(&path).map_err(|e| Error::io_at(&path, e))?;
+    toml::from_str(&text).map_err(|e| Error::invalid(format!("{rel}: {e}")))
+}
+
+fn read_optional_toml<T: DeserializeOwned>(root: &Path, rel: &str) -> Result<Option<T>> {
+    if root.join(rel).is_file() { read_toml(root, rel).map(Some) } else { Ok(None) }
+}
+
+/// `<base>/<sub>/*.toml` をファイル名（拡張子なし）→ 内容で読む。ディレクトリが無ければ空。
+fn read_dir_tomls<T: DeserializeOwned>(base: &Path, sub: &str) -> Result<BTreeMap<String, T>> {
+    let dir = base.join(sub);
+    let mut out = BTreeMap::new();
+    if !dir.is_dir() {
+        return Ok(out);
+    }
+    let mut entries: Vec<_> = fs::read_dir(&dir).map_err(|e| Error::io_at(&dir, e))?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("toml") || !path.is_file() {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        let value = read_toml(base, &format!("{sub}/{stem}.toml"))?;
+        out.insert(stem.to_string(), value);
+    }
+    Ok(out)
+}
+
+/// サブディレクトリの (名前, パス) を名前順に返す。無ければ空。
+fn list_dirs(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out: Vec<(String, PathBuf)> = fs::read_dir(dir)
+        .map_err(|e| Error::io_at(dir, e))?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| Some((e.file_name().to_str()?.to_string(), e.path())))
+        .filter(|(n, _)| !n.starts_with('.'))
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("dm-core-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn loads_minimal_project_and_reports_reference_issues() {
+        let root = temp_dir("min");
+        write(&root, "project.toml", "id = \"demo\"\nenvironments = [\"dev\", \"prod\"]\n");
+        write(&root, "envs/prod.toml", "production = true\n");
+        write(&root, "forges/git.toml", "kind = \"generic\"\nbase_url = \"https://git.example.com\"\n");
+        write(
+            &root,
+            "apps/api/app.toml",
+            r#"
+envs = ["dev", "prod", "qa"]
+[[repo]]
+id = "src"
+remotes = [{ name = "origin", forge = "git", path = "api.git", primary = true },
+           { name = "mirror", forge = "nope", path = "api.git" }]
+"#,
+        );
+        write(&root, "apps/api/deploy/prod.toml", "[target]\nrepo = \"src\"\nmode = \"branch\"\n");
+        write(&root, "apps/api/config/overlays/staging/app.properties", "a=1\n");
+
+        let p = Project::load(&root).unwrap();
+        assert_eq!(p.id(), "demo");
+        assert_eq!(p.envs.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["dev", "prod"]);
+        let app = p.app("api").unwrap();
+        assert_eq!(app.envs, ["dev", "prod"]);
+        let msgs: Vec<&str> = p.issues.iter().map(|i| i.message.as_str()).collect();
+        assert!(msgs.iter().any(|m| m.contains("環境 qa はプロジェクトにありません")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("Forge 接続 nope がありません")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("approvals が 0")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("branch が必要")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("使われていない overlay")), "{msgs:?}");
+        assert!(p.has_errors());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn rejects_unknown_keys() {
+        let root = temp_dir("unknown");
+        write(&root, "project.toml", "id = \"demo\"\nenvironments = [\"dev\"]\nenvironmets = []\n");
+        let err = Project::load(&root).unwrap_err();
+        assert!(err.message.contains("project.toml"), "{err}");
+        fs::remove_dir_all(&root).ok();
+    }
+}

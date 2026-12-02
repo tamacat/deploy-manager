@@ -596,6 +596,26 @@ apply    → ブランチ作成、コミット、（設定により）push と P
 | P3 | コンテナのビルド・イメージスキャン・シークレット検査、レジストリ / S3 への publish、GitLab / Bitbucket アダプタ | 成果物の publish 先が git 以外にも広がる |
 | P4 | dm-runner によるクラウド上の定期実行、CD 結果の取り込み、必要なら共有サーバ（通知・承認受付）、実行基盤への連携（決まった段階で） | 定期スキャンから PR 作成までが無人で回る |
 
+### 12.1 P0 の実装状況（2026-12-03）
+
+完了の目安（2 プロジェクトで Finding と環境差分を CLI と MCP で取れる）は `examples/` で確認済み。
+
+| 項目 | 状況 |
+|---|---|
+| クレート | `dm-core`、`dm-config`、`dm-exec`、`dm-scan`、`dm-git`、`dm-forge`、`dm-ops`、`dm-cli`（`dm`）、`dm-mcp` |
+| 外部の依存クレート | serde、serde_json、toml、sha2 のみ（間接依存を含め 25 クレート） |
+| 操作（`dm-ops`） | `workspace.show`、`project.list/show/validate/init`、`app.list/show`、`env.list`、`repo.list/sync/log`、`scan.run`、`finding.list/show/summary`、`config.show/check`、`diff.env`、`audit.verify`（`project.init` は人のみ。MCP には出さない） |
+| Forge | 全種類の URL 組み立てと capability の表。使えるのは `git` のみ（API 連携は P1） |
+| git | system git。ツールが管理する clone の clone / fetch / fast-forward。`local_repos` で指定した作業コピーは読み取りのみ |
+| 監査ログ | すべての操作を `state/projects/<project>/audit.jsonl`（プロジェクト外の操作は `state/audit.jsonl`）にハッシュチェーンで記録 |
+
+P0 で見送ったもの:
+
+- 昇格差分（5.3）のうち、コミット・依存・SBOM の差。P0 は設定の差分（素の差分・正規化差分）と `must_equal` の検査まで
+- YAML の設定ファイルの構造化比較（依存を増やさないため、P0 では内容全体の比較）
+- `dm` を git の資格情報ヘルパーとして渡す仕組み（6.3）。P0 はユーザーの git 設定の認証に従う
+- ロール（`roles.toml`）による権限の判定。P0 は「AI に公開するか」と監査ログの記録まで
+
 ---
 
 ## 13. 未決事項

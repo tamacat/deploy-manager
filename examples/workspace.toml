@@ -1,0 +1,23 @@
+# deploy-manager のワークスペース（サンプル）。相対パスはこのファイルのあるディレクトリから解決する。
+lang = "ja"
+# state_dir = "state"
+
+# 外部ツール。名前だけなら PATH から探す。sha256 を書くと実行前に検証する（違えば実行しない）
+# [tools.software-update-checker-cli]
+# path = "C:/tools/software-update-checker-cli.exe"
+# sha256 = "..."
+# timeout_secs = 900
+
+[[project]]
+id = "billing"
+path = "projects/billing"
+[project.local_repos]
+# clone の代わりに手元の作業コピーを使う（読み取りのみ。sync で変更しない）
+"web-api/api" = "sources/web-api"
+"batch/batch" = "sources/batch"
+
+[[project]]
+id = "portal"
+path = "projects/portal"
+[project.local_repos]
+"portal-web/web" = "sources/portal-web"

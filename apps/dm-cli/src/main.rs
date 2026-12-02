@@ -1,0 +1,285 @@
+//! deploy-manager のコマンドライン。
+//!
+//! ```text
+//! dm [-w <workspace.toml>] [-p <project>] [--json] <noun> <verb> [--<name> <value> ...]
+//! ```
+//!
+//! 操作の一覧と入力は dm-ops の定義から作る（docs/design.md 4.3）。引数の解析は依存を増やさないよう手で書く。
+
+mod render;
+
+use dm_core::audit::{Actor, ActorKind};
+use dm_core::workspace::Workspace;
+use dm_ops::{Channel, Context, Op};
+use serde_json::{Map, Value};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+struct Global {
+    workspace: Option<PathBuf>,
+    project: Option<String>,
+    json: bool,
+    actor: ActorKind,
+}
+
+fn usage() -> String {
+    let mut s = String::from(
+        "Usage: dm [options] <noun> <verb> [--<name> <value> ...]\n\n\
+         Options:\n  \
+           -w, --workspace <file>   workspace.toml（既定: DM_WORKSPACE または OS の設定ディレクトリ）\n  \
+           -p, --project <id>       対象のプロジェクト\n  \
+           --json                   結果を JSON で出す\n  \
+           --actor <human|ci|agent> 監査ログに記録する操作主体の種別（既定: DM_ACTOR または human）\n  \
+           -h, --help               ヘルプ（操作の後ろに付けると、その操作の入力）\n  \
+           -V, --version            版を表示\n\nCommands:\n",
+    );
+    let ops = dm_ops::registry();
+    let width = ops.iter().map(|o| o.name.len()).max().unwrap_or(0) + 2;
+    for op in &ops {
+        let cmd = op.name.replace('.', " ");
+        let flag = if op.ai { "" } else { "（人のみ）" };
+        s.push_str(&format!("  {cmd:<width$} {}{flag}\n", op.summary));
+    }
+    s.push_str("\nExit codes: 0 成功、1 失敗、2 使い方の誤り\n");
+    s
+}
+
+fn op_help(op: &Op) -> String {
+    let schema = (op.input)();
+    let required: Vec<&str> =
+        schema["required"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let mut s = format!("dm {} — {}\n\n", op.name.replace('.', " "), op.summary);
+    let props = schema["properties"].as_object().cloned().unwrap_or_default();
+    if props.is_empty() {
+        s.push_str("入力はありません\n");
+    }
+    for (name, p) in props {
+        let flag =
+            if name == "project" { "-p, --project".to_string() } else { format!("--{}", name.replace('_', "-")) };
+        let ty = p["type"].as_str().unwrap_or("string");
+        let arg = match ty {
+            "boolean" => String::new(),
+            "integer" => " <n>".into(),
+            _ => match p["enum"].as_array() {
+                Some(e) => format!(" <{}>", e.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("|")),
+                None => " <value>".into(),
+            },
+        };
+        let req = if required.contains(&name.as_str()) { "（必須）" } else { "" };
+        s.push_str(&format!("  {flag}{arg}\n      {}{req}\n", p["description"].as_str().unwrap_or("")));
+    }
+    if !op.ai {
+        s.push_str("\nこの操作は AI（MCP）には公開していません。\n");
+    }
+    s
+}
+
+enum Parsed {
+    Help(String),
+    Version,
+    Run { global: Global, op: Op, input: Value },
+}
+
+fn parse(args: Vec<String>) -> Result<Parsed, String> {
+    let mut global = Global {
+        workspace: None,
+        project: None,
+        json: false,
+        actor: std::env::var("DM_ACTOR").ok().and_then(|a| ActorKind::parse(&a)).unwrap_or(ActorKind::Human),
+    };
+    let mut words = Vec::new();
+    let mut rest: Vec<String> = Vec::new();
+    let mut help = false;
+    let mut it = args.into_iter().peekable();
+    while let Some(arg) = it.next() {
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n.to_string(), Some(v.to_string())),
+            _ => (arg.clone(), None),
+        };
+        let mut value = |n: &str| inline.clone().or_else(|| it.next()).ok_or_else(|| format!("{n} には値が必要です"));
+        match name.as_str() {
+            "-h" | "--help" => help = true,
+            "-V" | "--version" => return Ok(Parsed::Version),
+            "-w" | "--workspace" => global.workspace = Some(PathBuf::from(value(&name)?)),
+            "-p" | "--project" => global.project = Some(value(&name)?),
+            "--json" => global.json = true,
+            "--actor" => {
+                let v = value(&name)?;
+                global.actor =
+                    ActorKind::parse(&v).ok_or(format!("--actor は human / ci / agent のいずれかです: {v}"))?;
+            }
+            _ if words.len() < 2 && !arg.starts_with('-') => words.push(arg),
+            _ => {
+                rest.push(arg);
+                // 操作の引数は後で型を見て解釈する
+                while let Some(next) = it.peek() {
+                    if next.starts_with("--") || next == "-h" {
+                        break;
+                    }
+                    rest.push(it.next().unwrap());
+                }
+            }
+        }
+    }
+    if words.is_empty() || words[0] == "help" {
+        if words.len() == 2 {
+            let name = words[1].clone();
+            return Ok(Parsed::Help(dm_ops::find(&name).map(|o| op_help(&o)).unwrap_or_else(usage)));
+        }
+        return Ok(Parsed::Help(usage()));
+    }
+    if words.len() < 2 {
+        return Err(format!("{} の後に操作を指定してください（dm --help で一覧）", words[0]));
+    }
+    let name = format!("{}.{}", words[0], words[1]);
+    let op = dm_ops::find(&name).ok_or_else(|| format!("操作 {name} はありません（dm --help で一覧）"))?;
+    if help {
+        return Ok(Parsed::Help(op_help(&op)));
+    }
+    let input = op_input(&op, &rest, global.project.as_deref())?;
+    Ok(Parsed::Run { global, op, input })
+}
+
+/// `--name value` を操作の入力（JSON）にする。型はスキーマに従う。
+fn op_input(op: &Op, rest: &[String], project: Option<&str>) -> Result<Value, String> {
+    let schema = (op.input)();
+    let props = schema["properties"].as_object().cloned().unwrap_or_default();
+    let mut input = Map::new();
+    if let Some(p) = project
+        && props.contains_key("project")
+    {
+        input.insert("project".into(), Value::String(p.into()));
+    }
+    let mut i = 0;
+    while i < rest.len() {
+        let arg = &rest[i];
+        let Some(flag) = arg.strip_prefix("--") else {
+            return Err(format!("{arg} は使えません（--<name> <value> の形で指定してください）"));
+        };
+        let (flag, inline) = match flag.split_once('=') {
+            Some((f, v)) => (f, Some(v.to_string())),
+            None => (flag, None),
+        };
+        let key = flag.replace('-', "_");
+        let Some(p) = props.get(&key) else {
+            let known: Vec<String> = props.keys().map(|k| format!("--{}", k.replace('_', "-"))).collect();
+            return Err(format!("--{flag} は {} では使えません（使える引数: {}）", op.name, known.join(" ")));
+        };
+        let ty = p["type"].as_str().unwrap_or("string");
+        let value = if ty == "boolean" && inline.is_none() {
+            Value::Bool(true)
+        } else {
+            let raw = match inline {
+                Some(v) => v,
+                None => {
+                    i += 1;
+                    rest.get(i).cloned().ok_or_else(|| format!("--{flag} には値が必要です"))?
+                }
+            };
+            match ty {
+                "integer" => {
+                    Value::from(raw.parse::<i64>().map_err(|_| format!("--{flag} は整数で指定してください: {raw}"))?)
+                }
+                "boolean" => Value::Bool(matches!(raw.as_str(), "true" | "1" | "yes")),
+                _ => Value::String(raw),
+            }
+        };
+        input.insert(key, value);
+        i += 1;
+    }
+    Ok(Value::Object(input))
+}
+
+fn actor_id() -> String {
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "unknown".into())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (global, op, input) = match parse(args) {
+        Ok(Parsed::Help(text)) => {
+            print!("{text}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Parsed::Version) => {
+            println!("dm {VERSION}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Parsed::Run { global, op, input }) => (global, op, input),
+        Err(e) => {
+            eprintln!("dm: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let ws_file = global.workspace.clone().unwrap_or_else(Workspace::default_path);
+    let ws = match Workspace::load(&ws_file) {
+        Ok(ws) => ws,
+        Err(e) => {
+            eprintln!("dm: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let ctx = Context { ws, actor: Actor { kind: global.actor, id: actor_id() }, channel: Channel::Cli };
+    match dm_ops::execute(&ctx, op.name, &input) {
+        Ok(v) => {
+            if global.json {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+            } else {
+                print!("{}", render::render(op.name, &v));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            if global.json {
+                let err = serde_json::json!({ "error": { "kind": e.kind.as_str(), "message": e.message } });
+                println!("{}", serde_json::to_string_pretty(&err).unwrap_or_default());
+            } else {
+                eprintln!("dm: {e}");
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(s: &str) -> Vec<String> {
+        s.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn parses_commands_and_typed_arguments() {
+        let Parsed::Run { global, op, input } =
+            parse(args("-p billing --json finding list --kind vulnerability --limit 5")).unwrap()
+        else {
+            panic!()
+        };
+        assert!(global.json);
+        assert_eq!(op.name, "finding.list");
+        assert_eq!(input, serde_json::json!({ "project": "billing", "kind": "vulnerability", "limit": 5 }));
+
+        let Parsed::Run { input, .. } =
+            parse(args("diff env -p billing --app web-api --from stage --to=prod")).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(input["to"], "prod");
+        assert_eq!(input["project"], "billing");
+
+        let Parsed::Run { input, .. } = parse(args("project init --id x --path y --no-register")).unwrap() else {
+            panic!()
+        };
+        assert_eq!(input["no_register"], true);
+
+        assert!(parse(args("finding list --nope 1")).is_err());
+        assert!(parse(args("finding list --limit x")).is_err());
+        assert!(parse(args("finding")).is_err());
+        assert!(parse(args("nope list")).is_err());
+        assert!(matches!(parse(args("finding list --help")).unwrap(), Parsed::Help(h) if h.contains("--min-severity")));
+        assert!(matches!(parse(args("")).unwrap(), Parsed::Help(h) if h.contains("scan run")));
+    }
+}

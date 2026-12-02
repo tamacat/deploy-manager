@@ -1,0 +1,481 @@
+//! 人が読むための表示。機械が読む場合は `--json` を使う。
+
+use serde_json::Value;
+use std::fmt::Write;
+
+/// 端末での表示幅（全角は 2）。
+fn width(s: &str) -> usize {
+    s.chars()
+        .map(|c| {
+            let u = c as u32;
+            if (0x1100..=0x115F).contains(&u)
+                || (0x2E80..=0xA4CF).contains(&u)
+                || (0xAC00..=0xD7A3).contains(&u)
+                || (0xF900..=0xFAFF).contains(&u)
+                || (0xFE30..=0xFE4F).contains(&u)
+                || (0xFF00..=0xFF60).contains(&u)
+                || (0xFFE0..=0xFFE6).contains(&u)
+                || (0x1F300..=0x1FAFF).contains(&u)
+            {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if width(s) <= max {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut w = 0;
+    for c in s.chars() {
+        let cw = width(&c.to_string());
+        if w + cw > max.saturating_sub(1) {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    out.push('…');
+    out
+}
+
+fn pad(s: &str, w: usize) -> String {
+    format!("{s}{}", " ".repeat(w.saturating_sub(width(s))))
+}
+
+/// 表を描く。最後の列は幅をそろえない。
+fn table(headers: &[&str], rows: Vec<Vec<String>>) -> String {
+    let mut widths: Vec<usize> = headers.iter().map(|h| width(h)).collect();
+    for row in &rows {
+        for (i, cell) in row.iter().enumerate() {
+            widths[i] = widths[i].max(width(cell));
+        }
+    }
+    let mut out = String::new();
+    let line = |cells: Vec<String>| -> String {
+        let last = cells.len().saturating_sub(1);
+        cells
+            .iter()
+            .enumerate()
+            .map(|(i, c)| if i == last { c.clone() } else { pad(c, widths[i]) })
+            .collect::<Vec<_>>()
+            .join("  ")
+            .trim_end()
+            .to_string()
+    };
+    let _ = writeln!(out, "{}", line(headers.iter().map(|h| h.to_string()).collect()));
+    for row in rows {
+        let _ = writeln!(out, "{}", line(row));
+    }
+    out
+}
+
+fn s(v: &Value) -> String {
+    match v {
+        Value::Null => "-".into(),
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().map(s).collect::<Vec<_>>().join(", "),
+        other => other.to_string(),
+    }
+}
+
+/// YAML 風の汎用表示。
+fn generic(v: &Value, indent: usize, out: &mut String) {
+    let sp = " ".repeat(indent);
+    match v {
+        Value::Object(m) if m.is_empty() => {
+            let _ = writeln!(out, "{sp}{{}}");
+        }
+        Value::Object(m) => {
+            for (k, val) in m {
+                match val {
+                    Value::Object(inner) if !inner.is_empty() => {
+                        let _ = writeln!(out, "{sp}{k}:");
+                        generic(val, indent + 2, out);
+                    }
+                    Value::Array(a) if a.iter().any(|x| x.is_object() || x.is_array()) => {
+                        let _ = writeln!(out, "{sp}{k}:");
+                        generic(val, indent + 2, out);
+                    }
+                    _ => {
+                        let _ = writeln!(out, "{sp}{k}: {}", s(val));
+                    }
+                }
+            }
+        }
+        Value::Array(a) if a.is_empty() => {
+            let _ = writeln!(out, "{sp}（なし）");
+        }
+        Value::Array(a) => {
+            for item in a {
+                match item {
+                    Value::Object(_) | Value::Array(_) => {
+                        let mut inner = String::new();
+                        generic(item, indent + 2, &mut inner);
+                        let replaced = inner.replacen(&format!("{sp}  "), &format!("{sp}- "), 1);
+                        out.push_str(&replaced);
+                    }
+                    _ => {
+                        let _ = writeln!(out, "{sp}- {}", s(item));
+                    }
+                }
+            }
+        }
+        other => {
+            let _ = writeln!(out, "{sp}{}", s(other));
+        }
+    }
+}
+
+fn severity_mark(sev: &str) -> &'static str {
+    match sev {
+        "critical" => "CRIT",
+        "high" => "HIGH",
+        "medium" => "MED",
+        "low" => "LOW",
+        "info" => "info",
+        _ => "?",
+    }
+}
+
+pub fn render(op: &str, v: &Value) -> String {
+    match op {
+        "project.list" => {
+            let rows = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| {
+                    let status = match p.get("load_error") {
+                        Some(e) => format!("読み込みエラー: {}", s(e)),
+                        None => format!("エラー {} / 警告 {}", s(&p["errors"]), s(&p["warnings"])),
+                    };
+                    vec![s(&p["id"]), s(&p["name"]), s(&p["environments"]), s(&p["apps"]), status]
+                })
+                .collect();
+            table(&["ID", "名前", "環境", "App", "検証"], rows)
+        }
+        "project.validate" => {
+            let mut out = format!(
+                "{}: {}（エラー {} / 警告 {}）\n",
+                s(&v["project"]),
+                if v["ok"] == Value::Bool(true) { "OK" } else { "NG" },
+                s(&v["errors"]),
+                s(&v["warnings"])
+            );
+            for i in v["issues"].as_array().into_iter().flatten() {
+                let _ = writeln!(out, "  [{}] {}: {}", s(&i["level"]), s(&i["location"]), s(&i["message"]));
+            }
+            out
+        }
+        "app.list" => {
+            let rows = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| {
+                    let repos: Vec<String> = a["repos"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|r| format!("{}({})", s(&r["id"]), s(&r["role"])))
+                        .collect();
+                    vec![s(&a["id"]), s(&a["name"]), s(&a["envs"]), repos.join(", ")]
+                })
+                .collect();
+            table(&["ID", "名前", "環境", "リポジトリ"], rows)
+        }
+        "repo.list" => {
+            let mut out = String::new();
+            for r in v.as_array().into_iter().flatten() {
+                let co = &r["checkout"];
+                let state = if co["exists"] != Value::Bool(true) {
+                    "未取得（dm repo sync）".to_string()
+                } else if co["is_git"] != Value::Bool(true) {
+                    "git 管理外".to_string()
+                } else {
+                    let h = &r["head"];
+                    let commit: String = s(&h["commit"]).chars().take(10).collect();
+                    let mut st = format!("{} {commit}", s(&h["branch"]));
+                    if h["behind"].as_u64().unwrap_or(0) > 0 {
+                        st.push_str(&format!(" 遅れ {}", s(&h["behind"])));
+                    }
+                    if h["changes"].as_u64().unwrap_or(0) > 0 {
+                        st.push_str(&format!(" 変更 {}", s(&h["changes"])));
+                    }
+                    st
+                };
+                let managed = if co["managed"] == Value::Bool(true) { "管理" } else { "手元" };
+                let _ = writeln!(
+                    out,
+                    "{}/{}  [{}]  {}（{managed}: {}）",
+                    s(&r["app"]),
+                    s(&r["repo"]),
+                    s(&r["role"]),
+                    state,
+                    s(&co["path"])
+                );
+                for rm in r["remotes"].as_array().into_iter().flatten() {
+                    let primary = if rm["primary"] == Value::Bool(true) { " *" } else { "" };
+                    let caps: Vec<String> = rm["capabilities"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|c| c["support"] == "available")
+                        .map(|c| s(&c["capability"]))
+                        .collect();
+                    let _ = writeln!(
+                        out,
+                        "    {}{primary}  {}  {}  (使える機能: {})",
+                        s(&rm["name"]),
+                        s(&rm["kind"]),
+                        s(&rm["url"]),
+                        caps.join(", ")
+                    );
+                }
+            }
+            if out.is_empty() { "（リポジトリはありません）\n".into() } else { out }
+        }
+        "repo.sync" => {
+            let rows = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| {
+                    let detail = r.get("message").map(s).unwrap_or_else(|| {
+                        let h = &r["head"];
+                        let commit: String = s(&h["commit"]).chars().take(10).collect();
+                        let mut d = format!("{} {commit} {}", s(&h["branch"]), s(&h["subject"]));
+                        for w in r["warnings"].as_array().into_iter().flatten() {
+                            d.push_str(&format!(" / {}", s(w)));
+                        }
+                        d
+                    });
+                    vec![format!("{}/{}", s(&r["app"]), s(&r["repo"])), s(&r["action"]), detail]
+                })
+                .collect();
+            table(&["リポジトリ", "結果", "詳細"], rows)
+        }
+        "repo.log" => {
+            let rows = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| {
+                    vec![
+                        s(&c["commit"]).chars().take(10).collect(),
+                        s(&c["date"]).chars().take(10).collect(),
+                        s(&c["author"]),
+                        s(&c["subject"]),
+                    ]
+                })
+                .collect();
+            table(&["コミット", "日付", "作成者", "件名"], rows)
+        }
+        "scan.run" => {
+            let mut out = String::new();
+            for a in v.as_array().into_iter().flatten() {
+                let verified = if a["tool_verified"] == Value::Bool(true) {
+                    "検証済み"
+                } else {
+                    "チェックサム未指定"
+                };
+                let _ = writeln!(out, "{}: {} 件（{}、{verified}）", s(&a["app"]), s(&a["findings"]), s(&a["tool"]));
+                let kinds: Vec<String> =
+                    a["by_kind"].as_object().into_iter().flatten().map(|(k, n)| format!("{k} {n}")).collect();
+                if !kinds.is_empty() {
+                    let _ = writeln!(out, "  種類: {}", kinds.join(" / "));
+                }
+                if let Some(ign) = a["ignored_by_vex"].as_array().filter(|x| !x.is_empty()) {
+                    let _ = writeln!(out, "  VEX で除外: {}", s(&Value::Array(ign.clone())));
+                }
+                for r in a["repos"].as_array().into_iter().flatten() {
+                    if !r["error"].is_null() {
+                        let _ = writeln!(out, "  {}: {}", s(&r["repo"]), s(&r["error"]));
+                    }
+                    for i in r["inputs"].as_array().into_iter().flatten() {
+                        let status = if i["error"].is_null() {
+                            format!("{} 部品 / {} 件", s(&i["components"]), s(&i["findings"]))
+                        } else {
+                            s(&i["error"])
+                        };
+                        let _ = writeln!(out, "  {}/{}: {status}", s(&r["repo"]), s(&i["source"]));
+                    }
+                }
+            }
+            out
+        }
+        "finding.list" => {
+            let mut out = String::new();
+            for sc in v["scanned"].as_array().into_iter().flatten() {
+                for e in sc["errors"].as_array().into_iter().flatten() {
+                    let _ = writeln!(out, "注意 {}: {}", s(&sc["app"]), s(e));
+                }
+            }
+            if let Some(ns) = v["not_scanned"].as_array().filter(|a| !a.is_empty()) {
+                let _ = writeln!(out, "未スキャン: {}（dm scan run）", s(&Value::Array(ns.clone())));
+            }
+            let rows = v["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| {
+                    let kev = if f["kev"] == Value::Bool(true) { "KEV" } else { "" };
+                    // 切り捨てて表示する（0.99999 を 100.0% と見せない）
+                    let epss =
+                        f["epss"].as_f64().map(|e| format!("{:.1}%", (e * 1000.0).floor() / 10.0)).unwrap_or_default();
+                    vec![
+                        s(&f["id"]),
+                        s(&f["app"]),
+                        severity_mark(f["severity"].as_str().unwrap_or("")).into(),
+                        s(&f["kind"]),
+                        kev.into(),
+                        epss,
+                        if f["fix"].is_null() { String::new() } else { format!("→ {}", s(&f["fix"])) },
+                        truncate(&s(&f["title"]), 80),
+                    ]
+                })
+                .collect();
+            out.push_str(&table(&["ID", "App", "深刻度", "種類", "KEV", "EPSS", "更新先", "内容"], rows));
+            let _ = writeln!(out, "{} 件中 {} 件を表示", s(&v["total"]), s(&v["shown"]));
+            out
+        }
+        "finding.summary" => {
+            let mut rows = Vec::new();
+            for p in v.as_array().into_iter().flatten() {
+                if let Some(e) = p.get("load_error") {
+                    rows.push(vec![
+                        s(&p["project"]),
+                        "-".into(),
+                        "-".into(),
+                        "-".into(),
+                        format!("読み込みエラー: {}", s(e)),
+                    ]);
+                    continue;
+                }
+                for a in p["apps"].as_array().into_iter().flatten() {
+                    if a["scanned_at"].is_null() {
+                        rows.push(vec![s(&p["project"]), s(&a["app"]), "-".into(), "-".into(), "未スキャン".into()]);
+                        continue;
+                    }
+                    let sev: Vec<String> = ["critical", "high", "medium", "low"]
+                        .iter()
+                        .filter_map(|k| a["by_severity"].get(*k).map(|n| format!("{} {n}", severity_mark(k))))
+                        .collect();
+                    rows.push(vec![s(&p["project"]), s(&a["app"]), s(&a["findings"]), s(&a["kev"]), sev.join(" / ")]);
+                }
+            }
+            table(&["プロジェクト", "App", "件数", "KEV", "深刻度"], rows)
+        }
+        "diff.env" => {
+            let mut out = format!("{}: {} → {}（{}）\n", s(&v["app"]), s(&v["from"]), s(&v["to"]), s(&v["view"]));
+            let rows: Vec<Vec<String>> = v["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|e| {
+                    let key = if s(&e["key"]).is_empty() {
+                        format!("{}（内容）", s(&e["file"]))
+                    } else {
+                        format!("{}:{}", s(&e["file"]), s(&e["key"]))
+                    };
+                    let mark = match e["status"].as_str() {
+                        Some("added") => "+",
+                        Some("removed") => "-",
+                        _ => "~",
+                    };
+                    vec![mark.into(), key, truncate(&s(&e["from"]), 40), truncate(&s(&e["to"]), 40), s(&e["class"])]
+                })
+                .collect();
+            if rows.is_empty() {
+                out.push_str("差分はありません\n");
+            } else {
+                out.push_str(&table(&["", "キー", "変更前", "変更後", "分類"], rows));
+            }
+            if v["excluded"].as_u64().unwrap_or(0) > 0 {
+                let _ =
+                    writeln!(out, "（環境依存・シークレットの差分 {} 件を除外。--view raw で全件）", s(&v["excluded"]));
+            }
+            for w in v["warnings"].as_array().into_iter().flatten() {
+                let _ = writeln!(out, "注意: {}", s(w));
+            }
+            out
+        }
+        "config.show" => {
+            let rows = v["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|e| {
+                    vec![s(&e["file"]), s(&e["key"]), truncate(&s(&e["value"]), 60), s(&e["origin"]), s(&e["class"])]
+                })
+                .collect();
+            let mut out = table(&["ファイル", "キー", "値", "由来", "分類"], rows);
+            for w in v["warnings"].as_array().into_iter().flatten() {
+                let _ = writeln!(out, "注意: {}", s(w));
+            }
+            out
+        }
+        "config.check" => {
+            let mut out = String::new();
+            for a in v.as_array().into_iter().flatten() {
+                let issues = a["issues"].as_array().cloned().unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "{}: {}",
+                    s(&a["app"]),
+                    if issues.is_empty() { "問題なし".into() } else { format!("{} 件", issues.len()) }
+                );
+                for i in issues {
+                    let values: Vec<String> = i["values"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(e, val)| format!("{e}={}", s(val)))
+                        .collect();
+                    let _ = writeln!(
+                        out,
+                        "  [{}] {}:{}  {}  ({})",
+                        s(&i["rule"]),
+                        s(&i["file"]),
+                        s(&i["key"]),
+                        s(&i["message"]),
+                        values.join(", ")
+                    );
+                }
+            }
+            out
+        }
+        _ => {
+            let mut out = String::new();
+            generic(v, 0, &mut out);
+            out
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measures_wide_characters() {
+        assert_eq!(width("abc"), 3);
+        assert_eq!(width("環境"), 4);
+        assert_eq!(truncate("あいうえお", 6), "あい…");
+        assert_eq!(pad("環", 4), "環  ");
+    }
+
+    #[test]
+    fn renders_generic_values() {
+        let v = serde_json::json!({ "a": 1, "b": { "c": [1, 2] }, "d": [{ "e": "x" }] });
+        let out = render("unknown.op", &v);
+        assert!(out.contains("a: 1"));
+        assert!(out.contains("b:\n  c: 1, 2"));
+        assert!(out.contains("- e: x"), "{out}");
+    }
+}
