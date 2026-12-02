@@ -82,6 +82,8 @@ pub fn append(path: &Path, mut record: AuditRecord) -> Result<AuditRecord> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| Error::io_at(parent, e))?;
     }
+    // 最終行の読み取りから追記までを、他のプロセス（GUI・CLI・MCP）と排他する
+    let _lock = crate::lock::exclusive(&crate::lock::beside(path))?;
     let last = last_record(path)?;
     record.seq = last.as_ref().map(|r| r.seq + 1).unwrap_or(1);
     record.prev = last.map(|r| r.hash).unwrap_or_else(|| GENESIS.to_string());

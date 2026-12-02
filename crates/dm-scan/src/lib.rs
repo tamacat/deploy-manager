@@ -92,10 +92,10 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
             if depth < MAX_DEPTH && !SKIP_DIRS.contains(&name.as_str()) && !name.starts_with('.') {
                 walk(root, &path, depth + 1, out);
             }
-        } else if INPUT_FILES.contains(&name.as_str()) || INPUT_SUFFIXES.iter().any(|s| name.ends_with(s)) {
-            if let Ok(rel) = path.strip_prefix(root) {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
-            }
+        } else if (INPUT_FILES.contains(&name.as_str()) || INPUT_SUFFIXES.iter().any(|s| name.ends_with(s)))
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
         }
     }
 }

@@ -1,3 +1,9 @@
 /target
 # ワークスペースの状態（clone、スキャン結果、監査ログ）。examples で生成される
 /examples/state/
+
+# GUI（apps/dm-gui は別の Cargo workspace）
+/apps/dm-gui/target/
+/apps/dm-gui/ui/node_modules/
+/apps/dm-gui/ui/dist/
+/apps/dm-gui/ui/.env.local

@@ -87,6 +87,21 @@ pub fn all() -> Vec<Op> {
             handler: change_show,
         },
         Op {
+            name: "change.diff",
+            summary: "提案の差分（元のコミットから提案のコミットまで。ファイル一覧と unified diff）",
+            access: Access::Read,
+            ai: true,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("app", "App ID", true),
+                    cr(),
+                    string("file", "このファイルだけのパッチにする", false),
+                ])
+            },
+            handler: change_diff,
+        },
+        Op {
             name: "change.approve",
             summary: "提案を承認する（承認記録を署名付きコミットで管理リポジトリに追加する）",
             access: Access::LocalWrite,
@@ -612,6 +627,37 @@ fn change_show(ctx: &Context, input: &Value) -> Result<Value> {
     let mut v = to_value(&cr);
     v["gates"] = Value::Array(gates);
     v["approvals"] = to_value(&read_approvals(&tool, &p, app, &cr, git_ok));
+    Ok(v)
+}
+
+/// パッチの上限（GUI・MCP の応答を大きくしすぎない）
+const MAX_PATCH: usize = 512 * 1024;
+
+fn change_diff(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let app = p.app(req(input, "app")?)?;
+    let cr = load_cr(app, req(input, "change")?)?;
+    let head =
+        cr.head_commit.clone().ok_or_else(|| Error::invalid(format!("{}: 提案のコミットがありません", cr.id)))?;
+    let tool = git_tool(ctx);
+    // 提案の作業コピー、なければ source リポジトリの作業コピー（`repo sync` 済みでレビュー用 PR のブランチを取得したもの）
+    let mut dirs = vec![PathBuf::from(&cr.workdir)];
+    if let Ok(c) = ctx.ws.checkout(p.id(), &app.id, &cr.repo) {
+        dirs.push(c.path);
+    }
+    let dir = dirs
+        .into_iter()
+        .find(|d| dm_git::is_work_tree(&tool, d) && dm_git::has_commit(&tool, d, &head) && dm_git::has_commit(&tool, d, &cr.base_commit))
+        .ok_or_else(|| {
+            Error::not_found(format!(
+                "{}: 提案のコミット {head} が手元にありません（提案の作業コピーがないか、source リポジトリに未取得です）",
+                cr.id
+            ))
+        })?;
+    let d = dm_git::diff(&tool, &dir, &cr.base_commit, &head, opt(input, "file"), MAX_PATCH)?;
+    let mut v = to_value(&d);
+    v["change"] = cr.id.into();
+    v["commits"] = to_value(&dm_git::commits_between(&tool, &dir, &cr.base_commit, &head)?);
     Ok(v)
 }
 

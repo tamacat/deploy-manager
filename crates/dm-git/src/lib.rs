@@ -173,6 +173,103 @@ pub fn commits_between(tool: &Tool, path: &Path, base: &str, head: &str) -> Resu
         .collect())
 }
 
+/// `rev` のコミットがリポジトリにあるか。
+pub fn has_commit(tool: &Tool, path: &Path, rev: &str) -> bool {
+    !rev.starts_with('-') && git(tool, Some(path), &["cat-file", "-e", &format!("{rev}^{{commit}}")]).is_ok()
+}
+
+/// 差分の中のファイル 1 件。
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct FileChange {
+    pub path: String,
+    /// 名前を変えたときの元の名前
+    pub old_path: Option<String>,
+    /// `A` / `M` / `D` / `R` / `C` / `T`
+    pub status: String,
+    /// バイナリなら None
+    pub additions: Option<u32>,
+    pub deletions: Option<u32>,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct Diff {
+    pub base: String,
+    pub head: String,
+    pub files: Vec<FileChange>,
+    /// unified diff（`max_bytes` で打ち切る）
+    pub patch: String,
+    pub truncated: bool,
+}
+
+/// `base` と `head` の差分。`file` を指定するとそのファイルだけのパッチにする（ファイル一覧は全体）。
+pub fn diff(tool: &Tool, path: &Path, base: &str, head: &str, file: Option<&str>, max_bytes: usize) -> Result<Diff> {
+    for r in [base, head] {
+        if r.starts_with('-') {
+            return Err(Error::invalid(format!("rev {r:?} は使えません")));
+        }
+    }
+    let status = git(tool, Some(path), &["diff", "--no-ext-diff", "-M", "--name-status", "-z", base, head])?;
+    let numstat = git(tool, Some(path), &["diff", "--no-ext-diff", "-M", "--numstat", "-z", base, head])?;
+    let mut files = parse_name_status(&status);
+    for (f, (a, d)) in files.iter_mut().zip(parse_numstat(&numstat)) {
+        f.additions = a;
+        f.deletions = d;
+    }
+    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "-M", base, head];
+    if let Some(f) = file {
+        args.push("--");
+        args.push(f);
+    }
+    let mut patch = git(tool, Some(path), &args)?;
+    let truncated = patch.len() > max_bytes;
+    if truncated {
+        let mut end = max_bytes;
+        while !patch.is_char_boundary(end) {
+            end -= 1;
+        }
+        patch.truncate(end);
+    }
+    Ok(Diff { base: base.into(), head: head.into(), files, patch, truncated })
+}
+
+/// `--name-status -z`: `M\0path\0` / `R100\0old\0new\0`
+fn parse_name_status(out: &str) -> Vec<FileChange> {
+    let mut it = out.split('\0').filter(|s| !s.is_empty());
+    let mut files = Vec::new();
+    while let Some(code) = it.next() {
+        let status = code.chars().next().unwrap_or('M').to_string();
+        let (old_path, path) = if status == "R" || status == "C" {
+            let old = it.next().unwrap_or("").to_string();
+            (Some(old), it.next().unwrap_or("").to_string())
+        } else {
+            (None, it.next().unwrap_or("").to_string())
+        };
+        files.push(FileChange { path, old_path, status, additions: None, deletions: None });
+    }
+    files
+}
+
+/// `--numstat -z`: `a\td\tpath\0` / `a\td\t\0old\0new\0`（バイナリは `-\t-`）
+fn parse_numstat(out: &str) -> Vec<(Option<u32>, Option<u32>)> {
+    let mut it = out.split('\0');
+    let mut v = Vec::new();
+    while let Some(rec) = it.next() {
+        if rec.is_empty() {
+            continue;
+        }
+        let mut p = rec.splitn(3, '\t');
+        let a = p.next().and_then(|x| x.parse().ok());
+        let d = p.next().and_then(|x| x.parse().ok());
+        if p.next().unwrap_or("").is_empty() {
+            // 名前の変更: 続く 2 つが元の名前と新しい名前
+            it.next();
+            it.next();
+        }
+        v.push((a, d));
+    }
+    v
+}
+
 /// 提案用の作業コピーを作る。`src`（作業コピー）を別ディレクトリへ clone し、`base` から `branch` を作る。
 /// 元の作業コピーには何も書き込まない。
 pub fn prepare_workdir(tool: &Tool, src: &Path, dest: &Path, base: &str, branch: &str) -> Result<String> {
@@ -492,6 +589,42 @@ mod tests {
         assert_eq!(r.action, "fetched");
         assert_eq!(r.head.unwrap().changes, 1);
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn diffs_files_and_patch() {
+        let tool = t();
+        let dir = temp("diff");
+        git(&tool, Some(&dir), &["init", "-q", "-b", "main"]).unwrap();
+        std::fs::write(dir.join("keep.txt"), "a\nb\nc\nd\ne\nf\n").unwrap();
+        commit(&tool, &dir, "pom.xml", "<v>1</v>\n");
+        let base = rev_parse(&tool, &dir, "HEAD").unwrap();
+        std::fs::write(dir.join("pom.xml"), "<v>2</v>\n").unwrap();
+        git(&tool, Some(&dir), &["mv", "keep.txt", "moved file.txt"]).unwrap();
+        std::fs::write(dir.join("bin.dat"), [0u8, 1, 2, 0]).unwrap();
+        commit(&tool, &dir, "new.txt", "x\n");
+        let head = rev_parse(&tool, &dir, "HEAD").unwrap();
+
+        assert!(has_commit(&tool, &dir, &head));
+        assert!(!has_commit(&tool, &dir, "0000000000000000000000000000000000000001"));
+        let d = diff(&tool, &dir, &base, &head, None, 1 << 20).unwrap();
+        let by = |p: &str| d.files.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{p}: {:?}", d.files));
+        assert_eq!(
+            (by("pom.xml").status.as_str(), by("pom.xml").additions, by("pom.xml").deletions),
+            ("M", Some(1), Some(1))
+        );
+        let m = by("moved file.txt");
+        assert_eq!((m.status.as_str(), m.old_path.as_deref()), ("R", Some("keep.txt")));
+        assert_eq!((by("bin.dat").status.as_str(), by("bin.dat").additions), ("A", None));
+        assert_eq!(by("new.txt").additions, Some(1));
+        assert!(d.patch.contains("+<v>2</v>") && !d.truncated);
+
+        let one = diff(&tool, &dir, &base, &head, Some("pom.xml"), 1 << 20).unwrap();
+        assert!(one.patch.contains("pom.xml") && !one.patch.contains("new.txt"));
+        assert_eq!(one.files.len(), 4);
+        assert!(diff(&tool, &dir, &base, &head, None, 10).unwrap().truncated);
+        assert!(diff(&tool, &dir, "--output=x", &head, None, 10).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// SSH 鍵で署名したテスト用リポジトリ（鍵が作れない環境では None）。

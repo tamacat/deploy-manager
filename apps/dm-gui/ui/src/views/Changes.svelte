@@ -1,0 +1,101 @@
+<script>
+  import Badge from '../components/Badge.svelte';
+  import Loader from '../components/Loader.svelte';
+  import Modal from '../components/Modal.svelte';
+  import { STATES, actor, stateLabel, stateTone, time } from '../lib/format.js';
+  import { act, call, go, notice, ui } from '../lib/state.svelte.js';
+
+  let app = $state('');
+  let st = $state('');
+  let proposing = $state(false);
+  let propose = $state({ app: '', title: '' });
+
+  const apps = call('app.list').catch(() => []);
+
+  function load() {
+    const input = {};
+    if (app) input.app = app;
+    if (st) input.state = st;
+    return call('change.list', input);
+  }
+
+  async function doPropose() {
+    const input = { app: propose.app };
+    if (propose.title.trim()) input.title = propose.title.trim();
+    const v = await act('提案', 'change.propose', input, { inDialog: true });
+    if (v?.created && v.change) go('change', { app: propose.app, change: v.change });
+    else if (v?.message) notice('info', v.message, 0);
+  }
+</script>
+
+<div class="stack">
+  <header class="row spread wrap">
+    <h1>変更（ChangeRequest）</h1>
+    <div class="row wrap">
+      {#await apps then list}
+        <select bind:value={app} aria-label="App">
+          <option value="">すべての App</option>
+          {#each list as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
+        </select>
+        <select bind:value={st} aria-label="状態">
+          <option value="">すべての状態</option>
+          {#each STATES as s (s)}<option value={s}>{stateLabel[s]}</option>{/each}
+        </select>
+        <button
+          class="primary"
+          onclick={() => {
+            propose = { app: app || list[0]?.id || '', title: '' };
+            proposing = true;
+          }}>提案を作る</button>
+      {/await}
+    </div>
+  </header>
+
+  <section class="card">
+    <Loader {load} deps={[ui.project, ui.tick, app, st]}>
+      {#snippet children(list)}
+        <div class="flush">
+          {#if list.length}
+            <table>
+              <thead>
+                <tr><th>ChangeRequest</th><th>App / リポジトリ</th><th>題名</th><th>状態</th><th>反映済みの環境</th><th>提案者</th><th>作成</th></tr>
+              </thead>
+              <tbody>
+                {#each list as c (c.change)}
+                  <tr class="clickable" onclick={() => go('change', { app: c.app, change: c.change })}>
+                    <td class="mono">{c.change}</td>
+                    <td class="small">{c.app} / {c.repo}</td>
+                    <td>{c.title}</td>
+                    <td><Badge tone={stateTone[c.state]}>{stateLabel[c.state] ?? c.state}</Badge></td>
+                    <td class="small">{c.published.join(' → ') || '—'}</td>
+                    <td class="small">{actor(c.proposer)}</td>
+                    <td class="small muted">{time(c.created_at)}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {:else}
+            <div class="empty">ChangeRequest はありません</div>
+          {/if}
+        </div>
+      {/snippet}
+    </Loader>
+  </section>
+</div>
+
+<Modal bind:open={proposing} title="依存の更新を提案する" confirmLabel="提案する" canConfirm={!!propose.app} onconfirm={doPropose}>
+  <p class="muted small" style="margin:0">
+    作業コピーを別の場所に clone して更新ツールを実行し、候補ごとにビルドとテストを行います。通った更新だけをコミットします。
+    数分かかることがあります。元の作業コピーには書き込みません。
+  </p>
+  {#await apps then list}
+    <label class="field">App
+      <select bind:value={propose.app}>
+        {#each list as a (a.id)}<option value={a.id}>{a.name}（{a.id}）</option>{/each}
+      </select>
+    </label>
+  {/await}
+  <label class="field">題名（省略可）
+    <input bind:value={propose.title} placeholder="自動で付けます" />
+  </label>
+</Modal>

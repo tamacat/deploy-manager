@@ -163,11 +163,11 @@ fn main() {
             Ok(Value::Array(_)) => Some(error(&Value::Null, -32600, "バッチには対応していません")),
             Ok(msg) => handle(&ctx, &msg),
         };
-        if let Some(r) = response {
-            if writeln!(stdout, "{}", serde_json::to_string(&r).unwrap_or_default()).is_err() || stdout.flush().is_err()
-            {
-                break;
-            }
+        if let Some(r) = response
+            && (writeln!(stdout, "{}", serde_json::to_string(&r).unwrap_or_default()).is_err()
+                || stdout.flush().is_err())
+        {
+            break;
         }
     }
 }

@@ -6,7 +6,7 @@ AIエージェントと人間が協力して、アプリの更新作業とセキ
 - 設計: [docs/design.md](docs/design.md)
 - 判断の記録: [docs/adr/](docs/adr/)
 
-現在は **P1b** の段階です。できることは次のとおりです。
+現在は **P2** の段階です。できることは次のとおりです。
 
 - プロジェクト → アプリ / システム → 環境 の階層で、複数のプロジェクトを管理する（1 プロジェクト = 1 管理リポジトリ）
 - 依存の脆弱性・EOL・更新候補を [software-update-checker-cli](https://github.com/tamacat/dependency-auto-update-tool/tree/main/software-update-checker) でスキャンし、優先度順に一覧する
@@ -14,17 +14,19 @@ AIエージェントと人間が協力して、アプリの更新作業とセキ
 - git ホスティング（GitHub / GitLab / Azure DevOps / CodeCommit / Bitbucket / 汎用 git）のリモートを扱う（PR の作成・承認の取得は GitHub / Azure DevOps / CodeCommit）
 - 同じ操作を CLI（`dm`）と MCP サーバ（`dm-mcp`）から使う。すべての操作を監査ログに残す
 - Maven の依存更新を提案・検証し（[dependency-auto-update-tool](https://github.com/tamacat/dependency-auto-update-tool)）、人の署名付き承認を経て、環境ごとの反映先リポジトリへ push する。経緯は管理リポジトリの台帳・SBOM・VEX に残す
+- GUI（`dm-gui`）で、Finding・差分・検証結果を確認し、承認と環境ごとの反映を行う
 - git ホスティングの PR を承認の根拠にしたり、PR 経由で反映したりする。push の認証は `dm` が短期の資格情報を作って git に渡す（AWS IAM Identity Center / Entra ID / トークン）
 
 ## ビルド
 
-Rust 1.85 以降が必要です。
+Rust 1.89 以降が必要です。
 
 ```powershell
 cargo build --release
 ```
 
 `target/release/` に `dm`（CLI）と `dm-mcp`（MCP サーバ）ができます。
+GUI（`dm-gui`）は依存が大きいので別の Cargo workspace です（[GUI](#gui) を見てください）。
 スキャンには software-update-checker-cli が必要です。PATH に置くか、`workspace.toml` の `[tools.software-update-checker-cli]` で場所を指定してください。
 
 ## 使い方
@@ -88,6 +90,24 @@ dm -p billing ledger verify
 署名の検証には管理リポジトリ直下の `allowed_signers`（`git` の形式。プリンシパルは承認者の `user.email`）を使います。
 CLI の操作主体の ID は `DM_ACTOR_ID`（省略時はログオン名）で、`roles.toml` の `user:<ID>` と照合します。
 
+### GUI
+
+Node.js（画面のビルドだけに使います）と、Windows では WebView2（Windows 11 は標準）が必要です。
+
+```powershell
+cd apps/dm-gui/ui
+npm ci
+npm run build
+cd ..
+cargo build --release
+./target/release/dm-gui --workspace C:/path/to/workspace.toml
+```
+
+画面からの操作は CLI・MCP と同じ操作定義を通り、監査ログに `gui` として残ります。操作主体の ID は CLI と同じ（`DM_ACTOR_ID` またはログオン名）です。
+本番への反映は、確認のため環境 ID の入力が必要です。
+
+画面の開発では `apps/dm-gui/ui/.env.local` に `DM_WORKSPACE=<workspace.toml>` を書いて `npm run dev` を実行すると、ブラウザ（http://localhost:5173）で実際のワークスペースを使って確かめられます（`dm` を子プロセスで呼ぶ開発用のブリッジ。`cargo build -p dm-cli` が必要）。
+
 ### 認証と PR（P1b）
 
 forge の `auth.method` が `entra` / `sigv4` / `token` / `pat` のとき、push などの git の操作に `dm` を資格情報ヘルパーとして渡します（ユーザーの git 設定は変えません）。
@@ -110,6 +130,8 @@ dm -p billing change review --app web-api --change CR-…    # 提案のブラ�
 cargo test --workspace
 cargo clippy --workspace --all-targets
 cargo fmt --all
+# GUI（別の workspace）
+cd apps/dm-gui; cargo test; cargo clippy --all-targets
 ```
 
 依存クレートを追加するときは、理由を docs に残してください（[ADR-0001](docs/adr/0001-implementation-language.md)、[ADR-0002](docs/adr/0002-external-tools-as-subprocess.md)）。

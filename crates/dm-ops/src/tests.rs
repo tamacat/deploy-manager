@@ -378,6 +378,10 @@ fn pull_request_flow() {
 
     let v = run(&alice, "change.verify", base.clone());
     assert_eq!(v["state"], "verified", "{v}");
+    let d = run(&alice, "change.diff", base.clone());
+    // このフィクスチャは base = head（差分なし）
+    assert_eq!((d["head"].as_str(), d["base"].as_str()), (Some(head.as_str()), Some(head.as_str())), "{d}");
+    assert_eq!(d["files"], json!([]));
     let shown = run(&alice, "change.show", base.clone());
     assert_eq!(shown["publishes"][3]["pull_request"]["merge_commit"], "m2");
     assert_eq!(shown["review"]["url"], "https://github.example/pull/1");
@@ -398,4 +402,29 @@ fn pull_request_flow() {
     assert!(!audit.contains("\"tok\""));
     let ledger = run(&alice, "ledger.verify", json!({ "project": "billing", "app": "web-api" }));
     assert_eq!(ledger[0]["ok"], true);
+}
+
+/// 並行に実行しても監査ログのハッシュチェーンが切れない（GUI は読み取りを並行に実行する）。
+#[test]
+fn concurrent_ops_keep_audit_chain() {
+    let c = std::sync::Arc::new(ctx("concurrent", Channel::Gui));
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let c = std::sync::Arc::clone(&c);
+            std::thread::spawn(move || {
+                for _ in 0..10 {
+                    run(&c, "project.list", json!({}));
+                    run(&c, "env.list", json!({ "project": "billing" }));
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let v = run(&c, "audit.verify", json!({ "project": "billing" }));
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["records"], 80, "{v}");
+    let v = run(&c, "audit.verify", json!({}));
+    assert_eq!(v["ok"], true, "{v}");
 }

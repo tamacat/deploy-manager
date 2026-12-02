@@ -55,6 +55,8 @@ fn read_all(path: &Path) -> Result<Vec<LedgerEntry>> {
 
 /// 1 件追記する。
 pub fn append(path: &Path, mut entry: LedgerEntry) -> Result<LedgerEntry> {
+    // 台帳は管理リポジトリ（git）の中にあるので、ロックファイルは一時ディレクトリに置く
+    let _lock = crate::lock::exclusive(&crate::lock::in_temp(path))?;
     let last = read_all(path)?.pop();
     entry.seq = last.as_ref().map(|e| e.seq + 1).unwrap_or(1);
     entry.prev = last.map(|e| e.hash).unwrap_or_else(|| GENESIS.into());

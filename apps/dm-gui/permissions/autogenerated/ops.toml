@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ops"
+description = "Enables the ops command without any pre-configured scope."
+commands.allow = ["ops"]
+
+[[permission]]
+identifier = "deny-ops"
+description = "Denies the ops command without any pre-configured scope."
+commands.deny = ["ops"]

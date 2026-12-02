@@ -11,6 +11,7 @@ pub mod error;
 pub mod finding;
 pub mod id;
 pub mod ledger;
+pub mod lock;
 pub mod model;
 pub mod project;
 pub mod roles;

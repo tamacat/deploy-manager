@@ -1,0 +1,316 @@
+/* deploy-manager GUI。フォントは OS のものだけを使う（リモートのコンテンツを読み込まない） */
+:root {
+  color-scheme: light dark;
+  --font: system-ui, -apple-system, 'Segoe UI', 'Yu Gothic UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif;
+  --mono: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, 'BIZ UDGothic', monospace;
+
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --sidebar: #16263d;
+  --sidebar-fg: #c9d4e3;
+  --sidebar-active: #24406a;
+  --border: #dde2e9;
+  --border-strong: #c3cbd6;
+  --fg: #1b2330;
+  --fg-2: #4a5566;
+  --fg-3: #788396;
+  --accent: #1f5fae;
+  --accent-bg: #e6effb;
+  --accent-fg: #ffffff;
+
+  --ok: #1d7a55;
+  --ok-bg: #e3f4ec;
+  --warn: #9a5b00;
+  --warn-bg: #fdf1dc;
+  --bad: #b42318;
+  --bad-bg: #fde8e6;
+  --info: #3b5b85;
+  --info-bg: #e8eef6;
+  --muted-bg: #eceff3;
+
+  --sev-critical: #b42318;
+  --sev-high: #d0521b;
+  --sev-medium: #b7791f;
+  --sev-low: #5a6b82;
+  --sev-info: #8a94a3;
+
+  --add-bg: #e6f6ec;
+  --add-fg: #1a5e3a;
+  --del-bg: #fdeceb;
+  --del-fg: #8f1f17;
+  --hunk-bg: #eef2f8;
+
+  --radius: 8px;
+  --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 8%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #11151c;
+    --surface: #181d26;
+    --surface-2: #1f2531;
+    --sidebar: #0c1119;
+    --sidebar-fg: #aab6c8;
+    --sidebar-active: #1d3150;
+    --border: #2a3140;
+    --border-strong: #3a4354;
+    --fg: #e3e8ef;
+    --fg-2: #aab4c3;
+    --fg-3: #7d8899;
+    --accent: #5d9be6;
+    --accent-bg: #1b2d47;
+    --accent-fg: #0c1119;
+
+    --ok: #4cc18f;
+    --ok-bg: #14301f;
+    --warn: #e0a347;
+    --warn-bg: #33270f;
+    --bad: #f0766b;
+    --bad-bg: #3a1714;
+    --info: #8fb0d9;
+    --info-bg: #1a2638;
+    --muted-bg: #242a35;
+
+    --sev-critical: #f0766b;
+    --sev-high: #f0935e;
+    --sev-medium: #e0b252;
+    --sev-low: #93a3b8;
+    --sev-info: #6f7a8b;
+
+    --add-bg: #12301f;
+    --add-fg: #8ee0b0;
+    --del-bg: #381614;
+    --del-fg: #f5a39b;
+    --hunk-bg: #1c2638;
+
+    --shadow: 0 1px 2px rgb(0 0 0 / 40%);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.5 var(--font);
+}
+
+#app {
+  height: 100%;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  font-weight: 650;
+  line-height: 1.3;
+}
+h1 {
+  font-size: 20px;
+}
+h2 {
+  font-size: 16px;
+}
+h3 {
+  font-size: 14px;
+}
+
+code,
+.mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--fg);
+  padding: 5px 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+button:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+button.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  background: var(--accent);
+}
+button.danger {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--border));
+}
+button.danger.solid {
+  background: var(--bad);
+  border-color: var(--bad);
+  color: #fff;
+}
+button.ghost {
+  border-color: transparent;
+  background: transparent;
+}
+button.small {
+  padding: 2px 8px;
+  font-size: 12.5px;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+textarea {
+  width: 100%;
+  resize: vertical;
+}
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+label.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--fg-2);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+th,
+td {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-3);
+  background: var(--surface-2);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+tr.clickable {
+  cursor: pointer;
+}
+tr.clickable:hover td {
+  background: var(--surface-2);
+}
+tr.selected td {
+  background: var(--accent-bg);
+}
+td.num,
+th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.card > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.card > .body {
+  padding: 14px 16px;
+}
+.card > .flush {
+  overflow: auto;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wrap {
+  flex-wrap: wrap;
+}
+.spread {
+  justify-content: space-between;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+.muted {
+  color: var(--fg-3);
+}
+.small {
+  font-size: 12.5px;
+}
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--fg-3);
+}
+.selectable {
+  user-select: text;
+}
+
+dl.props {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0;
+}
+dl.props dt {
+  color: var(--fg-3);
+  font-size: 12.5px;
+}
+dl.props dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

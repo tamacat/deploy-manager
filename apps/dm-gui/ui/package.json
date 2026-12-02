@@ -1,0 +1,17 @@
+{
+  "name": "dm-gui-ui",
+  "private": true,
+  "version": "0.1.0",
+  "description": "deploy-manager の GUI の画面（Svelte）。ビルド結果は dm-gui に埋め込む",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.1",
+    "svelte": "5.57.3",
+    "vite": "8.3.8"
+  }
+}

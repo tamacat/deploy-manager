@@ -1,0 +1,35 @@
+# deploy-manager の GUI（Tauri）。
+# Tauri は依存が大きいので、CLI / MCP とは別の Cargo workspace にしている（docs/adr/0009-gui.md）。
+# 先に ui/ で `npm ci && npm run build` を実行してから `cargo build --release` する。
+[package]
+name = "dm-gui"
+description = "deploy-manager の GUI（Tauri）。人がレビュー・承認・publish する"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[features]
+# 既定で ui/dist を実行ファイルに埋め込む。ホットリロードで開発するときは
+# `--no-default-features` で起動し、ui/ で `npm run dev` を動かす（devUrl を読む）
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+dm-core = { path = "../../crates/dm-core" }
+dm-ops = { path = "../../crates/dm-ops" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 既定の機能（トレイ・圧縮・動的 ACL など）は使わない
+tauri = { version = "2.12", default-features = false, features = ["wry", "common-controls-v6"] }
+
+[build-dependencies]
+tauri-build = { version = "2.7", default-features = false }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

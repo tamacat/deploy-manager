@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"メインウィンドウ。アプリのコマンド（ops / session / run）と、通知イベントの受信だけを許す。ファイル・シェル・HTTP などのプラグインは使わない","local":true,"windows":["main"],"permissions":["core:event:allow-listen","core:event:allow-unlisten","allow-ops","allow-session","allow-run"]}}
