@@ -14,7 +14,7 @@ AWS SDK for Rust や Azure SDK は依存クレートが多く、更新頻度も�
 
 ## 決定（案）
 
-- `dm-cloud` に SigV4 署名と上記 API の最小クライアントを実装する（reqwest + rustls と、ハッシュ・HMAC 用の小さなクレートのみ）。
+- `dm-cloud` に SigV4 署名と上記 API の最小クライアントを実装する（HTTP クライアントは [ADR-0008](0008-http-client.md)。ほかはハッシュ・HMAC 用の小さなクレートのみ）。
 - `~/.aws/config` の profile / sso-session、SSO トークンのキャッシュ形式は AWS CLI と互換にする。
 - OCI レジストリへの push / pull / コピーは OCI Distribution API を直接呼ぶ（ECR / ACR は認証部分のみクラウド固有）。
 

@@ -7,6 +7,17 @@ lang = "ja"
 # path = "C:/tools/software-update-checker-cli.exe"
 # sha256 = "..."
 # timeout_secs = 900
+#
+# 依存の更新（maven）に使う dependency-auto-update-tool の jar。java は [tools.java] か [jdk] の 25、なければ PATH
+# [tools.dependency-auto-update-tool]
+# path = "C:/tools/dependency-auto-update-tool-1.2.0.jar"
+# sha256 = "..."
+# timeout_secs = 3600
+
+# ビルドに使う JDK（メジャー版 = 場所）。[repo.update] jdk で選ぶ
+# [jdk]
+# "21" = "C:/Program Files/Java/jdk-21"
+# "25" = "C:/Program Files/Amazon Corretto/jdk25"
 
 [[project]]
 id = "billing"

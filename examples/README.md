@@ -25,3 +25,10 @@ cargo run -p dm-cli -- -p billing finding list
 ```
 
 `scan run` には software-update-checker-cli が必要です。PATH に置くか、`workspace.toml` の `[tools.software-update-checker-cli]` で場所を指定してください。
+
+## 依存の更新と反映（P1a）
+
+`examples/projects/` は git リポジトリではないため、`change.*` / `publish.run` はそのままでは使えません（ChangeRequest・承認・台帳をコミットで記録するため）。
+試すときは `projects/billing` を別の場所にコピーして `git init` し、`apps/web-api/app.toml` の `api-delivery` のリモートを、
+手元の bare リポジトリを指す `generic` の forge（例: `forges/local.toml` に `kind = "generic"`、`base_url = "<bare リポジトリの親ディレクトリ>"`）に向けてください。
+本番（`prod`）とステージング（`stage`）は承認が必要です。承認者の公開鍵を管理リポジトリ直下の `allowed_signers` に書きます。

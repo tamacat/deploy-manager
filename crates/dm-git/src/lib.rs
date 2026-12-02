@@ -146,6 +146,162 @@ pub fn log(tool: &Tool, path: &Path, rev: Option<&str>, limit: u32) -> Result<Ve
         .collect())
 }
 
+/// rev をコミット ID にする。
+pub fn rev_parse(tool: &Tool, path: &Path, rev: &str) -> Result<String> {
+    if rev.starts_with('-') {
+        return Err(Error::invalid(format!("rev {rev:?} は使えません")));
+    }
+    Ok(git(tool, Some(path), &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])?.trim().to_string())
+}
+
+/// `base..head` のコミット（古い順）。
+pub fn commits_between(tool: &Tool, path: &Path, base: &str, head: &str) -> Result<Vec<Commit>> {
+    let range = format!("{base}..{head}");
+    let out = git(tool, Some(path), &["log", "--reverse", "--format=%H%x1f%an%x1f%cI%x1f%s", &range])?;
+    Ok(out
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let mut p = l.splitn(4, '\u{1f}');
+            Commit {
+                commit: p.next().unwrap_or("").into(),
+                author: p.next().unwrap_or("").into(),
+                date: p.next().unwrap_or("").into(),
+                subject: p.next().unwrap_or("").into(),
+            }
+        })
+        .collect())
+}
+
+/// 提案用の作業コピーを作る。`src`（作業コピー）を別ディレクトリへ clone し、`base` から `branch` を作る。
+/// 元の作業コピーには何も書き込まない。
+pub fn prepare_workdir(tool: &Tool, src: &Path, dest: &Path, base: &str, branch: &str) -> Result<String> {
+    if dest.exists() {
+        return Err(Error::invalid(format!("{} は既にあります", dest.display())));
+    }
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io_at(parent, e))?;
+    }
+    let src_s = src.to_string_lossy().to_string();
+    let dest_s = dest.to_string_lossy().to_string();
+    git(tool, None, &["clone", "-q", "--no-hardlinks", "--no-checkout", "--", &src_s, &dest_s])?;
+    let base_commit = rev_parse(tool, src, base)?;
+    git(tool, Some(dest), &["checkout", "-q", "-b", branch, &base_commit])?;
+    Ok(base_commit)
+}
+
+/// 指定したパスだけをコミットする（他にステージされている変更は含めない）。変更が無ければ None。
+pub fn commit_paths(tool: &Tool, repo: &Path, paths: &[&Path], message: &str, sign: bool) -> Result<Option<String>> {
+    let rels: Vec<String> =
+        paths.iter().map(|p| p.strip_prefix(repo).unwrap_or(p).to_string_lossy().replace('\\', "/")).collect();
+    let mut add = vec!["add", "--"];
+    add.extend(rels.iter().map(String::as_str));
+    git(tool, Some(repo), &add)?;
+    let mut diff = vec!["diff", "--cached", "--name-only", "--"];
+    diff.extend(rels.iter().map(String::as_str));
+    if git(tool, Some(repo), &diff)?.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut commit = vec!["commit", "-q", "-m", message];
+    if sign {
+        commit.push("-S");
+    }
+    commit.push("--only");
+    commit.push("--");
+    commit.extend(rels.iter().map(String::as_str));
+    git(tool, Some(repo), &commit)?;
+    Ok(Some(rev_parse(tool, repo, "HEAD")?))
+}
+
+/// git の設定値（無ければ None）。
+pub fn config_get(tool: &Tool, repo: &Path, key: &str) -> Option<String> {
+    git(tool, Some(repo), &["config", "--get", key]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// コミットの署名の検証結果。
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Signature {
+    /// git の `%G?`（`G` = 有効、`N` = 署名なし など）
+    pub status: String,
+    /// 署名者（SSH 署名では allowed_signers のプリンシパル）
+    pub signer: String,
+    pub key: String,
+}
+
+impl Signature {
+    pub fn is_good(&self) -> bool {
+        self.status == "G"
+    }
+}
+
+/// コミットの署名を検証する。`allowed_signers` は SSH 署名の検証に使う許可リスト。
+pub fn signature(tool: &Tool, repo: &Path, commit: &str, allowed_signers: Option<&Path>) -> Result<Signature> {
+    let cfg = allowed_signers.map(|p| format!("gpg.ssh.allowedSignersFile={}", p.to_string_lossy().replace('\\', "/")));
+    let mut args: Vec<&str> = Vec::new();
+    if let Some(c) = &cfg {
+        args.extend(["-c", c.as_str()]);
+    }
+    args.extend(["log", "-1", "--format=%G?%x1f%GS%x1f%GK", commit, "--"]);
+    let out = git(tool, Some(repo), &args)?;
+    let mut p = out.trim_end().splitn(3, '\u{1f}');
+    Ok(Signature {
+        status: p.next().unwrap_or("N").to_string(),
+        signer: p.next().unwrap_or("").to_string(),
+        key: p.next().unwrap_or("").to_string(),
+    })
+}
+
+/// ファイルを追加したコミット（最新）。
+pub fn commit_adding(tool: &Tool, repo: &Path, file: &Path) -> Result<Option<String>> {
+    let rel = file.strip_prefix(repo).unwrap_or(file).to_string_lossy().replace('\\', "/");
+    let out = git(tool, Some(repo), &["log", "-1", "--diff-filter=A", "--format=%H", "--", &rel])?;
+    Ok(Some(out.trim().to_string()).filter(|s| !s.is_empty()))
+}
+
+/// ファイルに未コミットの変更があるか（追跡外を含む）。
+pub fn is_dirty(tool: &Tool, repo: &Path, file: &Path) -> Result<bool> {
+    let rel = file.strip_prefix(repo).unwrap_or(file).to_string_lossy().replace('\\', "/");
+    Ok(!git(tool, Some(repo), &["status", "--porcelain", "--", &rel])?.trim().is_empty())
+}
+
+/// 注釈付きタグを作る。
+pub fn create_tag(tool: &Tool, repo: &Path, name: &str, commit: &str, message: &str) -> Result<()> {
+    if name.starts_with('-') {
+        return Err(Error::invalid(format!("タグ名 {name:?} は使えません")));
+    }
+    git(tool, Some(repo), &["tag", "-a", "-m", message, name, commit])?;
+    Ok(())
+}
+
+/// `refspec` を `url` へ push する（force はしない）。
+pub fn push(tool: &Tool, repo: &Path, url: &str, refspec: &str) -> Result<()> {
+    if refspec.starts_with('+') || refspec.starts_with('-') {
+        return Err(Error::denied("force push はしません"));
+    }
+    git(tool, Some(repo), &["push", "--porcelain", "--", url, refspec])?;
+    Ok(())
+}
+
+/// リモートの ref が指すコミット（無ければ None）。
+pub fn ls_remote(tool: &Tool, url: &str, git_ref: &str) -> Result<Option<String>> {
+    let peeled = format!("{git_ref}^{{}}");
+    let out = git(tool, None, &["ls-remote", "--", url, git_ref, &peeled])?;
+    // 注釈付きタグは `^{}` の行が実際のコミット
+    let mut found = None;
+    for line in out.lines() {
+        let mut it = line.split_whitespace();
+        if let (Some(id), Some(name)) = (it.next(), it.next()) {
+            if name == format!("{git_ref}^{{}}") {
+                return Ok(Some(id.to_string()));
+            }
+            if name == git_ref {
+                found = Some(id.to_string());
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// 同期の対象リモート。
 #[derive(Debug, Clone)]
 pub struct RemoteSpec {
@@ -314,6 +470,86 @@ mod tests {
         let r = sync_managed(&tool, &dest, &remotes, None).unwrap();
         assert_eq!(r.action, "fetched");
         assert_eq!(r.head.unwrap().changes, 1);
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// SSH 鍵で署名したテスト用リポジトリ（鍵が作れない環境では None）。
+    pub(crate) fn signed_repo(tool: &Tool, dir: &Path) -> Option<PathBuf> {
+        let key = dir.join("key");
+        let ok = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "t@example.invalid", "-f"])
+            .arg(&key)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            return None;
+        }
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(tool, Some(&repo), &["init", "-q", "-b", "main"]).unwrap();
+        let key_s = key.to_string_lossy().replace('\\', "/");
+        for (k, v) in [
+            ("user.name", "t"),
+            ("user.email", "t@example.invalid"),
+            ("gpg.format", "ssh"),
+            ("user.signingkey", key_s.as_str()),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(tool, Some(&repo), &["config", k, v]).unwrap();
+        }
+        let pubkey = std::fs::read_to_string(dir.join("key.pub")).unwrap();
+        std::fs::write(dir.join("allowed_signers"), format!("t@example.invalid namespaces=\"git\" {}", pubkey.trim()))
+            .unwrap();
+        Some(repo)
+    }
+
+    #[test]
+    fn commits_signs_pushes_and_tags() {
+        let tool = t();
+        let base = temp("sign");
+        let Some(repo) = signed_repo(&tool, &base) else {
+            eprintln!("ssh-keygen が使えないため省略");
+            return;
+        };
+        let a = repo.join("a.txt");
+        std::fs::write(&a, "1").unwrap();
+        std::fs::write(repo.join("other.txt"), "staged but not ours").unwrap();
+        git(&tool, Some(&repo), &["add", "other.txt"]).unwrap();
+        let c1 = commit_paths(&tool, &repo, &[&a], "unsigned", false).unwrap().unwrap();
+        assert!(is_dirty(&tool, &repo, &repo.join("other.txt")).unwrap(), "指定外のファイルはコミットしない");
+        assert_eq!(commit_paths(&tool, &repo, &[&a], "no change", false).unwrap(), None);
+        let b = repo.join("b.txt");
+        std::fs::write(&b, "2").unwrap();
+        let c2 = commit_paths(&tool, &repo, &[&b], "signed", true).unwrap().unwrap();
+        assert_eq!(commit_adding(&tool, &repo, &b).unwrap().as_deref(), Some(c2.as_str()));
+
+        let allowed = base.join("allowed_signers");
+        let s1 = signature(&tool, &repo, &c1, Some(&allowed)).unwrap();
+        assert_eq!(s1.status, "N");
+        let s2 = signature(&tool, &repo, &c2, Some(&allowed)).unwrap();
+        assert!(s2.is_good(), "{s2:?}");
+        assert_eq!(s2.signer, "t@example.invalid");
+
+        let remote = base.join("remote.git");
+        git(&tool, None, &["init", "-q", "--bare", &remote.to_string_lossy()]).unwrap();
+        let url = remote.to_string_lossy().replace('\\', "/");
+        push(&tool, &repo, &url, &format!("{c2}:refs/heads/env/dev")).unwrap();
+        assert_eq!(ls_remote(&tool, &url, "refs/heads/env/dev").unwrap().as_deref(), Some(c2.as_str()));
+        create_tag(&tool, &repo, "app/1", &c2, "release").unwrap();
+        push(&tool, &repo, &url, "refs/tags/app/1:refs/tags/app/1").unwrap();
+        assert_eq!(ls_remote(&tool, &url, "refs/tags/app/1").unwrap().as_deref(), Some(c2.as_str()));
+        assert!(push(&tool, &repo, &url, &format!("+{c1}:refs/heads/env/dev")).is_err());
+        assert!(
+            push(&tool, &repo, &url, &format!("{c1}:refs/heads/env/dev")).is_err(),
+            "fast-forward でない push は拒否"
+        );
+
+        let work = base.join("work");
+        let base_commit = prepare_workdir(&tool, &repo, &work, "HEAD", "dm/CR-1").unwrap();
+        assert_eq!(base_commit, c2);
+        assert_eq!(head(&tool, &work).unwrap().branch.as_deref(), Some("dm/CR-1"));
+        assert!(commits_between(&tool, &work, &c1, &c2).unwrap().len() == 1);
         std::fs::remove_dir_all(&base).ok();
     }
 }

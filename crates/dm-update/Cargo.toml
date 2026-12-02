@@ -1,0 +1,13 @@
+[package]
+name = "dm-update"
+description = "更新アダプタ（maven = dependency-auto-update-tool を子プロセスで実行）。docs/design.md 8.2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dm-core.workspace = true
+dm-exec.workspace = true
+serde.workspace = true

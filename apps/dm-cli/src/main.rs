@@ -31,7 +31,7 @@ fn usage() -> String {
            -w, --workspace <file>   workspace.toml（既定: DM_WORKSPACE または OS の設定ディレクトリ）\n  \
            -p, --project <id>       対象のプロジェクト\n  \
            --json                   結果を JSON で出す\n  \
-           --actor <human|ci|agent> 監査ログに記録する操作主体の種別（既定: DM_ACTOR または human）\n  \
+           --actor <human|ci|agent> 監査ログに記録する操作主体の種別（既定: DM_ACTOR または human。ID は DM_ACTOR_ID またはログオン名）\n  \
            -h, --help               ヘルプ（操作の後ろに付けると、その操作の入力）\n  \
            -V, --version            版を表示\n\nCommands:\n",
     );
@@ -193,7 +193,10 @@ fn op_input(op: &Op, rest: &[String], project: Option<&str>) -> Result<Value, St
 }
 
 fn actor_id() -> String {
-    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "unknown".into())
+    std::env::var("DM_ACTOR_ID")
+        .or_else(|_| std::env::var("USERNAME"))
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "unknown".into())
 }
 
 fn main() -> ExitCode {

@@ -56,6 +56,9 @@ pub struct WorkspaceFile {
     pub lang: Option<String>,
     #[serde(default)]
     pub tools: BTreeMap<String, ToolDef>,
+    /// JDK のメジャー版 → JDK の場所（更新アダプタ maven が使う）。例: `"25" = "C:/jdk-25"`
+    #[serde(default)]
+    pub jdk: BTreeMap<String, String>,
     #[serde(rename = "project", default)]
     pub projects: Vec<ProjectEntry>,
 }

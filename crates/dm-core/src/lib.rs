@@ -6,11 +6,14 @@
 //! - [`audit`] — 監査ログ（追記のみ、ハッシュチェーン）
 
 pub mod audit;
+pub mod change;
 pub mod error;
 pub mod finding;
 pub mod id;
+pub mod ledger;
 pub mod model;
 pub mod project;
+pub mod roles;
 pub mod time;
 pub mod workspace;
 

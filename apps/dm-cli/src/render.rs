@@ -450,6 +450,61 @@ pub fn render(op: &str, v: &Value) -> String {
             }
             out
         }
+        "change.list" => {
+            let rows: Vec<Vec<String>> = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| {
+                    vec![
+                        s(&c["change"]),
+                        s(&c["app"]),
+                        s(&c["state"]),
+                        s(&c["published"]),
+                        s(&c["created_at"]),
+                        truncate(&s(&c["title"]), 60),
+                    ]
+                })
+                .collect();
+            if rows.is_empty() {
+                return "ChangeRequest はありません\n".into();
+            }
+            table(&["CHANGE", "APP", "STATE", "PUBLISHED", "CREATED", "TITLE"], rows)
+        }
+        "ledger.verify" => {
+            let rows: Vec<Vec<String>> = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|l| {
+                    vec![
+                        s(&l["app"]),
+                        if l["ok"].as_bool() == Some(true) { "OK".into() } else { "NG".into() },
+                        s(&l["entries"]),
+                        if l["error"].is_null() {
+                            format!("{} {}", s(&l["last"]["op"]), s(&l["last"]["at"]))
+                        } else {
+                            s(&l["error"])
+                        },
+                    ]
+                })
+                .collect();
+            table(&["APP", "CHAIN", "ENTRIES", "LAST / ERROR"], rows)
+        }
+        "publish.run" if v["dry_run"].as_bool() == Some(true) => {
+            let mut out = format!(
+                "{} → {}: {}（承認 {} / {}）\n",
+                s(&v["change"]),
+                s(&v["env"]),
+                if v["ready"].as_bool() == Some(true) { "反映できます" } else { "反映できません" },
+                s(&v["approvals"]),
+                s(&v["required_approvals"])
+            );
+            for b in v["blockers"].as_array().into_iter().flatten() {
+                let _ = writeln!(out, "  - {}", s(b));
+            }
+            out
+        }
         _ => {
             let mut out = String::new();
             generic(v, 0, &mut out);

@@ -1,12 +1,18 @@
-# ロールの割り当て（P1 で使う）
+# ロールの割り当て（docs/design.md 9.2）
+# principal は user:<ID>（人。CLI は DM_ACTOR_ID またはログオン名）、agent:<ID>（AI）、ci:<ID>（CI）。* を使える。
+# 割り当てが 1 つも無いプロジェクトではロールによる制限をしない。
 [[assign]]
-principal = "group:billing-dev"
+principal = "user:*"
 roles = ["reader", "proposer", "publisher-nonprod"]
 
 [[assign]]
-principal = "group:billing-lead"
+principal = "user:billing-lead-*"
 roles = ["approver", "publisher-prod"]
 
 [[assign]]
 principal = "agent:*"
-roles = ["reader", "proposer"]
+roles = ["reader", "proposer", "publisher-nonprod"]
+
+[[assign]]
+principal = "ci:*"
+roles = ["reader", "publisher-nonprod"]

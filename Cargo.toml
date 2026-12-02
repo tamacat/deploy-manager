@@ -9,6 +9,7 @@ members = [
     "crates/dm-scan",
     "crates/dm-git",
     "crates/dm-forge",
+    "crates/dm-update",
     "crates/dm-ops",
     "apps/dm-cli",
     "apps/dm-mcp",
@@ -33,6 +34,7 @@ dm-exec = { path = "crates/dm-exec" }
 dm-scan = { path = "crates/dm-scan" }
 dm-git = { path = "crates/dm-git" }
 dm-forge = { path = "crates/dm-forge" }
+dm-update = { path = "crates/dm-update" }
 dm-ops = { path = "crates/dm-ops" }
 
 [profile.release]

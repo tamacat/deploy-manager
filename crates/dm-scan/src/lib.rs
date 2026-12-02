@@ -6,6 +6,7 @@
 pub mod convert;
 
 use dm_core::finding::Finding;
+use dm_core::model::RepoDef;
 use dm_core::project::{App, Project};
 use dm_core::workspace::Workspace;
 use dm_core::{Error, Result};
@@ -143,56 +144,77 @@ pub fn tool(ws: &Workspace) -> Tool {
     Tool::from_def(TOOL_NAME, ws.tool(TOOL_NAME), &ws.dir())
 }
 
-/// App をスキャンして結果を保存する。
-pub fn scan_app(ws: &Workspace, project: &Project, app: &App) -> Result<AppScan> {
-    let tool = tool(ws);
-    let program = tool.resolve()?;
-    let verified = tool.verify(&program)?;
-    let ignored = vex_ignored(app)?;
-    let state = ws.project_state_dir(project.id());
-    fs::create_dir_all(&state).map_err(|e| Error::io_at(&state, e))?;
-    let cache = state.join("http-cache.json");
-    let scanned_at = dm_core::time::now_utc();
+/// スキャンの共通設定。
+struct Scanner<'a> {
+    ws: &'a Workspace,
+    tool: Tool,
+    cache: PathBuf,
+    ignored: Vec<String>,
+    project: &'a str,
+    app: &'a str,
+    scanned_at: String,
+}
 
-    let mut result = AppScan {
-        project: project.id().into(),
-        app: app.id.clone(),
-        scanned_at: scanned_at.clone(),
-        tool: None,
-        tool_verified: verified,
-        ignored: ignored.clone(),
-        repos: Vec::new(),
-        findings: Vec::new(),
-    };
+/// 1 リポジトリ分の結果。
+struct RepoResult {
+    scan: RepoScan,
+    tool: Option<String>,
+    findings: Vec<Finding>,
+    inventory: Vec<convert::InventoryItem>,
+}
 
-    for repo in &app.def.repos {
-        let checkout = ws.checkout(project.id(), &app.id, &repo.id)?;
-        let mut rs = RepoScan {
-            repo: repo.id.clone(),
-            path: checkout.path.display().to_string(),
-            managed: checkout.managed,
-            inputs: Vec::new(),
-            error: None,
+impl<'a> Scanner<'a> {
+    fn new(ws: &'a Workspace, project: &'a Project, app: &'a App) -> Result<(Scanner<'a>, bool)> {
+        let tool = tool(ws);
+        let program = tool.resolve()?;
+        let verified = tool.verify(&program)?;
+        let state = ws.project_state_dir(project.id());
+        fs::create_dir_all(&state).map_err(|e| Error::io_at(&state, e))?;
+        Ok((
+            Scanner {
+                ws,
+                tool,
+                cache: state.join("http-cache.json"),
+                ignored: vex_ignored(app)?,
+                project: project.id(),
+                app: &app.id,
+                scanned_at: dm_core::time::now_utc(),
+            },
+            verified,
+        ))
+    }
+
+    fn scan_repo(&self, repo: &RepoDef, dir: &Path, managed: bool) -> RepoResult {
+        let mut out = RepoResult {
+            scan: RepoScan {
+                repo: repo.id.clone(),
+                path: dir.display().to_string(),
+                managed,
+                inputs: Vec::new(),
+                error: None,
+            },
+            tool: None,
+            findings: Vec::new(),
+            inventory: Vec::new(),
         };
-        if !checkout.path.is_dir() {
-            rs.error = Some(if checkout.managed {
+        if !dir.is_dir() {
+            out.scan.error = Some(if managed {
                 "作業コピーがありません（`dm repo sync` で clone してください）".into()
             } else {
                 "local_repos で指定した場所がありません".into()
             });
-            result.repos.push(rs);
-            continue;
+            return out;
         }
-        let inputs = if repo.scan.is_empty() { detect_inputs(&checkout.path) } else { repo.scan.clone() };
+        let inputs = if repo.scan.is_empty() { detect_inputs(dir) } else { repo.scan.clone() };
         if inputs.is_empty() {
-            rs.error = Some("スキャンできる入力ファイル（lock / pom / SBOM）が見つかりません".into());
+            out.scan.error = Some("スキャンできる入力ファイル（lock / pom / SBOM）が見つかりません".into());
         }
         for source in inputs {
             let mut is =
                 InputScan { source: source.clone(), components: 0, findings: 0, warnings: Vec::new(), error: None };
-            if !checkout.path.join(&source).is_file() {
+            if !dir.join(&source).is_file() {
                 is.error = Some("ファイルがありません".into());
-                rs.inputs.push(is);
+                out.scan.inputs.push(is);
                 continue;
             }
             let mut args: Vec<OsString> = vec![
@@ -201,31 +223,31 @@ pub fn scan_app(ws: &Workspace, project: &Project, app: &App) -> Result<AppScan>
                 "json".into(),
                 "--no-fail".into(),
                 "--cache".into(),
-                cache.clone().into(),
+                self.cache.clone().into(),
                 "--lang".into(),
-                ws.lang().into(),
+                self.ws.lang().into(),
             ];
-            if !ignored.is_empty() {
+            if !self.ignored.is_empty() {
                 args.push("--ignore".into());
-                args.push(ignored.join(",").into());
+                args.push(self.ignored.join(",").into());
             }
-            match dm_exec::run(&tool, &args, Some(&checkout.path)) {
+            match dm_exec::run(&self.tool, &args, Some(dir)) {
                 Err(e) => is.error = Some(e.message),
-                Ok(out) if !out.success() => {
-                    is.error = Some(format!("終了コード {:?}: {}", out.exit_code, out.stderr.trim()));
+                Ok(o) if !o.success() => {
+                    is.error = Some(format!("終了コード {:?}: {}", o.exit_code, o.stderr.trim()));
                 }
-                Ok(out) => {
-                    let parsed = serde_json::from_str::<serde_json::Value>(&out.stdout)
+                Ok(o) => {
+                    let parsed = serde_json::from_str::<serde_json::Value>(&o.stdout)
                         .map_err(|e| format!("JSON を読めません: {e}"))
                         .and_then(|doc| {
                             convert::convert(
                                 &doc,
                                 &convert::Context {
-                                    project: project.id(),
-                                    app: &app.id,
+                                    project: self.project,
+                                    app: self.app,
                                     repo: &repo.id,
                                     source: &source,
-                                    detected_at: &scanned_at,
+                                    detected_at: &self.scanned_at,
                                 },
                             )
                         });
@@ -235,18 +257,46 @@ pub fn scan_app(ws: &Workspace, project: &Project, app: &App) -> Result<AppScan>
                             is.components = c.components;
                             is.findings = c.findings.len();
                             is.warnings = c.warnings;
-                            result.tool.get_or_insert(c.tool);
-                            result.findings.extend(c.findings);
+                            out.tool.get_or_insert(c.tool);
+                            out.findings.extend(c.findings);
+                            out.inventory.extend(c.inventory);
                         }
                     }
                 }
             }
-            rs.inputs.push(is);
+            out.scan.inputs.push(is);
         }
-        result.repos.push(rs);
+        out
     }
+}
 
-    result.findings.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.title.cmp(&b.title)));
+fn sort_findings(findings: &mut [Finding]) {
+    findings.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.title.cmp(&b.title)));
+}
+
+/// App をスキャンして結果を保存する。
+pub fn scan_app(ws: &Workspace, project: &Project, app: &App) -> Result<AppScan> {
+    let (scanner, verified) = Scanner::new(ws, project, app)?;
+    let mut result = AppScan {
+        project: project.id().into(),
+        app: app.id.clone(),
+        scanned_at: scanner.scanned_at.clone(),
+        tool: None,
+        tool_verified: verified,
+        ignored: scanner.ignored.clone(),
+        repos: Vec::new(),
+        findings: Vec::new(),
+    };
+    for repo in &app.def.repos {
+        let checkout = ws.checkout(project.id(), &app.id, &repo.id)?;
+        let r = scanner.scan_repo(repo, &checkout.path, checkout.managed);
+        if result.tool.is_none() {
+            result.tool = r.tool;
+        }
+        result.findings.extend(r.findings);
+        result.repos.push(r.scan);
+    }
+    sort_findings(&mut result.findings);
     let path = scan_path(ws, project.id(), &app.id);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| Error::io_at(parent, e))?;
@@ -254,6 +304,79 @@ pub fn scan_app(ws: &Workspace, project: &Project, app: &App) -> Result<AppScan>
     let json = serde_json::to_string_pretty(&result).map_err(|e| Error::invalid(e.to_string()))?;
     fs::write(&path, json).map_err(|e| Error::io_at(&path, e))?;
     Ok(result)
+}
+
+/// 任意のディレクトリ（提案の作業コピーなど）を 1 リポジトリとしてスキャンした結果。保存はしない。
+/// Finding の ID は通常のスキャンと同じ規則で作るため、比較できる。
+#[derive(Serialize, Debug, Clone)]
+pub struct DirScan {
+    pub scanned_at: String,
+    pub tool: Option<String>,
+    pub tool_verified: bool,
+    pub repo: RepoScan,
+    pub findings: Vec<Finding>,
+    pub inventory: Vec<convert::InventoryItem>,
+}
+
+pub fn scan_dir(ws: &Workspace, project: &Project, app: &App, repo: &RepoDef, dir: &Path) -> Result<DirScan> {
+    let (scanner, verified) = Scanner::new(ws, project, app)?;
+    let mut r = scanner.scan_repo(repo, dir, true);
+    sort_findings(&mut r.findings);
+    Ok(DirScan {
+        scanned_at: scanner.scanned_at,
+        tool: r.tool,
+        tool_verified: verified,
+        repo: r.scan,
+        findings: r.findings,
+        inventory: r.inventory,
+    })
+}
+
+/// 最小の CycloneDX 1.5 SBOM（JSON）。
+pub fn cyclonedx(
+    app: &str,
+    version: &str,
+    tool: Option<&str>,
+    inventory: &[convert::InventoryItem],
+) -> serde_json::Value {
+    let mut seen = BTreeSet::new();
+    let components: Vec<serde_json::Value> = inventory
+        .iter()
+        .filter(|i| seen.insert(i.component.purl.clone().unwrap_or_else(|| i.component.display_name())))
+        .map(|i| {
+            let c = &i.component;
+            let mut v = serde_json::json!({ "type": "library", "name": c.name });
+            if let Some(g) = &c.group {
+                v["group"] = g.clone().into();
+            }
+            if let Some(ver) = &c.version {
+                v["version"] = ver.clone().into();
+            }
+            if let Some(purl) = &c.purl {
+                v["purl"] = purl.clone().into();
+                v["bom-ref"] = purl.clone().into();
+            }
+            if !i.licenses.is_empty() {
+                v["licenses"] =
+                    i.licenses.iter().map(|l| serde_json::json!({ "expression": l })).collect::<Vec<_>>().into();
+            }
+            v
+        })
+        .collect();
+    let properties: Vec<serde_json::Value> =
+        tool.map(|t| vec![serde_json::json!({ "name": "deploy-manager:scanner", "value": t })]).unwrap_or_default();
+    serde_json::json!({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "version": 1,
+        "metadata": {
+            "timestamp": dm_core::time::now_utc(),
+            "tools": { "components": [ { "type": "application", "name": "deploy-manager", "version": env!("CARGO_PKG_VERSION") } ] },
+            "component": { "type": "application", "name": app, "version": version },
+            "properties": properties,
+        },
+        "components": components,
+    })
 }
 
 /// 保存済みのスキャン結果を読む（無ければ None）。

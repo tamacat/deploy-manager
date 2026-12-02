@@ -6,6 +6,7 @@
 
 use dm_core::finding::*;
 use dm_core::id::stable_id;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// 変換の文脈（どのプロジェクト・App・リポジトリ・入力ファイルの結果か）。
@@ -24,6 +25,16 @@ pub struct Converted {
     pub components: usize,
     pub findings: Vec<Finding>,
     pub warnings: Vec<String>,
+    /// 依存の一覧（SBOM の作成に使う）
+    pub inventory: Vec<InventoryItem>,
+}
+
+/// SBOM に載せる依存 1 件。
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct InventoryItem {
+    pub component: ComponentRef,
+    #[serde(default)]
+    pub licenses: Vec<String>,
 }
 
 fn s(v: &Value, key: &str) -> Option<String> {
@@ -76,6 +87,13 @@ pub fn convert(doc: &Value, ctx: &Context) -> Result<Converted, String> {
     out.warnings = doc.get("input").map(|i| strings(i, "warnings")).unwrap_or_default();
     let components = doc.get("components").and_then(Value::as_array).cloned().unwrap_or_default();
     out.components = components.len();
+    out.inventory = components
+        .iter()
+        .map(|c| InventoryItem {
+            component: component(c),
+            licenses: c.get("check").map(|ch| strings(ch, "licenses")).unwrap_or_default(),
+        })
+        .collect();
 
     let base = |kind: FindingKind,
                 severity: Severity,
@@ -214,6 +232,8 @@ mod tests {
         let out = convert(&doc, &ctx()).unwrap();
         assert_eq!(out.tool, "software-update-checker-cli 0.3.2");
         assert_eq!(out.components, 2);
+        assert_eq!(out.inventory.len(), 2);
+        assert_eq!(out.inventory[0].licenses, ["MIT"]);
         let vulns: Vec<&Finding> = out.findings.iter().filter(|f| f.kind == FindingKind::Vulnerability).collect();
         assert_eq!(vulns.len(), 7);
         // 先頭は critical の minimist（優先度順）

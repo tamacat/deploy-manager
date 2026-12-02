@@ -10,5 +10,6 @@
 | [adr/0005-forge-abstraction.md](adr/0005-forge-abstraction.md) | git ホスティングを capability 付きのアダプタで汎用化する |
 | [adr/0006-use-software-update-checker-as-is.md](adr/0006-use-software-update-checker-as-is.md) | software-update-checker は CLI として改変せずに利用する |
 | [adr/0007-project-hierarchy.md](adr/0007-project-hierarchy.md) | プロジェクト → アプリ / システム → 環境 の階層で管理し、1 プロジェクト = 1 管理リポジトリとする |
+| [adr/0008-http-client.md](adr/0008-http-client.md) | HTTP クライアントに ureq（rustls）を使う（P1b、提案） |
 
 ADR の状態は「提案 → 承認 → 廃止 / 置き換え」で管理する。

@@ -6,13 +6,14 @@ AIエージェントと人間が協力して、アプリの更新作業とセキ
 - 設計: [docs/design.md](docs/design.md)
 - 判断の記録: [docs/adr/](docs/adr/)
 
-現在は **P0**（読み取りが中心）の段階です。できることは次のとおりです。
+現在は **P1a** の段階です。できることは次のとおりです。
 
 - プロジェクト → アプリ / システム → 環境 の階層で、複数のプロジェクトを管理する（1 プロジェクト = 1 管理リポジトリ）
 - 依存の脆弱性・EOL・更新候補を [software-update-checker-cli](https://github.com/tamacat/dependency-auto-update-tool/tree/main/software-update-checker) でスキャンし、優先度順に一覧する
 - 環境ごとの設定（base + overlay）の差分を、環境依存とシークレットを除いて比較する
 - git ホスティング（GitHub / GitLab / Azure DevOps / CodeCommit / Bitbucket / 汎用 git）のリモートを扱う（P0 は git の操作のみ）
 - 同じ操作を CLI（`dm`）と MCP サーバ（`dm-mcp`）から使う。すべての操作を監査ログに残す
+- Maven の依存更新を提案・検証し（[dependency-auto-update-tool](https://github.com/tamacat/dependency-auto-update-tool)）、人の署名付き承認を経て、環境ごとの反映先リポジトリへ push する。経緯は管理リポジトリの台帳・SBOM・VEX に残す
 
 ## ビルド
 
@@ -62,8 +63,29 @@ dm project init --id myproj --path C:/work/dm/myproj-mgmt --name "マイプロ�
 }
 ```
 
-AI に公開するのは、読み取りの操作と手元の状態だけを変える操作（`scan_run`、`repo_sync`）だけです。
-承認、本番への反映、シークレットの値の取得は公開しません。
+AI に公開するのは、読み取りの操作、手元の状態だけを変える操作（`scan_run`、`repo_sync`、`change_propose` など）と、本番以外への反映（`publish_run`）です。
+承認、本番への反映、シークレットの値の取得は行えません。
+
+### 依存の更新と反映（P1a）
+
+管理リポジトリは git リポジトリにしてください（ChangeRequest・承認・台帳をコミットで記録します）。
+`workspace.toml` に dependency-auto-update-tool の jar（`[tools.dependency-auto-update-tool]`）と JDK の場所（`[jdk]`）を、
+`app.toml` の `[repo.update]` にビルドに使う JDK のメジャー版を指定します（[examples/workspace.toml](examples/workspace.toml)）。
+
+```powershell
+dm -p billing scan run --app web-api
+dm -p billing change propose --app web-api                  # 更新して mvn verify。ChangeRequest を作る
+dm -p billing change validate --app web-api --change CR-…   # 再スキャンして解消・残存・新規を記録
+dm -p billing publish run --app web-api --change CR-… --env dev
+dm -p billing change approve --app web-api --change CR-…    # 人のみ。署名付きコミットで承認を記録
+dm -p billing publish run --app web-api --change CR-… --env prod --dry-run
+dm -p billing change verify --app web-api --change CR-…
+dm -p billing ledger verify
+```
+
+承認は、提案者以外の人が、git の SSH / GPG 署名付きコミットで行います（`git config gpg.format ssh`、`user.signingkey`）。
+署名の検証には管理リポジトリ直下の `allowed_signers`（`git` の形式。プリンシパルは承認者の `user.email`）を使います。
+CLI の操作主体の ID は `DM_ACTOR_ID`（省略時はログオン名）で、`roles.toml` の `user:<ID>` と照合します。
 
 ## 開発
 

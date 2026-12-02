@@ -90,8 +90,8 @@ pub struct Project {
     pub envs: Vec<Env>,
     pub forges: BTreeMap<String, ForgeFile>,
     pub clouds: BTreeMap<String, CloudFile>,
-    /// `roles.toml`（P0 では読み込むだけ）
-    pub roles: Option<toml::Table>,
+    /// `roles.toml`（割り当てが無ければロールでの制限はしない）
+    pub roles: RolesFile,
     /// ID の順
     pub apps: Vec<App>,
     pub issues: Vec<Issue>,
@@ -180,7 +180,7 @@ impl Project {
             }
         }
         let clouds: BTreeMap<String, CloudFile> = read_dir_tomls(&root, "clouds")?;
-        let roles = read_optional_toml::<toml::Table>(&root, "roles.toml")?;
+        let roles: RolesFile = read_optional_toml(&root, "roles.toml")?.unwrap_or_default();
 
         // App
         let env_ids: Vec<String> = envs.iter().map(|e| e.id.clone()).collect();

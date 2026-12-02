@@ -1,0 +1,1260 @@
+//! 変更の提案・検証・承認・反映（P1。docs/design.md 3.2、5.5、5.6、9.3）。
+//!
+//! ```text
+//! change.propose ─▶ change.validate ─▶ change.approve（人・署名付きコミット）─▶ publish.run（git push）─▶ change.verify
+//! ```
+//!
+//! 管理リポジトリ（プロジェクトのルート）に次を記録し、操作ごとにコミットする。
+//! - `apps/<app>/changes/<CR>.json` … ChangeRequest
+//! - `apps/<app>/approvals/<CR>/<approver>.toml` … 承認（署名付きコミットで追加する）
+//! - `apps/<app>/ledger.jsonl` … 更新履歴の台帳（ハッシュチェーン）
+//! - `apps/<app>/sbom/<CR>.cdx.json` … 反映した内容の SBOM
+//!
+//! 提案の作業コピーはワークスペースの `state/projects/<p>/work/<CR>/<repo>`（元の作業コピーには書き込まない）。
+
+use crate::ops::{git_tool, load, opt, req, to_value};
+use crate::schema::{self, boolean, enumeration, object, string};
+use crate::{Access, Channel, Context, Op};
+use dm_core::audit::ActorKind;
+use dm_core::change::{self, ChangeRequest, FindingRef, HistoryEntry, PublishRecord, State, Validation};
+use dm_core::finding::{FindingKind, Severity};
+use dm_core::ledger::{self, LedgerEntry};
+use dm_core::model::{PublishMode, RepoDef};
+use dm_core::project::{App, Project};
+use dm_core::{Error, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn cr() -> schema::Prop {
+    string("change", "ChangeRequest ID（CR-…）", true)
+}
+
+pub fn all() -> Vec<Op> {
+    vec![
+        Op {
+            name: "change.propose",
+            summary: "依存の更新を提案する（更新アダプタで更新・ビルド確認し、ChangeRequest を作る。リモートには書き込まない）",
+            access: Access::LocalWrite,
+            ai: true,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("app", "App ID", true),
+                    string("repo", "リポジトリ ID（省略時は updater のある source リポジトリ）", false),
+                    string("title", "題名", false),
+                ])
+            },
+            handler: change_propose,
+        },
+        Op {
+            name: "change.validate",
+            summary: "提案を検証する（作業コピーを再スキャンし、解消・残存・新規の脆弱性を記録する）",
+            access: Access::LocalWrite,
+            ai: true,
+            input: || object(vec![schema::project(), string("app", "App ID", true), cr()]),
+            handler: change_validate,
+        },
+        Op {
+            name: "change.list",
+            summary: "ChangeRequest の一覧",
+            access: Access::Read,
+            ai: true,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("app", "App ID（省略時は全 App）", false),
+                    enumeration(
+                        "state",
+                        "状態",
+                        &["proposed", "validated", "approved", "published", "verified", "rejected", "closed"],
+                        false,
+                    ),
+                ])
+            },
+            handler: change_list,
+        },
+        Op {
+            name: "change.show",
+            summary: "ChangeRequest の詳細（更新内容、検証結果、承認、環境ごとの publish の可否）",
+            access: Access::Read,
+            ai: true,
+            input: || object(vec![schema::project(), string("app", "App ID", true), cr()]),
+            handler: change_show,
+        },
+        Op {
+            name: "change.approve",
+            summary: "提案を承認する（承認記録を署名付きコミットで管理リポジトリに追加する）",
+            access: Access::LocalWrite,
+            ai: false,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("app", "App ID", true),
+                    cr(),
+                    string("comment", "コメント", false),
+                    boolean("unsigned", "署名せずにコミットする（allow_unsigned_approvals の環境でだけ数える）"),
+                ])
+            },
+            handler: change_approve,
+        },
+        Op {
+            name: "change.close",
+            summary: "提案を取り下げる",
+            access: Access::LocalWrite,
+            ai: false,
+            input: || {
+                object(vec![schema::project(), string("app", "App ID", true), cr(), string("reason", "理由", false)])
+            },
+            handler: change_close,
+        },
+        Op {
+            name: "publish.run",
+            summary: "環境へ反映する（deploy 先のリポジトリへ git push。昇格順・承認数・ロールを確認する。AI は本番に反映できない）",
+            access: Access::RemoteWrite,
+            ai: true,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("app", "App ID", true),
+                    cr(),
+                    string("env", "環境", true),
+                    boolean("dry_run", "確認だけ行い、push しない"),
+                ])
+            },
+            handler: publish_run,
+        },
+        Op {
+            name: "change.verify",
+            summary: "反映先のリモートの ref が反映したコミットを指しているか確認する",
+            access: Access::LocalWrite,
+            ai: true,
+            input: || object(vec![schema::project(), string("app", "App ID", true), cr()]),
+            handler: change_verify,
+        },
+        Op {
+            name: "ledger.verify",
+            summary: "更新履歴の台帳（apps/<app>/ledger.jsonl）のハッシュチェーンを検証する",
+            access: Access::Read,
+            ai: true,
+            input: || object(vec![schema::project(), string("app", "App ID（省略時は全 App）", false)]),
+            handler: ledger_verify,
+        },
+        Op {
+            name: "vex.add",
+            summary: "VEX（脆弱性の影響有無の判断）を記録する（apps/<app>/vex/openvex.json）",
+            access: Access::LocalWrite,
+            ai: false,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("app", "App ID", true),
+                    string("vulnerability", "脆弱性 ID（CVE / GHSA など）", true),
+                    enumeration("status", "状態", &["not_affected", "affected", "fixed", "under_investigation"], true),
+                    enumeration(
+                        "justification",
+                        "not_affected の根拠",
+                        &[
+                            "component_not_present",
+                            "vulnerable_code_not_present",
+                            "vulnerable_code_not_in_execute_path",
+                            "vulnerable_code_cannot_be_controlled_by_adversary",
+                            "inline_mitigations_already_exist",
+                        ],
+                        false,
+                    ),
+                    string("statement", "判断の説明", false),
+                ])
+            },
+            handler: vex_add,
+        },
+    ]
+}
+
+// ---------------------------------------------------------------- 共通
+
+fn valid_cr_id(id: &str) -> bool {
+    id.starts_with("CR-") && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn cr_path(app: &App, id: &str) -> PathBuf {
+    app.dir.join("changes").join(format!("{id}.json"))
+}
+
+fn ledger_path(app: &App) -> PathBuf {
+    app.dir.join("ledger.jsonl")
+}
+
+fn approvals_dir(app: &App, id: &str) -> PathBuf {
+    app.dir.join("approvals").join(id)
+}
+
+fn work_root(ctx: &Context, p: &Project, id: &str) -> PathBuf {
+    ctx.ws.project_state_dir(p.id()).join("work").join(id)
+}
+
+fn load_cr(app: &App, id: &str) -> Result<ChangeRequest> {
+    if !valid_cr_id(id) {
+        return Err(Error::invalid(format!("ChangeRequest ID {id:?} は使えません")));
+    }
+    let path = cr_path(app, id);
+    if !path.is_file() {
+        return Err(Error::not_found(format!("App {} に ChangeRequest {id} はありません", app.id)));
+    }
+    let text = fs::read_to_string(&path).map_err(|e| Error::io_at(&path, e))?;
+    serde_json::from_str(&text).map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
+}
+
+fn write_json(path: &Path, v: &impl Serialize) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| Error::io_at(parent, e))?;
+    }
+    let mut text = serde_json::to_string_pretty(v).map_err(|e| Error::invalid(e.to_string()))?;
+    text.push('\n');
+    fs::write(path, text).map_err(|e| Error::io_at(path, e))
+}
+
+/// 管理リポジトリが git の作業コピーのルートであることを確かめる（記録はコミットで共有するため）。
+fn ensure_mgmt_repo(ctx: &Context, p: &Project) -> Result<dm_exec::Tool> {
+    let tool = git_tool(ctx);
+    if !dm_git::is_work_tree(&tool, &p.root) {
+        return Err(Error::invalid(format!(
+            "管理リポジトリ {} が git リポジトリではありません（変更の記録はコミットで共有します。git init してください）",
+            p.root.display()
+        )));
+    }
+    Ok(tool)
+}
+
+struct Record<'a> {
+    env: Option<&'a str>,
+    op: &'a str,
+    result: &'a str,
+    evidence: Value,
+}
+
+/// ChangeRequest を保存し、台帳に追記し、まとめてコミットする。
+#[allow(clippy::too_many_arguments)]
+fn save_and_commit(
+    ctx: &Context,
+    tool: &dm_exec::Tool,
+    p: &Project,
+    app: &App,
+    cr: &ChangeRequest,
+    rec: Record,
+    extra: &[PathBuf],
+    sign: bool,
+) -> Result<Option<String>> {
+    let path = cr_path(app, &cr.id);
+    write_json(&path, cr)?;
+    ledger::append(
+        &ledger_path(app),
+        LedgerEntry {
+            seq: 0,
+            prev: String::new(),
+            at: dm_core::time::now_utc(),
+            project: p.id().into(),
+            app: app.id.clone(),
+            env: rec.env.map(str::to_string),
+            actor: ctx.actor.clone(),
+            op: rec.op.into(),
+            change: Some(cr.id.clone()),
+            result: rec.result.into(),
+            evidence: rec.evidence,
+            hash: String::new(),
+        },
+    )?;
+    let ledger = ledger_path(app);
+    let mut paths: Vec<&Path> = vec![&path, &ledger];
+    paths.extend(extra.iter().map(PathBuf::as_path));
+    let env = rec.env.map(|e| format!(" [{e}]")).unwrap_or_default();
+    let message = format!("dm: {} {} {}{env} → {}\n\n{}", rec.op, app.id, cr.id, cr.state.as_str(), cr.title);
+    dm_git::commit_paths(tool, &p.root, &paths, &message, sign)
+}
+
+fn source_repo<'a>(app: &'a App, input: &Value) -> Result<&'a RepoDef> {
+    match opt(input, "repo") {
+        Some(id) => {
+            app.repo(id).ok_or_else(|| Error::not_found(format!("App {} にリポジトリ {id} はありません", app.id)))
+        }
+        None => {
+            let cands: Vec<&RepoDef> = app.def.repos.iter().filter(|r| r.updater.is_some()).collect();
+            match cands.as_slice() {
+                [one] => Ok(one),
+                [] => Err(Error::invalid(format!("App {} に updater を指定したリポジトリがありません", app.id))),
+                _ => Err(Error::invalid("updater のあるリポジトリが複数あります。repo を指定してください")),
+            }
+        }
+    }
+}
+
+fn workdir_head(tool: &dm_exec::Tool, cr: &ChangeRequest) -> Result<String> {
+    let dir = Path::new(&cr.workdir);
+    if !dm_git::is_work_tree(tool, dir) {
+        return Err(Error::not_found(format!("{}: 提案の作業コピー {} がありません", cr.id, dir.display())));
+    }
+    let head = dm_git::rev_parse(tool, dir, "HEAD")?;
+    if cr.head_commit.as_deref() != Some(head.as_str()) {
+        return Err(Error::denied(format!(
+            "{}: 提案の作業コピーの HEAD（{head}）が記録（{}）と違います。作業コピーが変更されています",
+            cr.id,
+            cr.head_commit.as_deref().unwrap_or("-")
+        )));
+    }
+    Ok(head)
+}
+
+fn is_security(kind: FindingKind) -> bool {
+    matches!(kind, FindingKind::Vulnerability | FindingKind::Malicious)
+}
+
+// ---------------------------------------------------------------- propose
+
+fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let app = p.app(req(input, "app")?)?;
+    let repo = source_repo(app, input)?;
+    let updater = repo.updater.clone().unwrap_or_default();
+    if updater != "maven" {
+        return Err(Error::invalid(format!(
+            "リポジトリ {} の updater {updater:?} には対応していません（P1 は maven のみ）",
+            repo.id
+        )));
+    }
+    let tool = ensure_mgmt_repo(ctx, &p)?;
+    let checkout = ctx.ws.checkout(p.id(), &app.id, &repo.id)?;
+    if !dm_git::is_work_tree(&tool, &checkout.path) {
+        return Err(Error::not_found(format!(
+            "{} は git の作業コピーではありません（`dm repo sync` を実行してください）",
+            checkout.path.display()
+        )));
+    }
+
+    // 提案の対象（直近のスキャン結果のうち、このリポジトリのセキュリティ上の検出事項）
+    let findings: Vec<FindingRef> = dm_scan::load_app_scan(&ctx.ws, p.id(), &app.id)?
+        .map(|s| s.findings)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| f.repo == repo.id && is_security(f.kind))
+        .map(|f| FindingRef {
+            id: f.id.clone(),
+            title: f.title.clone(),
+            vulnerability: f.vulnerability.as_ref().map(|v| v.cve().unwrap_or(&v.id).to_string()),
+            component: match &f.component.version {
+                Some(v) => format!("{} {v}", f.component.display_name()),
+                None => f.component.display_name(),
+            },
+        })
+        .collect();
+
+    let id = change::new_id(p.id(), &app.id);
+    let branch = format!("dm/{id}");
+    let root = work_root(ctx, &p, &id);
+    let workdir = root.join(&repo.id);
+    let base = repo.branch.clone().unwrap_or_else(|| "HEAD".into());
+    let run = || -> Result<(String, dm_update::Outcome)> {
+        let base_commit = dm_git::prepare_workdir(&tool, &checkout.path, &workdir, &base, &branch)?;
+        let outcome = dm_update::run_maven(&ctx.ws, &workdir, &branch, &repo.update, &root.join("updater"))?;
+        Ok((base_commit, outcome))
+    };
+    let (base_commit, outcome) = match run() {
+        Ok(x) => x,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&root);
+            return Err(e);
+        }
+    };
+    if let Some(env_failure) = &outcome.environment_failure {
+        let _ = fs::remove_dir_all(&root);
+        return Err(Error::tool(format!("更新ツールの事前確認に失敗しました: {env_failure}")));
+    }
+    let head = dm_git::rev_parse(&tool, &workdir, "HEAD")?;
+    let commits = dm_git::commits_between(&tool, &workdir, &base_commit, &head)?;
+    let summary = json!({
+        "tool": outcome.tool,
+        "exit_code": outcome.exit_code,
+        "detections": outcome.detections,
+        "updates": outcome.updates,
+    });
+    if commits.is_empty() {
+        let _ = fs::remove_dir_all(&root);
+        return Ok(json!({
+            "created": false,
+            "message": "適用できる更新はありませんでした（候補が無いか、ビルド確認に通りませんでした）",
+            "base_commit": base_commit,
+            "updater": summary,
+        }));
+    }
+
+    let fixes: BTreeSet<String> =
+        outcome.updates.iter().filter(|u| u.commit.is_some()).flat_map(|u| u.fixes.clone()).collect();
+    let applied = outcome.updates.iter().filter(|u| u.commit.is_some()).count();
+    let title = opt(input, "title").map(str::to_string).unwrap_or_else(|| {
+        format!(
+            "{} の依存を更新（{applied} 件{}）",
+            repo.id,
+            if fixes.is_empty() { String::new() } else { format!("、脆弱性 {} 件を修正", fixes.len()) }
+        )
+    });
+    let now = dm_core::time::now_utc();
+    let cr = ChangeRequest {
+        id: id.clone(),
+        project: p.id().into(),
+        app: app.id.clone(),
+        repo: repo.id.clone(),
+        title,
+        state: State::Proposed,
+        proposer: ctx.actor.clone(),
+        proposer_email: dm_git::config_get(&tool, &p.root, "user.email"),
+        created_at: now.clone(),
+        base_branch: repo.branch.clone(),
+        base_commit: base_commit.clone(),
+        branch,
+        head_commit: Some(head.clone()),
+        workdir: workdir.to_string_lossy().to_string(),
+        updater,
+        findings,
+        updates: outcome.updates.clone(),
+        validation: None,
+        publishes: Vec::new(),
+        history: vec![HistoryEntry { at: now, actor: ctx.actor.clone(), from: None, to: State::Proposed, note: None }],
+    };
+    let commit = save_and_commit(
+        ctx,
+        &tool,
+        &p,
+        app,
+        &cr,
+        Record {
+            env: None,
+            op: "change.propose",
+            result: "proposed",
+            evidence: json!({ "base_commit": base_commit, "head_commit": head, "commits": commits.len(), "fixes": fixes, "tool": outcome.tool }),
+        },
+        &[],
+        false,
+    )?;
+    Ok(json!({
+        "created": true,
+        "change": cr.id,
+        "state": cr.state,
+        "title": cr.title,
+        "branch": cr.branch,
+        "workdir": cr.workdir,
+        "base_commit": cr.base_commit,
+        "head_commit": cr.head_commit,
+        "commits": to_value(&commits),
+        "updates": to_value(&cr.updates),
+        "fixes": fixes,
+        "targets": cr.findings.len(),
+        "management_commit": commit,
+        "next": format!("change.validate で検証してください（change = {}）", cr.id),
+    }))
+}
+
+// ---------------------------------------------------------------- validate
+
+fn change_validate(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let app = p.app(req(input, "app")?)?;
+    let mut cr = load_cr(app, req(input, "change")?)?;
+    if !matches!(cr.state, State::Proposed | State::Validated | State::Approved) {
+        return Err(Error::denied(format!("{}: 状態 {} の提案は検証できません", cr.id, cr.state.as_str())));
+    }
+    let tool = ensure_mgmt_repo(ctx, &p)?;
+    workdir_head(&tool, &cr)?;
+    let repo = app.repo(&cr.repo).ok_or_else(|| Error::not_found(format!("リポジトリ {} がありません", cr.repo)))?;
+    let scan = dm_scan::scan_dir(&ctx.ws, &p, app, repo, Path::new(&cr.workdir))?;
+
+    let after: BTreeSet<&str> = scan.findings.iter().filter(|f| is_security(f.kind)).map(|f| f.id.as_str()).collect();
+    let before: BTreeSet<String> = dm_scan::load_app_scan(&ctx.ws, p.id(), &app.id)?
+        .map(|s| s.findings.into_iter().filter(|f| f.repo == cr.repo).map(|f| f.id).collect())
+        .unwrap_or_else(|| cr.findings.iter().map(|f| f.id.clone()).collect());
+    let resolved: Vec<String> =
+        cr.findings.iter().filter(|f| !after.contains(f.id.as_str())).map(|f| f.id.clone()).collect();
+    let remaining: Vec<String> =
+        cr.findings.iter().filter(|f| after.contains(f.id.as_str())).map(|f| f.id.clone()).collect();
+    let introduced: Vec<&dm_core::finding::Finding> =
+        scan.findings.iter().filter(|f| is_security(f.kind) && !before.contains(&f.id)).collect();
+
+    let mut notes = Vec::new();
+    let mut failed = false;
+    let scan_errors: Vec<String> = scan
+        .repo
+        .error
+        .iter()
+        .cloned()
+        .chain(scan.repo.inputs.iter().filter_map(|i| i.error.as_ref().map(|e| format!("{}: {e}", i.source))))
+        .collect();
+    if !scan_errors.is_empty() {
+        failed = true;
+        notes.push(format!("再スキャンに失敗しました: {}", scan_errors.join(" / ")));
+    }
+    let serious: Vec<&&dm_core::finding::Finding> =
+        introduced.iter().filter(|f| f.kind == FindingKind::Malicious || f.severity >= Severity::High).collect();
+    if !serious.is_empty() {
+        failed = true;
+        notes.push(format!("更新で high 以上の脆弱性が新たに {} 件入ります", serious.len()));
+    }
+    for u in cr.updates.iter().filter(|u| u.commit.is_none()) {
+        notes.push(format!("{} {} → {} は適用していません（{}）", u.target, u.current, u.candidate, u.validation));
+    }
+    if !cr.findings.is_empty() && resolved.is_empty() {
+        notes.push("対象の脆弱性は解消していません（バージョン更新のみ）".into());
+    }
+
+    cr.validation = Some(Validation {
+        at: scan.scanned_at.clone(),
+        outcome: if failed { "failed" } else { "passed" }.into(),
+        resolved: resolved.clone(),
+        remaining: remaining.clone(),
+        introduced: introduced.iter().map(|f| f.title.clone()).collect(),
+        notes: notes.clone(),
+    });
+    if cr.state == State::Approved {
+        cr.transition(State::Validated, &ctx.actor, Some("再検証したため、承認をやり直します".into()))?;
+    }
+    cr.transition(if failed { State::Rejected } else { State::Validated }, &ctx.actor, None)?;
+
+    // SBOM（publish で管理リポジトリへ記録する）
+    let sbom =
+        dm_scan::cyclonedx(&app.id, cr.head_commit.as_deref().unwrap_or(""), scan.tool.as_deref(), &scan.inventory);
+    write_json(&work_root(ctx, &p, &cr.id).join("sbom.cdx.json"), &sbom)?;
+
+    let commit = save_and_commit(
+        ctx,
+        &tool,
+        &p,
+        app,
+        &cr,
+        Record {
+            env: None,
+            op: "change.validate",
+            result: cr.state.as_str(),
+            evidence: json!({ "resolved": resolved.len(), "remaining": remaining.len(), "introduced": introduced.len(), "tool": scan.tool, "tool_verified": scan.tool_verified }),
+        },
+        &[],
+        false,
+    )?;
+    Ok(json!({
+        "change": cr.id,
+        "state": cr.state,
+        "validation": to_value(&cr.validation),
+        "components": scan.inventory.len(),
+        "management_commit": commit,
+    }))
+}
+
+// ---------------------------------------------------------------- list / show
+
+fn change_list(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let apps: Vec<&App> = match opt(input, "app") {
+        Some(id) => vec![p.app(id)?],
+        None => p.apps.iter().collect(),
+    };
+    let state = opt(input, "state");
+    let mut out = Vec::new();
+    for app in apps {
+        let dir = app.dir.join("changes");
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let mut files: Vec<PathBuf> =
+            entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+        files.sort();
+        for f in files.iter().rev() {
+            let id = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            match load_cr(app, &id) {
+                Ok(cr) if state.is_none_or(|s| s == cr.state.as_str()) => out.push(json!({
+                    "app": app.id,
+                    "change": cr.id,
+                    "state": cr.state,
+                    "title": cr.title,
+                    "repo": cr.repo,
+                    "proposer": cr.proposer,
+                    "created_at": cr.created_at,
+                    "published": cr.published_envs(),
+                })),
+                Ok(_) => {}
+                Err(e) => out.push(json!({ "app": app.id, "change": id, "error": e.message })),
+            }
+        }
+    }
+    Ok(Value::Array(out))
+}
+
+fn change_show(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let app = p.app(req(input, "app")?)?;
+    let cr = load_cr(app, req(input, "change")?)?;
+    let tool = git_tool(ctx);
+    let git_ok = dm_git::is_work_tree(&tool, &p.root);
+    let gates: Vec<Value> = app
+        .envs
+        .iter()
+        .map(|env| {
+            let g = gates(ctx, &tool, &p, app, &cr, env, git_ok);
+            json!({ "env": env, "ready": g.blockers.is_empty(), "blockers": g.blockers, "approvals": g.approvals, "required_approvals": g.required })
+        })
+        .collect();
+    let mut v = to_value(&cr);
+    v["gates"] = Value::Array(gates);
+    v["approvals"] = to_value(&read_approvals(&tool, &p, app, &cr, git_ok));
+    Ok(v)
+}
+
+// ---------------------------------------------------------------- approve
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+struct ApprovalFile {
+    change: String,
+    head_commit: String,
+    approver: String,
+    actor: String,
+    at: String,
+    comment: Option<String>,
+}
+
+#[derive(Serialize, Debug, Clone)]
+struct ApprovalStatus {
+    file: String,
+    approver: String,
+    at: String,
+    commit: Option<String>,
+    signed: bool,
+    signer: Option<String>,
+    /// 承認として数えられない理由（数えられるなら None）
+    problem: Option<String>,
+}
+
+fn file_key(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@') { c } else { '_' }).collect()
+}
+
+fn same_identity(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// 承認者（git の user.email と操作主体の ID）が提案者と同じか。
+fn is_proposer(cr: &ChangeRequest, approver_email: &str, actor_id: &str) -> bool {
+    same_identity(approver_email, &cr.proposer.id)
+        || cr.proposer_email.as_deref().is_some_and(|e| same_identity(approver_email, e))
+        || (cr.proposer.kind == ActorKind::Human && same_identity(actor_id, &cr.proposer.id))
+}
+
+/// 承認の記録を読み、それぞれ数えられるかを判定する（署名の有無は数える側で見る）。
+fn read_approvals(
+    tool: &dm_exec::Tool,
+    p: &Project,
+    app: &App,
+    cr: &ChangeRequest,
+    git_ok: bool,
+) -> Vec<ApprovalStatus> {
+    let dir = approvals_dir(app, &cr.id);
+    let Ok(entries) = fs::read_dir(&dir) else { return Vec::new() };
+    let allowed_signers = p.root.join("allowed_signers");
+    let mut files: Vec<PathBuf> =
+        entries.flatten().map(|e| e.path()).filter(|f| f.extension().is_some_and(|x| x == "toml")).collect();
+    files.sort();
+    let mut out = Vec::new();
+    for f in files {
+        let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let parsed = fs::read_to_string(&f)
+            .map_err(|e| e.to_string())
+            .and_then(|t| toml::from_str::<ApprovalFile>(&t).map_err(|e| e.to_string()));
+        let a = match parsed {
+            Ok(a) => a,
+            Err(e) => {
+                out.push(ApprovalStatus {
+                    file: name,
+                    approver: String::new(),
+                    at: String::new(),
+                    commit: None,
+                    signed: false,
+                    signer: None,
+                    problem: Some(format!("読めません: {e}")),
+                });
+                continue;
+            }
+        };
+        let mut st = ApprovalStatus {
+            file: name,
+            approver: a.approver.clone(),
+            at: a.at.clone(),
+            commit: None,
+            signed: false,
+            signer: None,
+            problem: None,
+        };
+        let mut problem = None;
+        if a.change != cr.id {
+            problem = Some("別の ChangeRequest の承認です".to_string());
+        } else if cr.head_commit.as_deref() != Some(a.head_commit.as_str()) {
+            problem = Some("承認後に内容が変わりました（承認したコミットが現在と違います）".into());
+        } else if is_proposer(cr, &a.approver, &a.actor) {
+            problem = Some("提案者自身の承認は数えません".into());
+        } else if !git_ok {
+            problem = Some("管理リポジトリが git リポジトリではありません".into());
+        } else if dm_git::is_dirty(tool, &p.root, &f).unwrap_or(true) {
+            problem = Some("承認記録がコミットされていないか、コミット後に書き換えられています".into());
+        } else {
+            match dm_git::commit_adding(tool, &p.root, &f) {
+                Ok(Some(c)) => {
+                    let sig = dm_git::signature(
+                        tool,
+                        &p.root,
+                        &c,
+                        allowed_signers.is_file().then_some(allowed_signers.as_path()),
+                    );
+                    st.commit = Some(c);
+                    if let Ok(sig) = sig {
+                        if sig.is_good() && same_identity(&sig.signer, &a.approver) {
+                            st.signed = true;
+                        }
+                        st.signer = Some(sig.signer).filter(|s| !s.is_empty());
+                    }
+                }
+                Ok(None) => problem = Some("承認記録を追加したコミットが見つかりません".into()),
+                Err(e) => problem = Some(e.message),
+            }
+        }
+        st.problem = problem;
+        out.push(st);
+    }
+    out
+}
+
+fn change_approve(ctx: &Context, input: &Value) -> Result<Value> {
+    if ctx.actor.kind != ActorKind::Human {
+        return Err(Error::denied("承認は人だけが行えます"));
+    }
+    let p = load(ctx, input)?;
+    let app = p.app(req(input, "app")?)?;
+    let mut cr = load_cr(app, req(input, "change")?)?;
+    // 反映途中（published）でも承認できる（承認の必要な環境の手前まで反映してから承認する運用）
+    if !matches!(cr.state, State::Validated | State::Approved | State::Published) {
+        return Err(Error::denied(format!(
+            "{}: 状態 {} の提案は承認できません（検証済みの提案だけ）",
+            cr.id,
+            cr.state.as_str()
+        )));
+    }
+    if !dm_core::roles::has_any(&p.roles, &ctx.actor, &["approver".into()]) {
+        return Err(Error::denied(format!(
+            "{} には approver ロールがありません",
+            dm_core::roles::principal(&ctx.actor)
+        )));
+    }
+    let tool = ensure_mgmt_repo(ctx, &p)?;
+    workdir_head(&tool, &cr)?;
+    let approver = dm_git::config_get(&tool, &p.root, "user.email")
+        .ok_or_else(|| Error::invalid("git の user.email が設定されていません（承認者の識別に使います）"))?;
+    if is_proposer(&cr, &approver, &ctx.actor.id) {
+        return Err(Error::denied("提案者自身は承認できません"));
+    }
+    let head = cr.head_commit.clone().unwrap_or_default();
+    let path = approvals_dir(app, &cr.id).join(format!("{}.toml", file_key(&approver)));
+    if path.is_file()
+        && let Ok(old) = fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| toml::from_str::<ApprovalFile>(&t).map_err(|e| e.to_string()))
+        && old.head_commit == head
+    {
+        return Err(Error::invalid(format!("{approver} は {} を既に承認しています", cr.id)));
+    }
+    let record = ApprovalFile {
+        change: cr.id.clone(),
+        head_commit: head.clone(),
+        approver: approver.clone(),
+        actor: ctx.actor.id.clone(),
+        at: dm_core::time::now_utc(),
+        comment: opt(input, "comment").map(str::to_string),
+    };
+    let text = toml::to_string(&record).map_err(|e| Error::invalid(e.to_string()))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| Error::io_at(parent, e))?;
+    }
+    fs::write(
+        &path,
+        format!("# 承認記録（deploy-manager）。署名付きコミットで追加したものだけを承認として数える\n{text}"),
+    )
+    .map_err(|e| Error::io_at(&path, e))?;
+    let sign = !input.get("unsigned").and_then(Value::as_bool).unwrap_or(false);
+    if cr.state == State::Published {
+        cr.history.push(HistoryEntry {
+            at: record.at.clone(),
+            actor: ctx.actor.clone(),
+            from: Some(State::Published),
+            to: State::Published,
+            note: Some(format!(
+                "{approver} が承認{}",
+                record.comment.as_deref().map(|c| format!(": {c}")).unwrap_or_default()
+            )),
+        });
+    } else {
+        cr.transition(State::Approved, &ctx.actor, record.comment.clone())?;
+    }
+    let commit = save_and_commit(
+        ctx,
+        &tool,
+        &p,
+        app,
+        &cr,
+        Record {
+            env: None,
+            op: "change.approve",
+            result: "approved",
+            evidence: json!({ "approver": approver, "head_commit": head, "signed": sign }),
+        },
+        std::slice::from_ref(&path),
+        sign,
+    );
+    let commit = match commit {
+        Ok(c) => c,
+        Err(e) => {
+            // 署名に失敗した場合など。書いた承認記録は消す（台帳と ChangeRequest は git で戻す）
+            let _ = fs::remove_file(&path);
+            let _ = dm_git::git(
+                &tool,
+                Some(&p.root),
+                &[
+                    "checkout",
+                    "-q",
+                    "HEAD",
+                    "--",
+                    &format!("apps/{}/changes/{}.json", app.id, cr.id),
+                    &format!("apps/{}/ledger.jsonl", app.id),
+                ],
+            );
+            return Err(Error::tool(format!(
+                "承認のコミットに失敗しました（署名の設定: git config user.signingkey / gpg.format を確認してください）: {}",
+                e.message
+            )));
+        }
+    };
+    Ok(json!({
+        "change": cr.id,
+        "state": cr.state,
+        "approver": approver,
+        "signed": sign,
+        "management_commit": commit,
+        "file": path.display().to_string(),
+        "warning": (!sign).then_some("署名していないため、allow_unsigned_approvals の環境でだけ承認として数えます"),
+    }))
+}
+
+fn change_close(ctx: &Context, input: &Value) -> Result<Value> {
+    if ctx.actor.kind != ActorKind::Human {
+        return Err(Error::denied("取り下げは人だけが行えます"));
+    }
+    let p = load(ctx, input)?;
+    let app = p.app(req(input, "app")?)?;
+    let mut cr = load_cr(app, req(input, "change")?)?;
+    let tool = ensure_mgmt_repo(ctx, &p)?;
+    let reason = opt(input, "reason").map(str::to_string);
+    cr.transition(State::Closed, &ctx.actor, reason.clone())?;
+    let commit = save_and_commit(
+        ctx,
+        &tool,
+        &p,
+        app,
+        &cr,
+        Record { env: None, op: "change.close", result: "closed", evidence: json!({ "reason": reason }) },
+        &[],
+        false,
+    )?;
+    Ok(json!({ "change": cr.id, "state": cr.state, "management_commit": commit }))
+}
+
+// ---------------------------------------------------------------- publish
+
+struct Gates {
+    blockers: Vec<String>,
+    approvals: usize,
+    required: u32,
+}
+
+/// 環境へ publish できるかを判定する（docs/design.md 9.3）。
+fn gates(
+    ctx: &Context,
+    tool: &dm_exec::Tool,
+    p: &Project,
+    app: &App,
+    cr: &ChangeRequest,
+    env: &str,
+    git_ok: bool,
+) -> Gates {
+    let mut blockers = Vec::new();
+    let Ok(env_def) = p.env(env) else {
+        return Gates { blockers: vec![format!("環境 {env} はありません")], approvals: 0, required: 0 };
+    };
+    let required = env_def.def.approvals;
+    if !app.envs.iter().any(|e| e == env) {
+        blockers.push(format!("App {} は環境 {env} を使いません", app.id));
+    }
+    if !matches!(cr.state, State::Validated | State::Approved | State::Published) {
+        blockers.push(format!("状態が {} です（検証済みの提案だけ反映できます）", cr.state.as_str()));
+    }
+    if cr.published_envs().contains(&env) {
+        blockers.push(format!("{env} には反映済みです"));
+    }
+    // 昇格順: 前の環境に反映済みであること
+    if let Some(pos) = app.envs.iter().position(|e| e == env) {
+        let missing: Vec<&String> =
+            app.envs[..pos].iter().filter(|e| !cr.published_envs().contains(&e.as_str())).collect();
+        if !missing.is_empty() {
+            blockers.push(format!(
+                "先に {} へ反映してください（昇格順）",
+                missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    // 承認
+    let approvals: BTreeSet<String> = read_approvals(tool, p, app, cr, git_ok)
+        .into_iter()
+        .filter(|a| a.problem.is_none() && (a.signed || env_def.def.allow_unsigned_approvals))
+        .map(|a| a.approver.to_ascii_lowercase())
+        .collect();
+    if (approvals.len() as u32) < required {
+        blockers.push(format!(
+            "承認が足りません（{} / {required}{}）",
+            approvals.len(),
+            if env_def.def.allow_unsigned_approvals { "" } else { "、署名付きの承認のみ数えます" }
+        ));
+    }
+    if !dm_core::roles::has_any(&p.roles, &ctx.actor, &env_def.def.publish_roles) {
+        blockers.push(format!(
+            "{} には {env} への反映に必要なロール（{}）がありません",
+            dm_core::roles::principal(&ctx.actor),
+            env_def.def.publish_roles.join(" / ")
+        ));
+    }
+    if ctx.channel == Channel::Mcp && env_def.def.production {
+        blockers.push(format!("{env} は本番環境です。AI（MCP）からは反映できません"));
+    }
+    match app.deploys.get(env).and_then(|d| d.target.as_ref()) {
+        None => blockers.push(format!("apps/{}/deploy/{env}.toml に [target] がありません", app.id)),
+        Some(t) if t.mode == PublishMode::PullRequest => {
+            blockers.push("mode = \"pull-request\" は P1b で対応します（git ホスティングの API が必要）".into())
+        }
+        Some(_) => {}
+    }
+    if !git_ok {
+        blockers.push("管理リポジトリが git リポジトリではありません".into());
+    }
+    Gates { blockers, approvals: approvals.len(), required }
+}
+
+fn render_tag(pattern: &str, app: &str, env: &str, cr: &str, seq: u32) -> String {
+    let date: String = dm_core::time::now_utc().chars().filter(|c| c.is_ascii_digit()).take(8).collect();
+    pattern
+        .replace("{date}", &date)
+        .replace("{app}", app)
+        .replace("{env}", env)
+        .replace("{change}", cr)
+        .replace("{seq}", &seq.to_string())
+}
+
+fn valid_ref_name(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with(['-', '/', '.'])
+        && !s.ends_with(['/', '.'])
+        && !s.contains("..")
+        && !s.contains("//")
+        && !s.contains("@{")
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+}
+
+fn target_url(p: &Project, app: &App, repo_id: &str, remote: Option<&str>) -> Result<(String, String)> {
+    let repo = app.repo(repo_id).ok_or_else(|| {
+        Error::invalid(format!("deploy の [target] の repo {repo_id} が App {} にありません", app.id))
+    })?;
+    let specs = crate::ops::remote_specs(p, repo)?;
+    let spec = match remote {
+        Some(name) => specs.into_iter().find(|s| s.name == name),
+        None => specs.into_iter().find(|s| s.primary),
+    }
+    .ok_or_else(|| Error::invalid(format!("リポジトリ {repo_id} に push 先のリモートがありません")))?;
+    Ok((spec.name, spec.url))
+}
+
+fn publish_run(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let app = p.app(req(input, "app")?)?;
+    let mut cr = load_cr(app, req(input, "change")?)?;
+    let env = req(input, "env")?;
+    let tool = git_tool(ctx);
+    let git_ok = dm_git::is_work_tree(&tool, &p.root);
+    let g = gates(ctx, &tool, &p, app, &cr, env, git_ok);
+    let dry_run = input.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    if dry_run || !g.blockers.is_empty() {
+        let v = json!({ "change": cr.id, "env": env, "ready": g.blockers.is_empty(), "blockers": g.blockers, "approvals": g.approvals, "required_approvals": g.required, "dry_run": dry_run });
+        if dry_run {
+            return Ok(v);
+        }
+        return Err(Error::denied(format!("{env} へは反映できません: {}", g.blockers.join(" / "))));
+    }
+    let head = workdir_head(&tool, &cr)?;
+    let target =
+        app.deploys.get(env).and_then(|d| d.target.clone()).ok_or_else(|| Error::invalid("[target] がありません"))?;
+    let (remote, url) = target_url(&p, app, &target.repo, target.remote.as_deref())?;
+    let workdir = PathBuf::from(&cr.workdir);
+
+    let (git_ref, refspec, release) = match target.mode {
+        PublishMode::Branch | PublishMode::Mirror => {
+            let branch = target.branch.clone().ok_or_else(|| {
+                Error::invalid(format!("apps/{}/deploy/{env}.toml の [target] に branch がありません", app.id))
+            })?;
+            if !valid_ref_name(&branch) {
+                return Err(Error::invalid(format!("ブランチ名 {branch:?} は使えません")));
+            }
+            let r = format!("refs/heads/{branch}");
+            (r.clone(), format!("{head}:{r}"), format!("{branch}@{}", &head[..head.len().min(12)]))
+        }
+        PublishMode::Tag => {
+            let pattern = target.tag_pattern.clone().unwrap_or_else(|| "{app}/{date}-{seq}".into());
+            let mut tag = None;
+            for seq in 1..=999 {
+                let t = render_tag(&pattern, &app.id, env, &cr.id, seq);
+                if !valid_ref_name(&t) {
+                    return Err(Error::invalid(format!("タグ名 {t:?} は使えません（tag_pattern を確認してください）")));
+                }
+                let exists_remote = dm_git::ls_remote(&tool, &url, &format!("refs/tags/{t}"))?.is_some();
+                let exists_local = dm_git::rev_parse(&tool, &workdir, &format!("refs/tags/{t}")).is_ok();
+                if !exists_remote && !exists_local {
+                    tag = Some(t);
+                    break;
+                }
+                if !pattern.contains("{seq}") {
+                    return Err(Error::invalid(format!(
+                        "タグ {t} は既にあります（tag_pattern に {{seq}} を入れてください）"
+                    )));
+                }
+            }
+            let t = tag.ok_or_else(|| Error::invalid("空いているタグ名が見つかりません"))?;
+            dm_git::create_tag(&tool, &workdir, &t, &head, &format!("{} {} → {env}\n\n{}", app.id, cr.id, cr.title))?;
+            let r = format!("refs/tags/{t}");
+            (r.clone(), format!("{r}:{r}"), t)
+        }
+        PublishMode::PullRequest => unreachable!("gates で除外済み"),
+    };
+
+    dm_git::push(&tool, &workdir, &url, &refspec)?;
+
+    // 以降はリモートへの反映後。記録に失敗しても push は取り消さない（エラーで知らせる）
+    let record = PublishRecord {
+        env: env.into(),
+        at: dm_core::time::now_utc(),
+        actor: ctx.actor.clone(),
+        repo: target.repo.clone(),
+        remote: remote.clone(),
+        url: dm_forge::redact_url(&url),
+        git_ref: git_ref.clone(),
+        commit: head.clone(),
+        release: release.clone(),
+        verified: false,
+    };
+    cr.publishes.push(record.clone());
+    cr.transition(State::Published, &ctx.actor, Some(format!("{env}: {release}")))?;
+
+    let mut extra = Vec::new();
+    let sbom_src = work_root(ctx, &p, &cr.id).join("sbom.cdx.json");
+    let sbom_dst = app.dir.join("sbom").join(format!("{}.cdx.json", cr.id));
+    if sbom_src.is_file() && !sbom_dst.is_file() {
+        if let Some(parent) = sbom_dst.parent() {
+            fs::create_dir_all(parent).map_err(|e| Error::io_at(parent, e))?;
+        }
+        fs::copy(&sbom_src, &sbom_dst).map_err(|e| Error::io_at(&sbom_dst, e))?;
+        extra.push(sbom_dst.clone());
+    }
+    let fixes: BTreeSet<&String> = cr.updates.iter().filter(|u| u.commit.is_some()).flat_map(|u| &u.fixes).collect();
+    let commit = save_and_commit(
+        ctx,
+        &tool,
+        &p,
+        app,
+        &cr,
+        Record {
+            env: Some(env),
+            op: "publish.run",
+            result: "published",
+            evidence: json!({ "repo": target.repo, "remote": remote, "url": record.url, "ref": git_ref, "commit": head, "release": release, "approvals": g.approvals, "fixes": fixes, "sbom": sbom_dst.is_file() }),
+        },
+        &extra,
+        false,
+    )
+    .map_err(|e| Error::io(format!("push は完了しましたが、記録のコミットに失敗しました: {}", e.message)))?;
+    Ok(json!({
+        "change": cr.id,
+        "env": env,
+        "state": cr.state,
+        "pushed": { "remote": remote, "url": record.url, "ref": git_ref, "commit": head },
+        "release": release,
+        "management_commit": commit,
+        "next": "change.verify でリモートへの反映を確認してください",
+    }))
+}
+
+fn change_verify(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let app = p.app(req(input, "app")?)?;
+    let mut cr = load_cr(app, req(input, "change")?)?;
+    let tool = ensure_mgmt_repo(ctx, &p)?;
+    let mut results = Vec::new();
+    let mut changed = false;
+    for rec in cr.publishes.iter_mut() {
+        if rec.verified {
+            results.push(json!({ "env": rec.env, "ref": rec.git_ref, "verified": true }));
+            continue;
+        }
+        let (_, url) = target_url(&p, app, &rec.repo, Some(&rec.remote))?;
+        let remote_commit = dm_git::ls_remote(&tool, &url, &rec.git_ref)?;
+        let ok = remote_commit.as_deref() == Some(rec.commit.as_str());
+        if ok {
+            rec.verified = true;
+            changed = true;
+        }
+        results.push(json!({ "env": rec.env, "ref": rec.git_ref, "expected": rec.commit, "remote": remote_commit, "verified": ok }));
+    }
+    let all_envs = app.envs.iter().all(|e| cr.publishes.iter().any(|r| &r.env == e && r.verified));
+    if all_envs && cr.state == State::Published {
+        cr.transition(State::Verified, &ctx.actor, Some("全環境への反映を確認".into()))?;
+        changed = true;
+    }
+    let commit = if changed {
+        save_and_commit(
+            ctx,
+            &tool,
+            &p,
+            app,
+            &cr,
+            Record {
+                env: None,
+                op: "change.verify",
+                result: cr.state.as_str(),
+                evidence: json!({ "results": results }),
+            },
+            &[],
+            false,
+        )?
+    } else {
+        None
+    };
+    Ok(json!({ "change": cr.id, "state": cr.state, "results": results, "management_commit": commit }))
+}
+
+// ---------------------------------------------------------------- ledger / vex
+
+fn ledger_verify(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let apps: Vec<&App> = match opt(input, "app") {
+        Some(id) => vec![p.app(id)?],
+        None => p.apps.iter().collect(),
+    };
+    let mut out = Vec::new();
+    for app in apps {
+        let path = ledger_path(app);
+        match ledger::verify(&path) {
+            Ok(entries) => out.push(json!({ "app": app.id, "ok": true, "entries": entries.len(), "last": entries.last().map(|e| json!({ "seq": e.seq, "at": e.at, "op": e.op, "change": e.change, "result": e.result })) })),
+            Err(e) => out.push(json!({ "app": app.id, "ok": false, "error": e.message })),
+        }
+    }
+    Ok(Value::Array(out))
+}
+
+fn vex_add(ctx: &Context, input: &Value) -> Result<Value> {
+    if ctx.actor.kind != ActorKind::Human {
+        return Err(Error::denied("VEX の記録は人だけが行えます"));
+    }
+    let p = load(ctx, input)?;
+    let app = p.app(req(input, "app")?)?;
+    let tool = ensure_mgmt_repo(ctx, &p)?;
+    let vuln = req(input, "vulnerability")?;
+    if !vuln.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')) {
+        return Err(Error::invalid(format!("脆弱性 ID {vuln:?} は使えません")));
+    }
+    let status = req(input, "status")?;
+    let justification = opt(input, "justification");
+    if status == "not_affected" && justification.is_none() && opt(input, "statement").is_none() {
+        return Err(Error::invalid("not_affected には justification か statement が必要です（OpenVEX）"));
+    }
+    let path = app.dir.join("vex").join("openvex.json");
+    let mut doc: Value = if path.is_file() {
+        let text = fs::read_to_string(&path).map_err(|e| Error::io_at(&path, e))?;
+        serde_json::from_str(&text).map_err(|e| Error::invalid(format!("{}: {e}", path.display())))?
+    } else {
+        json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "@id": format!("urn:deploy-manager:vex:{}:{}", p.id(), app.id),
+            "author": "deploy-manager",
+            "version": 0,
+            "statements": [],
+        })
+    };
+    let now = dm_core::time::now_utc();
+    let mut st = json!({
+        "vulnerability": { "name": vuln },
+        "status": status,
+        "timestamp": now,
+    });
+    if let Some(j) = justification {
+        st["justification"] = j.into();
+    }
+    if let Some(s) = opt(input, "statement") {
+        st["impact_statement"] = s.into();
+    }
+    let statements = doc
+        .get_mut("statements")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| Error::invalid(format!("{}: statements がありません", path.display())))?;
+    statements.push(st.clone());
+    doc["version"] = (doc.get("version").and_then(Value::as_u64).unwrap_or(0) + 1).into();
+    doc["timestamp"] = now.clone().into();
+    write_json(&path, &doc)?;
+    ledger::append(
+        &ledger_path(app),
+        LedgerEntry {
+            seq: 0,
+            prev: String::new(),
+            at: now,
+            project: p.id().into(),
+            app: app.id.clone(),
+            env: None,
+            actor: ctx.actor.clone(),
+            op: "vex.add".into(),
+            change: None,
+            result: status.into(),
+            evidence: st.clone(),
+            hash: String::new(),
+        },
+    )?;
+    let ledger = ledger_path(app);
+    let commit = dm_git::commit_paths(
+        &tool,
+        &p.root,
+        &[&path, &ledger],
+        &format!("dm: vex.add {} {vuln} → {status}", app.id),
+        false,
+    )?;
+    Ok(json!({ "app": app.id, "file": path.display().to_string(), "statement": st, "management_commit": commit }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_tags() {
+        assert!(valid_cr_id("CR-20261203-abc123") && !valid_cr_id("CR-../x") && !valid_cr_id("x"));
+        assert!(valid_ref_name("env/stage") && valid_ref_name("web-api/20261203-1"));
+        for bad in ["", "-x", "a..b", "a//b", "a b", "x@{1}", "/a", "a/", "+main"] {
+            assert!(!valid_ref_name(bad), "{bad}");
+        }
+        let t = render_tag("{app}/{date}-{seq}", "web-api", "prod", "CR-1", 3);
+        assert!(t.starts_with("web-api/20") && t.ends_with("-3"), "{t}");
+        assert_eq!(file_key("Alice Smith <a@example.com>"), "Alice_Smith__a@example.com_");
+        assert!(same_identity("A@Example.com ", "a@example.com"));
+    }
+}

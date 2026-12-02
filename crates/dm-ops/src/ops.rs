@@ -45,7 +45,7 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "project.init",
-            summary: "管理リポジトリの雛形を作り、ワークスペースに登録する（人のみ）",
+            summary: "管理リポジトリの雛形を作り、ワークスペースに登録する",
             access: Access::LocalWrite,
             ai: false,
             input: || {
@@ -211,15 +211,15 @@ pub fn all() -> Vec<Op> {
 
 // ---------------------------------------------------------------- 共通
 
-fn opt<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn opt<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
     input.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
-fn req<'a>(input: &'a Value, key: &str) -> Result<&'a str> {
+pub(crate) fn req<'a>(input: &'a Value, key: &str) -> Result<&'a str> {
     opt(input, key).ok_or_else(|| Error::invalid(format!("{key} を指定してください")))
 }
 
-fn load(ctx: &Context, input: &Value) -> Result<Project> {
+pub(crate) fn load(ctx: &Context, input: &Value) -> Result<Project> {
     ctx.ws.load_project(req(input, "project")?)
 }
 
@@ -230,11 +230,11 @@ fn target_apps<'a>(project: &'a Project, input: &Value) -> Result<Vec<&'a App>> 
     }
 }
 
-fn to_value<T: serde::Serialize>(v: &T) -> Value {
+pub(crate) fn to_value<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
-fn git_tool(ctx: &Context) -> dm_exec::Tool {
+pub(crate) fn git_tool(ctx: &Context) -> dm_exec::Tool {
     dm_git::tool(ctx.ws.tool("git"), &ctx.ws.dir())
 }
 
@@ -508,7 +508,7 @@ fn env_list(ctx: &Context, input: &Value) -> Result<Value> {
 
 // ---------------------------------------------------------------- repo
 
-fn remote_specs(p: &Project, repo: &dm_core::model::RepoDef) -> Result<Vec<dm_git::RemoteSpec>> {
+pub(crate) fn remote_specs(p: &Project, repo: &dm_core::model::RepoDef) -> Result<Vec<dm_git::RemoteSpec>> {
     let any_primary = repo.remotes.iter().any(|r| r.primary);
     repo.remotes
         .iter()

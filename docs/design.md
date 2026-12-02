@@ -1,6 +1,6 @@
 # deploy-manager 設計書
 
-- 状態: ドラフト（v0.2）
+- 状態: ドラフト（v0.3）
 - 作成日: 2026-12-03
 - 関連: [ADR 一覧](adr/)
 
@@ -10,6 +10,7 @@
 |---|---|---|
 | v0.1 | 2026-12-03 | 初版 |
 | v0.2 | 2026-12-03 | プロジェクト階層を導入。git ホスティングを汎用化（複数・CI/CD 別ホスティング対応）。反映のスコープを「リモートリポジトリへの push まで」に限定。software-update-checker は CLI として利用するだけにする |
+| v0.3 | 2026-12-03 | P1a の実装に合わせて追記（12.2）。承認は反映途中（published）でも行えるようにした（承認の必要な環境の手前まで先に反映する運用のため）。HTTP クライアントの選定を [ADR-0008](adr/0008-http-client.md) に分離 |
 
 ---
 
@@ -546,7 +547,7 @@ apply    → ブランチ作成、コミット、（設定により）push と P
 
 - 承認の正は **ChangeRequest ごとの承認記録**。次のいずれか（ポリシーで指定）で満たす。
   1. ホスティングの PR 承認（`approval_read` を持つアダプタ）。承認者・日時・PR の URL を根拠として記録
-  2. ツール独自の承認記録: 承認者が GUI / CLI で承認すると、`approvals/<change-id>/<approver>.toml` を **署名付きコミット**（SSH / GPG 署名）で管理リポジトリに追加する。`generic` を含むすべてのホスティングで使える
+  2. ツール独自の承認記録: 承認者が GUI / CLI で承認すると、`apps/<app>/approvals/<change-id>/<approver>.toml` を **署名付きコミット**（SSH / GPG 署名）で管理リポジトリに追加する。`generic` を含むすべてのホスティングで使える
 - 本番向けのゲートでは、承認者が人であること、必要数を満たすこと、提案者と承認者が別人であることを `dm-core` が検証する。
 - 管理リポジトリのブランチ保護が使えるホスティングでは、併用して改ざんを防ぐ。
 
@@ -615,6 +616,42 @@ P0 で見送ったもの:
 - YAML の設定ファイルの構造化比較（依存を増やさないため、P0 では内容全体の比較）
 - `dm` を git の資格情報ヘルパーとして渡す仕組み（6.3）。P0 はユーザーの git 設定の認証に従う
 - ロール（`roles.toml`）による権限の判定。P0 は「AI に公開するか」と監査ログの記録まで
+
+### 12.2 P1a の実装状況（2026-12-03）
+
+P1 は、git ホスティングの API と HTTP クライアントが要らない部分（P1a）と、要る部分（P1b）に分けた。P1a で「脆弱性の検出 → 提案 → 検証 → 承認 → 別リポジトリへの push」まで通る。
+
+| 項目 | 状況 |
+|---|---|
+| 追加したクレート | `dm-update`（更新アダプタ。`maven` = dependency-auto-update-tool 1.2.0 を子プロセスで実行） |
+| 外部の依存クレート | 追加なし（serde、serde_json、toml、sha2 のまま） |
+| 追加した操作 | `change.propose/validate/list/show/approve/close/verify`、`publish.run`、`ledger.verify`、`vex.add`（`change.approve`・`change.close`・`vex.add` は人のみ。MCP には出さない） |
+| 権限の区分 | `Access::RemoteWrite` を追加（`publish.run`）。MCP では `destructiveHint` を付ける |
+| ロール | `roles.toml` の `[[assign]]`（`user:` / `agent:` / `ci:` + `*`）。`change.approve` は `approver`、`publish.run` は環境の `publish_roles` |
+
+流れと記録:
+
+1. `change.propose`: 元の作業コピー（`local_repos` でも、ツールが管理する clone でも）を `state/projects/<p>/work/<CR>/<repo>` に clone し、`dm/<CR>` ブランチで更新ツールを実行する。ツールは候補ごとに `mvn clean verify` を行い、通った更新だけをコミットする。元の作業コピーには書き込まない
+2. `change.validate`: 作業コピーを software-update-checker-cli で再スキャンし、対象の脆弱性の解消・残存と、新たに入った脆弱性を記録する。high 以上や悪意あるパッケージが新たに入る場合、または再スキャンに失敗した場合は `rejected`。SBOM（CycloneDX 1.5）もここで作る
+3. `change.approve`: 承認者（git の `user.email`）が `apps/<app>/approvals/<CR>/<approver>.toml` を署名付きコミットで追加する。承認したコミット（`head_commit`）が変わると承認は数えない
+4. `publish.run`: 次をすべて満たすときだけ push する。満たさない理由は `dry_run` で確認できる
+   - 状態が validated / approved / published で、その環境に未反映
+   - 昇格順（App の `envs` の順）で前の環境に反映済み
+   - 承認数が環境の `approvals` 以上。数えるのは、提案者以外の、署名が有効で署名者（管理リポジトリの `allowed_signers` のプリンシパル）が承認者と一致する承認だけ（`allow_unsigned_approvals = true` の環境は署名なしも数える）
+   - 操作主体が環境の `publish_roles` のいずれかを持つ
+   - AI（MCP）からは本番環境（`production = true`）に反映できない
+   - `mode` は `branch` / `mirror`（`<commit>:refs/heads/<branch>`）と `tag`（注釈付きタグ。`tag_pattern` の `{app}` `{env}` `{change}` `{date}` `{seq}`）。force push はしない。`pull-request` は P1b
+5. `change.verify`: `git ls-remote` で反映先の ref が反映したコミットを指すか確認する。App の全環境で確認できたら `verified`
+
+管理リポジトリには、操作ごとに次をコミットする: `apps/<app>/changes/<CR>.json`（ChangeRequest）、`apps/<app>/ledger.jsonl`（台帳。ハッシュチェーン）、`apps/<app>/approvals/<CR>/`、`apps/<app>/sbom/<CR>.cdx.json`、`apps/<app>/vex/openvex.json`。そのため管理リポジトリは git リポジトリである必要がある。
+
+P1b に回したもの:
+
+- git ホスティングの API: PR の作成（`mode = "pull-request"`）、PR 承認の取得（9.3 の 1）。HTTP クライアントの選定は [ADR-0008](adr/0008-http-client.md)
+- `dm` を git の資格情報ヘルパーとして渡す仕組み（6.3）。P1a の push はユーザーの git 設定の認証に従う
+- AWS SSO / Entra ID のデバイス認証
+- Maven 以外の更新アダプタ（npm など）、マルチモジュールの Maven
+- 保存済み SBOM の定期再スキャン（5.6）
 
 ---
 

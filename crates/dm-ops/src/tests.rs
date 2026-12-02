@@ -146,3 +146,105 @@ fn initializes_a_project() {
     assert!(execute(&c, "project.init", &json!({ "id": "newproj", "path": "mgmt/other" })).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// 一時ディレクトリに billing の管理リポジトリ（git）と、提案済みの作業コピーを作る。
+fn change_fixture(name: &str) -> (Workspace, String) {
+    use std::process::Command;
+    let root = std::env::temp_dir().join(format!("dm-ops-change-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let init = |dir: &Path| {
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["config", "user.email", "bob@example.invalid"]);
+        git(dir, &["config", "user.name", "bob"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+    };
+    // 管理リポジトリ
+    let mgmt = root.join("billing");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/projects/billing");
+    copy_dir(&src, &mgmt);
+    init(&mgmt);
+    git(&mgmt, &["add", "."]);
+    git(&mgmt, &["commit", "-q", "-m", "init"]);
+    // 提案の作業コピー
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    init(&work);
+    std::fs::write(work.join("pom.xml"), "<project/>").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "update"]);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    let cr = json!({
+        "id": "CR-20261203-test01", "project": "billing", "app": "web-api", "repo": "api", "title": "test",
+        "state": "validated", "proposer": { "kind": "human", "id": "bob" }, "created_at": "2026-12-03T00:00:00Z",
+        "base_branch": "main", "base_commit": head, "branch": "dm/CR-20261203-test01", "head_commit": head,
+        "proposer_email": "bob@example.invalid", "workdir": work.to_string_lossy(), "updater": "maven",
+    });
+    let path = mgmt.join("apps/web-api/changes/CR-20261203-test01.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string_pretty(&cr).unwrap()).unwrap();
+    git(&mgmt, &["add", "."]);
+    git(&mgmt, &["commit", "-q", "-m", "cr"]);
+
+    let ws_file = root.join("workspace.toml");
+    std::fs::write(&ws_file, "[[project]]\nid = \"billing\"\npath = \"billing\"\n").unwrap();
+    let mut ws = Workspace::load(&ws_file).unwrap();
+    ws.state_dir = root.join("state");
+    (ws, "CR-20261203-test01".into())
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            copy_dir(&p, &to.join(e.file_name()));
+        } else {
+            std::fs::copy(&p, to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+#[test]
+fn publish_gates() {
+    let (ws, cr) = change_fixture("gates");
+    let base = json!({ "project": "billing", "app": "web-api", "change": cr, "dry_run": true });
+    let with_env = |env: &str| {
+        let mut v = base.clone();
+        v["env"] = env.into();
+        v
+    };
+    let ai = Context { ws, actor: Actor { kind: ActorKind::Agent, id: "claude".into() }, channel: Channel::Mcp };
+
+    // dev: 承認不要・agent:* は publisher-nonprod を持つ
+    let dev = run(&ai, "publish.run", with_env("dev"));
+    assert_eq!(dev["ready"], true, "{dev}");
+    // stage: 昇格順
+    let stage = run(&ai, "publish.run", with_env("stage"));
+    assert!(stage["blockers"].to_string().contains("昇格順"), "{stage}");
+    // prod: 承認・ロール・AI からの本番反映の禁止
+    let prod = run(&ai, "publish.run", with_env("prod"));
+    let b = prod["blockers"].to_string();
+    assert!(b.contains("承認が足りません") && b.contains("publisher-prod") && b.contains("AI（MCP）"), "{b}");
+    // 承認は AI（MCP）に公開しない
+    let e = execute(&ai, "change.approve", &base).unwrap_err();
+    assert_eq!(e.kind, dm_core::error::ErrorKind::Denied);
+    // 提案者自身は承認できない
+    let bob = Context {
+        ws: ai.ws,
+        actor: Actor { kind: ActorKind::Human, id: "billing-lead-bob".into() },
+        channel: Channel::Cli,
+    };
+    let input = json!({ "project": "billing", "app": "web-api", "change": cr });
+    let e = execute(&bob, "change.approve", &input).unwrap_err();
+    assert!(e.message.contains("提案者"), "{e}");
+    // 一覧と台帳
+    let list = run(&bob, "change.list", json!({ "project": "billing" }));
+    assert_eq!(list[0]["state"], "validated", "{list}");
+    let ledger = run(&bob, "ledger.verify", json!({ "project": "billing", "app": "web-api" }));
+    assert_eq!(ledger[0]["ok"], true);
+}

@@ -10,6 +10,7 @@
 //! 4. 実行
 //! 5. 監査ログへの記録（プロジェクトの操作は `state/projects/<project>/audit.jsonl`）
 
+mod change;
 mod ops;
 mod schema;
 
@@ -49,6 +50,8 @@ pub enum Access {
     Read,
     /// 手元の状態だけを変える（ツールが管理する clone、スキャン結果、ファイルの作成）。リモートへの書き込みはしない
     LocalWrite,
+    /// リモート（git ホスティングなど）へ書き込む（publish）。取り消しが難しい
+    RemoteWrite,
 }
 
 pub struct Context {
@@ -78,7 +81,9 @@ impl Op {
 }
 
 pub fn registry() -> Vec<Op> {
-    ops::all()
+    let mut all = ops::all();
+    all.extend(change::all());
+    all
 }
 
 pub fn find(name: &str) -> Option<Op> {

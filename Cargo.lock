@@ -119,6 +119,7 @@ dependencies = [
  "dm-forge",
  "dm-git",
  "dm-scan",
+ "dm-update",
  "serde",
  "serde_json",
  "toml",
@@ -132,6 +133,15 @@ dependencies = [
  "dm-exec",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "dm-update"
+version = "0.1.0"
+dependencies = [
+ "dm-core",
+ "dm-exec",
+ "serde",
 ]
 
 [[package]]

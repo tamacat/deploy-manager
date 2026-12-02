@@ -35,6 +35,9 @@ pub struct EnvFile {
     /// publish 前に必要な人の承認数
     #[serde(default)]
     pub approvals: u32,
+    /// 署名の無い承認記録も数える（既定は署名付きコミットの承認だけを数える。docs/design.md 9.3）
+    #[serde(default)]
+    pub allow_unsigned_approvals: bool,
 }
 
 /// git ホスティングの種類（docs/adr/0005-forge-abstraction.md）。
@@ -132,13 +135,46 @@ pub struct RepoDef {
     pub role: RepoRole,
     /// 既定のブランチ（省略時はリモートの既定ブランチ）
     pub branch: Option<String>,
-    /// 更新アダプタ（`maven` など。P1 で使う）
+    /// 更新アダプタ（`maven`）
     pub updater: Option<String>,
+    /// 更新アダプタの設定
+    #[serde(default)]
+    pub update: UpdateSettings,
     /// スキャンする入力ファイル（リポジトリからの相対パス）。省略時は自動検出
     #[serde(default)]
     pub scan: Vec<String>,
     #[serde(default)]
     pub remotes: Vec<RemoteDef>,
+}
+
+/// 更新アダプタの設定（`[repo.update]`）。
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateSettings {
+    /// ビルドに使う JDK のメジャー版（maven）。ワークスペースの `[jdk]` から場所を引く
+    pub jdk: Option<u32>,
+    /// 脆弱性の修正のために許す更新の大きさ（`OFF` / `PATCH_ONLY` / `MINOR` / `MAJOR`）
+    pub security_fix_policy: Option<String>,
+    /// 依存ごとの更新の範囲（`groupId:artifactId` → `PATCH_ONLY` / `MINOR` / `MAJOR`）
+    #[serde(default)]
+    pub policy: std::collections::BTreeMap<String, String>,
+}
+
+/// `roles.toml` の `[[assign]]`（docs/design.md 9.2）。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct RoleAssign {
+    /// `user:<id>` / `agent:<id>` / `ci:<id>`。`*` を使える（例: `agent:*`）
+    pub principal: String,
+    pub roles: Vec<String>,
+}
+
+/// `roles.toml`
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RolesFile {
+    #[serde(default)]
+    pub assign: Vec<RoleAssign>,
 }
 
 /// `apps/<app>/app.toml`
