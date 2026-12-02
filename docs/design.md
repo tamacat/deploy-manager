@@ -1,8 +1,15 @@
 # deploy-manager 設計書
 
-- 状態: ドラフト（v0.1）
+- 状態: ドラフト（v0.2）
 - 作成日: 2026-12-03
 - 関連: [ADR 一覧](adr/)
+
+## 変更履歴
+
+| 版 | 日付 | 内容 |
+|---|---|---|
+| v0.1 | 2026-12-03 | 初版 |
+| v0.2 | 2026-12-03 | プロジェクト階層を導入。git ホスティングを汎用化（複数・CI/CD 別ホスティング対応）。反映のスコープを「リモートリポジトリへの push まで」に限定。software-update-checker は CLI として利用するだけにする |
 
 ---
 
@@ -10,7 +17,7 @@
 
 ### 1.1 目的
 
-AIエージェントと人間が協力して、アプリケーションの更新作業とセキュリティ脆弱性への対応を、**人やAIのスキルに依存せず**、同じ手順・同じ品質で行えるようにする。
+AIエージェントと人間が協力して、アプリケーションの更新作業とセキュリティ脆弱性への対応を、**人やAIのスキルに依存せず**、同じ手順・同じ品質で行えるようにする。複数のプロジェクト・複数のアプリ / システム・複数の環境を 1 つのツールで扱う。
 
 ### 1.2 基本方針
 
@@ -18,24 +25,28 @@ AIエージェントと人間が協力して、アプリケーションの更新
 |---|---|
 | 手順をツールに置く | 手順は人の頭やAIのプロンプトではなく、ツールの状態遷移・ポリシー・Playbook に置く |
 | 入口の違いだけ | 人は GUI、AI は CLI / MCP。どちらも同じ操作定義（同じ API）を呼ぶ |
-| AI は提案、承認はポリシーと人 | AI は検出・提案・検証・記録まで。承認と本番反映はポリシーのゲートで止める |
+| AI は提案、承認はポリシーと人 | AI は検出・提案・検証・記録まで。承認と本番向けの反映はポリシーのゲートで止める |
 | すべてを記録 | 誰が（human / agent / ci）、何を、なぜ（根拠）行ったかを改ざん検知可能な形で残す |
+| 特定のサービスに縛られない | git ホスティング・クラウド・実行基盤はアダプタで差し替える。複数を同時に使える |
 | ツール自身も安全に | 低依存・長期サポートの技術を選び、ツール自身の脆弱性も自分で管理する |
 
 ### 1.3 スコープ
 
 | 領域 | 含むもの |
 |---|---|
+| 管理の単位 | プロジェクト → アプリ / システム → 環境 の階層（[3.1](#31-管理の階層)） |
 | 依存ライブラリ | 脆弱性チェック、最新版チェック、互換性チェック（実ビルド検証）、自動更新 |
-| 構成管理 | 反映先（コンテナレジストリ・git・S3 など）、環境（prod / stage / test / dev）、環境変数・環境依存設定、シークレット、複数リポジトリ、SBOM、更新履歴 |
+| 構成管理 | 環境（prod / stage / test / dev など）、環境変数・環境依存設定、シークレット、複数リポジトリ、SBOM、更新履歴 |
+| git ホスティング | GitHub / GitLab / Azure DevOps (Azure Repos) / AWS CodeCommit / Bitbucket / 汎用 git。**CI 用と CD 用でホスティングが分かれる構成、複数の併用**に対応 |
 | 差分確認 | git の管理・操作・ビューア、変更差分、環境ごとの差異、環境依存を除いた差異、コミット履歴 |
-| コンテナ | ビルド、反映、イメージの脆弱性チェック、シークレットチェック |
-| クラウド連携 | AWS（IAM Identity Center のデバイス認可、ロール）、Azure、API キー（最終手段） |
+| 反映 | **リモートリポジトリへの push まで**（[5.5](#55-反映リモートリポジトリへの-push-まで)）。その先の CD（パイプライン）は既存の仕組みに任せる |
+| コンテナ | ビルド、イメージの脆弱性チェック、シークレットチェック（レジストリへの push は後続段階） |
+| クラウド連携 | AWS（IAM Identity Center のデバイス認可、ロール）、Azure（Entra ID）、API キー（最終手段）。まずは git ホスティングの認証とシークレット参照に使う |
 | 実行場所 | クラウド上での自動実行（AI / CI）、ローカル GUI からの実行（人） |
 
 ### 1.4 スコープ外（当面）
 
-- アプリケーションの実行基盤そのもの（ECS / EKS / App Service の構築）
+- 実行基盤（ECS / EKS / App Service / オンプレ等）へのデプロイ。実行基盤は未定のため、push 後の CD は既存のパイプライン（Azure Pipelines、CodePipeline、GitHub Actions、Argo CD 等）に任せる
 - 監視・アラート基盤
 - 汎用 CI/CD エンジンの置き換え（既存の CI から呼ばれる側になる）
 
@@ -43,31 +54,51 @@ AIエージェントと人間が協力して、アプリケーションの更新
 
 ## 2. 既存資産
 
-[`tamacat/dependency-auto-update-tool`](https://github.com/tamacat/dependency-auto-update-tool) に 2 つの資産がある。
+[`tamacat/dependency-auto-update-tool`](https://github.com/tamacat/dependency-auto-update-tool) に 2 つの資産がある。どちらも**改変せずに利用する**。足りない機能は上流（同リポジトリ）をエンハンスして取り込む。
 
 | 資産 | 言語 | 内容 | 本ツールでの扱い |
 |---|---|---|---|
-| dependency-auto-update-tool | Java（JDK 25、実行時依存なし） | Maven の更新候補検出 → `mvn clean verify` で実ビルド検証（GREEN / INCOMPATIBLE / INFRA_FAILURE）→ コミット / プッシュ。脆弱性修正を優先 | **更新アダプタ（Maven）として子プロセスで実行**。JSON レポートを契約とする |
-| software-update-checker | Rust + Tauri + Svelte | `core` クレート（Tauri 非依存）で pom / SBOM / 各種 lock を取り込み、OSV・CISA KEV・EPSS・endoflife.date・deps.dev でチェック。`netguard`（通信先の許可リストと流量制御）、通信ログ、Java 要件ナレッジ、SARIF 出力 | **`dm-scan` の基盤として流用**（取り込み、チェック、netguard、通信ログ） |
+| dependency-auto-update-tool | Java（JDK 25、実行時依存なし） | Maven の更新候補検出 → `mvn clean verify` で実ビルド検証（GREEN / INCOMPATIBLE / INFRA_FAILURE）→ コミット / プッシュ。脆弱性修正を優先 | **更新アダプタ（Maven）として子プロセスで実行**。構造化レポートを入力にする |
+| software-update-checker | Rust（CLI / Tauri GUI） | pom / SBOM / 各種 lock を取り込み、OSV・CISA KEV・EPSS・endoflife.date・deps.dev でチェック。CLI は `--format text\|json\|sarif`、`--fail-on`、`--ignore`、`--disable-source`、`--cache` に対応。netguard（通信先の許可リストと流量制御） | **CLI（`software-update-checker-cli`）を子プロセスで実行し、JSON / SARIF を取り込む**（[ADR-0006](adr/0006-use-software-update-checker-as-is.md)）。ソースやクレートは取り込まない |
 
 ---
 
 ## 3. ドメインモデル
 
-### 3.1 主要な概念
+### 3.1 管理の階層
+
+```
+Workspace（ローカル / runner ごと。登録したプロジェクトの一覧）
+└── Project（管理の単位。= 管理リポジトリ 1 つ。権限の境界）
+    ├── Environment 定義（prod / stage / test / dev …。プロジェクト共通）
+    ├── Forge 接続（git ホスティング。複数可）
+    ├── Cloud 接続（AWS アカウント / Azure テナント。複数可）
+    ├── Policy / Playbook / Role 割り当て
+    └── App（アプリ / システム。複数）
+        ├── Repo（ソースリポジトリ。複数可。リモートを複数持てる）
+        ├── Artifact（成果物の定義）
+        └── Deployment（= App × Environment）
+            ├── 反映先（push 先のリモート / ブランチ / タグ）
+            ├── 設定 overlay
+            └── 現在のリリース
+```
 
 | 概念 | 説明 |
 |---|---|
-| Project | 管理対象全体。管理リポジトリ 1 つに対応 |
-| App | デプロイ単位。1 つ以上のソースリポジトリと成果物を持つ |
-| Environment | dev / test / stage / prod など。反映先・クラウドの認証情報・承認ポリシーを持つ |
-| Target | 反映先（OCI レジストリ、git リポジトリ / ブランチ、S3 バケット / プレフィックス） |
-| Release | 「リポジトリ × コミット」「イメージ digest」「SBOM」「設定ハッシュ」の組。不変 |
+| Workspace | ツールを使う場所ごとの設定。登録したプロジェクトとそのローカル clone の場所、使う認証情報の参照を持つ。プロジェクトをまたぐ状態は持たない |
+| Project | 管理の単位であり、権限・認証情報・監査の境界。**1 プロジェクト = 1 管理リポジトリ**（[ADR-0007](adr/0007-project-hierarchy.md)）。プロジェクトごとに別の git ホスティング・別のクラウドアカウントを使ってよい |
+| Environment | プロジェクト共通の環境定義（名前、順序、承認ポリシー、使う Forge / Cloud 接続） |
+| App | アプリ / システム。1 つ以上の Repo と成果物を持つ。どの環境に存在するかを選べる（全環境に存在する必要はない） |
+| Repo | ソースリポジトリ。役割（source / deploy）と、1 つ以上のリモート（Forge 接続 + パス）を持つ |
+| Deployment | App × Environment。反映先・設定 overlay・現在のリリースを持つ |
+| Release | 「Repo × コミット」「成果物（digest 等）」「SBOM」「設定ハッシュ」の組。不変 |
 | Finding | 検出事項（脆弱性、更新候補、EOL、悪意あるパッケージ、シークレット漏えい、環境ドリフト） |
 | ChangeRequest | Finding に対する変更。状態遷移を持つ作業単位 |
 | Playbook | 手順の宣言的な定義（ステップ、ゲート、必要な権限） |
-| Actor | 操作主体。`human` / `agent` / `ci` の種別とロールを持つ |
+| Actor | 操作主体。`human` / `agent` / `ci` の種別と、プロジェクトごとのロールを持つ |
 | LedgerEntry | 更新履歴の 1 件。追記のみ、ハッシュチェーンで連結 |
+
+識別子はプロジェクト内で一意にし、外部からは `<project>/<app>/<env>` の形で参照する（例: `billing/web-api/prod`）。
 
 ### 3.2 ChangeRequest の状態遷移
 
@@ -79,19 +110,19 @@ AIエージェントと人間が協力して、アプリケーションの更新
           ┌─────▼──────┐
           │  proposed  │ ブランチ・差分・根拠（CVE / KEV / EPSS / 修正版）
           └─────┬──────┘
-                │ validate（ビルド / テスト / イメージスキャン / シークレットスキャン）
+                │ validate（ビルド / テスト / スキャン / シークレットスキャン）
           ┌─────▼──────┐   失敗 → rejected（理由: INCOMPATIBLE / INFRA_FAILURE を区別）
           │ validated  │
           └─────┬──────┘
-                │ approve（ポリシー評価 + 必要なら人の承認）
+                │ approve（ポリシー評価 + 必要なら人の承認。9.3）
           ┌─────▼──────┐
           │  approved  │
           └─────┬──────┘
-                │ deploy(env) を dev → test → stage → prod の順に。環境ごとにゲート
+                │ publish(env)：反映先リモートへの push。dev → … → prod の順に、環境ごとにゲート
           ┌─────▼──────┐
-          │ deployed   │ (env ごとの状態を持つ)
+          │ published  │ (env ごとの状態を持つ。push したコミット / タグを記録)
           └─────┬──────┘
-                │ verify（反映後チェック、SBOM 更新、台帳記録）
+                │ verify（push 結果の確認、SBOM 更新、台帳記録。CD 側の結果は取れる場合のみ参照）
           ┌─────▼──────┐
           │  verified  │
           └────────────┘
@@ -99,10 +130,11 @@ AIエージェントと人間が協力して、アプリケーションの更新
 
 - 遷移はすべて `dm-core` のみが行う。GUI / CLI / MCP は遷移を「要求」するだけ。
 - 遷移ごとにポリシー評価を行い、結果（許可 / 拒否と理由）を監査ログに残す。
+- ChangeRequest は 1 つの App に属する。複数 App にまたがる対応（共通ライブラリの脆弱性など）は、親の ChangeRequest でまとめて追跡する。
 
 ### 3.3 Playbook
 
-手順を宣言的に書き、誰が実行しても同じ手順・同じゲートを通る。
+手順を宣言的に書き、誰が実行しても同じ手順・同じゲートを通る。Playbook はプロジェクトの管理リポジトリに置き、プロジェクトごとに調整できる（共通の既定はツールに同梱）。
 
 ```toml
 # playbooks/vuln-response.toml（例）
@@ -121,15 +153,15 @@ actor = ["agent", "ci"]
 
 [[step]]
 id = "validate"
-action = ["build.verify", "image.scan", "secret.scan"]
+action = ["build.verify", "deps.scan", "secret.scan"]
 actor = ["agent", "ci"]
 
 [[gate]]
-before = "deploy:prod"
-require = { approvals = 2, roles = ["dm-deployer-prod"], actor_kind = "human" }
+before = "publish:prod"
+require = { approvals = 2, roles = ["approver"], actor_kind = "human" }
 
 [[gate]]
-before = "deploy:*"
+before = "publish:*"
 require = { findings_max_severity = "medium", kev = false }
 ```
 
@@ -148,20 +180,23 @@ require = { findings_max_severity = "medium", kev = false }
   └───┬────┘            └─────┬────┘                 └─────┬─────┘
       └──────────────┬────────┴────────────────────────────┘
                ┌─────▼─────┐   操作定義（JSON Schema）から 3 つの入口を生成
-               │  dm-ops   │   権限チェック・監査ログはここを必ず通る
+               │  dm-ops   │   プロジェクトの選択・権限チェック・監査ログはここを必ず通る
                └─────┬─────┘
                ┌─────▼─────┐
                │  dm-core  │   ドメインモデル / 状態遷移 / ポリシー / 台帳
                └─────┬─────┘
    ┌────────┬────────┼─────────┬───────────┬───────────┬──────────┐
-┌──▼───┐┌───▼────┐┌──▼───┐┌────▼─────┐┌────▼──────┐┌───▼────┐┌────▼────┐
-│dm-   ││dm-     ││dm-git││dm-config ││dm-artifact││dm-cloud││dm-exec  │
-│scan  ││update  ││      ││          ││           ││        ││         │
-└──┬───┘└───┬────┘└──┬───┘└────┬─────┘└────┬──────┘└───┬────┘└────┬────┘
-   │        │        │         │           │           │          │
- OSV/KEV  Java CLI  git      base +      OCI / git   AWS SSO    trivy /
- EPSS/EOL (Maven)   CLI      overlay     / S3        STS/SigV4  gitleaks /
- deps.dev 他アダプタ          secret ref              Azure      buildah 等
+┌──▼───┐┌───▼────┐┌──▼───┐┌────▼─────┐┌────▼─────┐┌────▼───┐┌─────▼───┐
+│dm-   ││dm-     ││dm-git││dm-forge  ││dm-config ││dm-cloud││dm-exec  │
+│scan  ││update  ││      ││          ││          ││        ││         │
+└──┬───┘└───┬────┘└──┬───┘└────┬─────┘└────┬─────┘└───┬────┘└────┬────┘
+   │        │        │         │           │          │          │
+ software- Java CLI  git CLI  GitHub /    base +     AWS SSO    外部ツールの
+ update-   (Maven)  （clone,  GitLab /    overlay    STS/SigV4  実行基盤
+ checker-  他アダプタ fetch,   Azure      secret ref Azure
+ cli               push）    DevOps /               Entra ID
+                             CodeCommit /
+                             Bitbucket / 汎用
 ```
 
 ### 4.2 クレート構成
@@ -170,17 +205,17 @@ require = { findings_max_severity = "medium", kev = false }
 deploy-manager/
   Cargo.toml                 workspace
   crates/
-    dm-core/                 ドメインモデル、状態遷移、ポリシー評価、監査ログ、台帳
+    dm-core/                 ドメインモデル（プロジェクト階層）、状態遷移、ポリシー評価、監査ログ、台帳
     dm-ops/                  操作定義（名前・入出力スキーマ・必要権限）と実行
-    dm-scan/                 software-update-checker-core を取り込み（取り込み / チェック / netguard / 通信ログ）
+    dm-scan/                 software-update-checker-cli の実行と結果の取り込み（自前の Finding モデルへ変換）
     dm-update/               更新アダプタ IF と実装（maven = Java CLI 呼び出し）
-    dm-git/                  git 操作、差分、履歴、ビューア用データ
+    dm-git/                  git 操作（system git）、差分、履歴、ビューア用データ、資格情報ヘルパー
+    dm-forge/                git ホスティングのアダプタ（PR、承認状況、ブランチ保護、CI 状態の取得）
     dm-config/               設定の重ね合わせ、スキーマ、正規化差分、シークレット参照
-    dm-artifact/             OCI Distribution API、git への反映、S3 同期
     dm-cloud/                AWS（SSO OIDC / SSO / STS / SigV4）、Azure（デバイスコード / MI）
-    dm-exec/                 外部ツールの子プロセス実行（版固定・チェックサム検証・タイムアウト・サンドボックス）
+    dm-exec/                 外部ツールの子プロセス実行（版固定・チェックサム検証・タイムアウト・環境変数の制限）
   apps/
-    dm-cli/                  `dm <noun> <verb> [--json]`
+    dm-cli/                  `dm [-p <project>] <noun> <verb> [--json]`
     dm-mcp/                  MCP サーバ（stdio）
     dm-gui/                  Tauri + Svelte
     dm-runner/               ヘッドレス実行（スケジュール実行、CI からの起動）
@@ -190,88 +225,125 @@ deploy-manager/
 
 - 操作は `dm-ops` に 1 回だけ定義する（名前、説明、入力 / 出力の JSON Schema、必要なロール、AI に公開するか）。
 - CLI のサブコマンド、MCP のツール、GUI の Tauri コマンドはここから生成する。**入口ごとの機能差や権限の抜け道を構造的に作らない**。
+- すべての操作は対象プロジェクトを明示して実行する（`-p <project>`、MCP では引数 `project`）。権限・認証情報はプロジェクトごとに解決し、別プロジェクトの認証情報を使うことはない。
 - 出力は常に構造化データ（JSON）。CLI は `--json` で同じものを出す。
 
 | 操作の例 | 人（GUI） | AI（MCP） | CI |
 |---|---|---|---|
+| `project.list` / `app.list` / `env.list` | ○ | ○ | ○ |
 | `finding.list` / `finding.show` | ○ | ○ | ○ |
 | `diff.env` / `diff.release` / `git.log` | ○ | ○ | ○ |
 | `change.propose` / `change.validate` | ○ | ○ | ○ |
 | `change.approve` | ○ | **公開しない** | × |
-| `deploy.run`（非本番） | ○ | ポリシー次第 | ○ |
-| `deploy.run`（本番） | ○（承認済みのみ） | **公開しない** | 承認済みのみ |
+| `publish.run`（非本番） | ○ | ポリシー次第 | ○ |
+| `publish.run`（本番） | ○（承認済みのみ） | **公開しない** | 承認済みのみ |
 | `secret.read` | × | **公開しない** | 反映時の内部処理のみ |
 
 ### 4.4 外部ツールの扱い（`dm-exec`）
 
-本体の依存を増やさず機能を足すため、専門ツールは子プロセスで呼ぶ。
+本体の依存を増やさず機能を足すため、専門ツールは子プロセスで呼ぶ（[ADR-0002](adr/0002-external-tools-as-subprocess.md)）。
 
 | 用途 | 既定候補 | 受け取る形式 |
 |---|---|---|
-| イメージの脆弱性・SBOM | trivy（または syft + grype） | CycloneDX / SARIF |
+| 依存の脆弱性・最新版・EOL | software-update-checker-cli | JSON / SARIF |
+| Maven 更新 | dependency-auto-update-tool | 構造化レポート |
+| SBOM 生成 | cyclonedx-maven-plugin 等の各エコシステムのツール、syft | CycloneDX |
 | シークレット検出 | gitleaks（または trivy secret） | SARIF |
-| コンテナビルド | buildah / podman / docker（環境にあるもの） | 終了コード、digest |
-| Maven 更新 | dependency-auto-update-tool | JSON レポート |
+| コンテナのビルド・イメージスキャン（後続段階） | buildah / podman / docker、trivy | 終了コード、digest、CycloneDX / SARIF |
 
 - 版を設定ファイルで固定し、**実行前にチェックサム（と署名）を検証**する。
 - タイムアウト、作業ディレクトリの分離、環境変数の受け渡しは許可リスト方式。
-- スキャン結果は自前のチェック（OSV など）と突き合わせ、Finding に正規化する。
+- 結果は Finding に正規化する。外部ツールの出力形式に依存するのは各アダプタの内部だけにする。
 
 ---
 
 ## 5. 構成管理
 
-### 5.1 管理リポジトリ（GitOps 型）
+### 5.1 管理リポジトリ（プロジェクトごと）
 
-共有状態と承認の記録は、まず **git リポジトリと PR** に置く（[ADR-0003](adr/0003-git-as-shared-state.md)）。
+プロジェクトの状態と承認の記録は、**プロジェクトごとの管理リポジトリ**に置く（[ADR-0003](adr/0003-git-as-shared-state.md)、[ADR-0007](adr/0007-project-hierarchy.md)）。管理リポジトリ自体もどの git ホスティングに置いてもよい。
 
 ```
 <管理リポジトリ>/
-  dm.toml                              プロジェクト定義
-  apps/<app>/app.toml                  ソースリポジトリ、ビルド、成果物、反映先
-  apps/<app>/config/base/              共通設定
-  apps/<app>/config/overlays/<env>/    環境ごとの上書き
-  schema/<app>.config.toml             設定キーの属性
-  envs/<env>/env.toml                  反映先、クラウドのアカウント / ロール、承認ポリシー
+  project.toml                         プロジェクト定義（名前、環境の順序、既定ポリシー）
+  forges/<forge-id>.toml               git ホスティングへの接続
+  clouds/<cloud-id>.toml               クラウドへの接続（AWS アカウント / Azure テナント）
+  envs/<env>.toml                      環境定義（承認ポリシー、使う接続）
+  roles.toml                           ロールの割り当て（プロジェクト内）
   playbooks/*.toml                     手順
   policies/*.toml                      ゲートの条件
-  releases/<app>/<release-id>.toml     リリースの組（リポジトリ×コミット、digest、設定ハッシュ）
-  sbom/<app>/<release-id>.cdx.json     SBOM
-  vex/<app>/*.json                     影響なしの判断（OpenVEX / CycloneDX VEX）
-  ledger/<app>.jsonl                   更新履歴（追記のみ、ハッシュチェーン）
+  apps/<app>/app.toml                  リポジトリ、成果物、存在する環境
+  apps/<app>/deploy/<env>.toml         Deployment（反映先、使う overlay）
+  apps/<app>/config/base/              共通設定
+  apps/<app>/config/overlays/<env>/    環境ごとの上書き
+  apps/<app>/config.schema.toml        設定キーの属性
+  apps/<app>/releases/<release-id>.toml リリースの組
+  apps/<app>/sbom/<release-id>.cdx.json SBOM
+  apps/<app>/vex/*.json                影響なしの判断（OpenVEX / CycloneDX VEX）
+  apps/<app>/ledger.jsonl              更新履歴（追記のみ、ハッシュチェーン）
+  approvals/<change-id>/*.toml         ツール独自の承認記録（署名付き。9.3）
 ```
 
-`app.toml` の例:
+Workspace 側の設定（各ユーザー / runner の手元。管理リポジトリには置かない）:
 
 ```toml
+# %APPDATA%\deploy-manager\workspace.toml（Linux / macOS は XDG / Application Support）
+[[project]]
+id = "billing"
+path = "C:/work/dm/billing-mgmt"          # 管理リポジトリの clone
+
+[[project]]
+id = "portal"
+path = "C:/work/dm/portal-mgmt"
+```
+
+### 5.2 git ホスティング接続とリポジトリ
+
+```toml
+# forges/azdo-main.toml
+kind = "azure-devops"                   # github | gitlab | azure-devops | codecommit | bitbucket | gitea | generic
+base_url = "https://dev.azure.com/example-org"
+auth = { method = "entra", cloud = "azure-corp" }   # entra | pat | ssh | sigv4 | github-app | token
+
+# forges/codecommit-tokyo.toml
+kind = "codecommit"
+region = "ap-northeast-1"
+auth = { method = "sigv4", cloud = "aws-prod", role = "dm-publisher" }
+```
+
+```toml
+# apps/web-api/app.toml
 name = "web-api"
+envs = ["dev", "test", "stage", "prod"]
 
 [[repo]]
 id = "api"
-url = "https://github.com/example/web-api.git"
-branch = "main"
-updater = "maven"           # 更新アダプタ
+role = "source"                          # CI 側（開発の正）
+updater = "maven"
+remotes = [
+  { name = "origin", forge = "azdo-main", path = "project-x/_git/web-api", primary = true },
+]
 
 [[repo]]
-id = "frontend"
-url = "https://github.com/example/web-front.git"
-updater = "npm"
-
-[artifact]
-kind = "oci"
-build = { context = ".", dockerfile = "Dockerfile", repo = "api" }
-
-[target.dev]
-kind = "oci"
-ref = "123456789012.dkr.ecr.ap-northeast-1.amazonaws.com/web-api"
+id = "api-delivery"
+role = "deploy"                          # CD 側（パイプラインが監視する）
+remotes = [
+  { name = "aws", forge = "codecommit-tokyo", path = "web-api-delivery" },
+]
 ```
 
-### 5.2 環境依存設定と差分
+- 1 つのリポジトリが複数のリモートを持てる（例: 開発は Azure Repos、CD 用に CodeCommit へミラー）。`primary` のリモートを正とし、他との差（未反映コミット）を検出する。
+- Repo の `role`:
+  - `source`: 開発のリポジトリ。更新の提案（ブランチ、PR）はここに対して行う
+  - `deploy`: CD が監視するリポジトリ（または同一リポジトリの特定ブランチ / タグ）。反映（publish）はここへの push
+- 同じプロジェクト内で、App ごと・環境ごとに異なるホスティングを使ってよい。
+
+### 5.3 環境依存設定と差分
 
 設定キーにスキーマで属性を付け、差分を 3 つのビューで見せる。
 
 ```toml
-# schema/web-api.config.toml
+# apps/web-api/config.schema.toml
 [keys."db.url"]
 env_specific = true          # 環境ごとに違って当然
 [keys."db.password"]
@@ -284,79 +356,148 @@ must_equal = ["stage", "prod"]   # stage と prod で一致すべき
 |---|---|---|
 | 素の差分 | 環境間の全差分 | 全体把握 |
 | 正規化差分 | `env_specific` と `secret` を除外した差分 | **意図しない環境差（ドリフト）の検出** |
-| 昇格差分 | stage → prod で変わるもの（コミット、設定、依存、SBOM の差、イメージ digest） | 本番反映前のレビュー |
+| 昇格差分 | stage → prod で変わるもの（コミット、設定、依存、SBOM の差） | 本番向け反映前のレビュー |
 
-- 実際に稼働中の設定（クラウド側）と管理リポジトリの差もドリフトとして Finding にする（P3 以降）。
+- 差分は同じ App の環境間で取る。プロジェクトをまたいだ比較は、同じ構成のアプリを複数プロジェクトで運用する場合に限り、読み取り専用の機能として後で検討する。
 
-### 5.3 シークレット
+### 5.4 シークレット
 
 - **値はツールにも管理リポジトリにも置かない**。参照だけを持つ。
   - `aws-sm://<arn>`、`aws-ssm://<name>`、`azure-kv://<vault>/<name>`、`sops://<path>#<key>`
-- 反映時にだけ解決し、メモリ上で反映先へ渡す。ログ・レポート・MCP の応答には出さない。
-- AI と GUI には **HMAC 指紋**（管理リポジトリごとの鍵で計算）だけを返す。
+- 必要な処理（設定の生成など）の中でだけ解決し、ログ・レポート・MCP の応答には出さない。
+- AI と GUI には **HMAC 指紋**（プロジェクトごとの鍵で計算）だけを返す。
   - 「prod と dev で同じ値を使っている」「ローテーションされていない」を値を見せずに検出できる。
-- ソースやイメージへのシークレット混入は gitleaks / trivy で検出し、Finding にする。
+- ソースへのシークレット混入は gitleaks 等で検出し、Finding にする。
+- git ホスティングやクラウドの認証情報（トークン等）は OS のキーストアにプロジェクト単位の名前空間で保存する。
 
-### 5.4 複数リポジトリとリリース
+### 5.5 反映（リモートリポジトリへの push まで）
 
-- リリースは「リポジトリ × コミット」の組として固定する（不変）。
-- リリースに SBOM・イメージ digest・設定ハッシュを結び付け、どの環境にどのリリースが入っているかを台帳から引ける。
+実行基盤が未定のため、本ツールの「反映（publish）」は **反映先リモートへの push で完了**とする。その後のビルド・デプロイは、push を契機に動く既存の CD（Azure Pipelines、CodePipeline、GitHub Actions、Argo CD 等）に任せる。
 
-### 5.5 反映（build once, promote by digest）
-
-| 反映先 | 方法 |
+| 反映の方式 | 内容 |
 |---|---|
-| OCI レジストリ | 1 回だけビルドし、環境間は **digest 指定でコピー**（再ビルドしない）。タグは digest への別名 |
-| git リポジトリ | deploy ブランチ / タグへの PR を作成。マージで反映 |
-| S3 | マニフェスト（パス、サイズ、SHA-256）を作って同期。反映後に検証 |
+| ブランチへの push | `deploy` リポジトリの環境ブランチ（例: `env/stage`）へ fast-forward で push。force push は禁止 |
+| タグの push | リリースタグ（例: `web-api/2026.12.03-1`）を作成して push。タグは署名付きを推奨 |
+| PR 経由 | 反映先ブランチへの PR を作成し、ホスティング側のマージで反映（ブランチ保護を使う場合） |
+| ミラー | `source` の特定コミットを、別ホスティングの `deploy` リポジトリへそのまま push |
+
+- push の前に、反映するコミットがリリースの組と一致することを検証する。
+- push の結果（リモート、ref、コミット）を台帳に記録する。CD の実行結果は、ホスティングの API から取れる場合に参照情報として記録する（任意）。
+- コンテナレジストリ・S3 への反映は同じ「publish 先」の一種として後続段階で追加する（OCI は digest 単位の昇格、S3 はマニフェスト付き同期）。
 
 ### 5.6 SBOM と更新履歴
 
-- リリースごとに CycloneDX の SBOM を保存（アプリ依存はアダプタ / スキャナ、イメージは trivy / syft）。
-- 保存済みの SBOM を定期的に OSV / KEV と照合し、**新しく公開された脆弱性を既存リリースについても検出**する。
-- 対応しない判断（影響なし・到達しない等）は VEX として記録し、次回以降の検出から除く。
-- 台帳 `ledger/<app>.jsonl` の 1 件:
+- リリースごとに CycloneDX の SBOM を保存する。
+- 保存済みの SBOM を定期的に software-update-checker-cli でチェックし、**新しく公開された脆弱性を既存リリースについても検出**する。
+- 対応しない判断（影響なし・到達しない等）は VEX として記録し、次回以降の検出から除く（CLI の `--ignore` に渡す）。
+- 台帳 `apps/<app>/ledger.jsonl` の 1 件:
 
 ```json
 {"seq":42,"prev":"sha256:…","at":"2026-12-03T01:23:45Z",
- "actor":{"kind":"agent","id":"claude@runner-1","role":"dm-proposer"},
- "op":"change.validate","change":"CR-0107","result":"validated",
- "evidence":{"cve":["CVE-2026-12345"],"kev":false,"epss":0.12,"build":"GREEN","scan":"sarif:…"}}
+ "project":"billing","app":"web-api","env":"stage",
+ "actor":{"kind":"agent","id":"claude@runner-1","role":"proposer"},
+ "op":"publish.run","change":"CR-0107","result":"published",
+ "evidence":{"cve":["CVE-2026-12345"],"kev":false,"epss":0.12,"build":"GREEN",
+             "push":{"forge":"codecommit-tokyo","repo":"web-api-delivery","ref":"refs/heads/env/stage","commit":"9f3c…"}}}
 ```
 
 ---
 
-## 6. 差分確認・git ビューア
+## 6. git ホスティングの汎用化（`dm-forge`）
 
-| 機能 | 内容 |
-|---|---|
-| リポジトリ一覧 | 管理対象リポジトリのブランチ、未反映コミット、環境ごとの反映済みコミット |
-| コミット履歴 | 作成者、署名検証、関連 ChangeRequest / CVE |
-| 変更差分 | コミット間、ブランチ間、**リリース間**（複数リポジトリをまとめて） |
-| 環境差分 | 5.2 の 3 ビュー |
-| 依存差分 | SBOM 同士の差（追加・削除・版の変化・脆弱性の増減） |
+### 6.1 方針
 
-- git 操作は **system の git CLI** を呼ぶ（挙動の一致、認証ヘルパー・署名設定の流用）。読み取り専用の高速処理には gix の利用を検討する。
+- **git の操作（clone / fetch / push）は全ホスティング共通で system の git CLI を使う**。ホスティングの差は認証と API だけに閉じ込める（[ADR-0005](adr/0005-forge-abstraction.md)）。
+- ホスティング固有の機能（PR、承認、ブランチ保護、CI 状態）はアダプタが「できること（capability）」を宣言し、ツールは capability を見て使い分ける。できない場合はツール独自の仕組みで代替する。
+
+### 6.2 capability
+
+| capability | 内容 | 使えないときの代替 |
+|---|---|---|
+| `git` | clone / fetch / push | （必須） |
+| `pull_request` | PR の作成・更新・状態取得 | ブランチを push し、ChangeRequest 上で差分をレビュー |
+| `approval_read` | PR の承認者・承認数の取得 | ツール独自の承認記録（9.3） |
+| `branch_protection_read` | 保護設定の取得（必要承認数など） | ポリシーで承認数を定義し、ツールが強制 |
+| `ci_status_read` | パイプライン / ビルドの結果取得 | 記録しない |
+| `commit_signature` | 署名検証結果の取得 | ローカルで `git verify-commit` |
+
+| アダプタ | git | PR | 承認取得 | 保護取得 | CI 状態 | 認証 |
+|---|---|---|---|---|---|---|
+| github | ○ | ○ | ○ | ○ | ○（Actions / Checks） | GitHub App、トークン、SSH |
+| gitlab | ○ | ○（MR） | ○ | ○ | ○ | トークン、SSH |
+| azure-devops | ○ | ○ | ○（reviewer vote） | ○（branch policy） | ○（Pipelines） | Entra ID トークン、PAT、SSH |
+| codecommit | ○ | ○ | ○（approval rule） | △（approval rule template） | ×（CodePipeline / CodeBuild 側で別途） | SigV4（IAM ロール / SSO）、SSH |
+| bitbucket | ○ | ○ | ○ | ○ | ○ | トークン、SSH |
+| generic | ○ | × | × | × | × | SSH、HTTPS（資格情報ヘルパー） |
+
+（○: 対応予定、△: 一部、×: なし。実装はロードマップの順に進める）
+
+### 6.3 認証
+
+- system git には **`dm` 自身を git の資格情報ヘルパーとして登録**する（`git -c credential.helper="dm git-credential -p <project>"`）。プロジェクトと Forge 接続から、短期の資格情報をその場で発行して渡す。
+  - Azure DevOps: Entra ID のアクセストークン（デバイスコードフロー / Managed Identity / Workload Identity Federation）。PAT は最終手段
+  - CodeCommit: IAM の一時認証情報（SSO / AssumeRole）から SigV4 で HTTPS 用の資格情報を生成（AWS CLI の credential helper と同じ方式）
+  - GitHub: GitHub App のインストールトークン（短期）。PAT は最終手段
+- ユーザーのグローバル git 設定は変更しない（コマンド実行時の `-c` でのみ指定）。
+- SSH を使う場合は、ユーザーの ssh-agent / 鍵設定をそのまま使う。
+
+### 6.4 CI と CD でホスティングが分かれる構成
+
+```
+ 開発者 / AI ──PR──▶ [Azure Repos: web-api]  ── Azure Pipelines（CI: ビルド・テスト）
+                              │
+                   dm publish（承認済みコミットのみ）
+                              ▼
+                     [CodeCommit: web-api-delivery]  ── CodePipeline（CD）
+```
+
+- 承認は ChangeRequest 単位でツールの台帳に集約する。各ホスティングの PR 承認は「根拠」として取り込む（どのホスティングで誰が承認したか）。
+- 複数ホスティングにまたがっても、「どのコミットが、どの承認を経て、どの環境向けリモートに push されたか」を 1 本の台帳で追える。
 
 ---
 
-## 7. 依存ライブラリの更新と脆弱性対応
+## 7. 差分確認・git ビューア
 
-### 7.1 更新アダプタ IF
+| 機能 | 内容 |
+|---|---|
+| リポジトリ一覧 | プロジェクト / App ごとのリポジトリ、リモート、ブランチ、未反映コミット、環境ごとの反映済みコミット |
+| リモート間の差 | 同じリポジトリの複数リモート（ミラー）の差 |
+| コミット履歴 | 作成者、署名検証、関連 ChangeRequest / CVE |
+| 変更差分 | コミット間、ブランチ間、**リリース間**（複数リポジトリをまとめて） |
+| 環境差分 | 5.3 の 3 ビュー |
+| 依存差分 | SBOM 同士の差（追加・削除・版の変化・脆弱性の増減） |
+
+- git 操作は **system の git CLI** を呼ぶ（挙動の一致、署名設定の流用）。読み取り専用の高速処理には gix の利用を検討する。
+
+---
+
+## 8. 依存ライブラリの更新と脆弱性対応
+
+### 8.1 チェック（software-update-checker-cli）
+
+```
+software-update-checker-cli <lock / pom / SBOM> --format json --no-fail \
+  --cache <workspace cache>/<project>/http-cache.json \
+  --ignore <VEX で影響なしとした ID> --lang ja
+```
+
+- 結果の JSON を `dm-scan` が自前の Finding モデルへ変換する。CLI の出力形式に依存するのは変換部分だけにする。
+- 本ツール側では CLI の版を固定し、上流の版を上げるときは記録済みの出力（テスト用データ）で変換を確認してから上げる。
+- 足りない情報（推移的依存の直し方、必要な Java の判定など、現状 GUI にしかないもの）が必要になった場合は、上流の CLI をエンハンスして JSON に出してもらう。
+
+### 8.2 更新アダプタ IF
 
 ```
 detect   → 候補一覧（現行版、候補版、更新の大きさ、修正する脆弱性）
 validate → 候補ごとに実ビルド / テスト。GREEN / INCOMPATIBLE / INFRA_FAILURE
-apply    → ブランチ作成、コミット、（設定により）プッシュと PR 作成
+apply    → ブランチ作成、コミット、（設定により）push と PR 作成
 ```
 
 - 入出力は JSON（スキーマを `dm-update` で定義）。言語ごとのアダプタは独立プロセス。
-- Maven: dependency-auto-update-tool をそのまま使う（ブランチごとの JDK、版の範囲ポリシー、Java 要件による候補除外を活かす）。
-- npm / cargo / pip などは段階的に追加（software-update-checker の取り込み処理で検出、更新は各ツールの CLI）。
+- Maven: dependency-auto-update-tool をそのまま使う（ブランチごとの JDK、版の範囲ポリシー、Java 要件による候補除外を活かす）。push は本ツール側（`dm-git` + 資格情報ヘルパー）で行い、アダプタには push させない（ホスティングの汎用化と承認ゲートのため）。
+- npm / cargo / pip などは段階的に追加。
 
-### 7.2 優先順位
-
-software-update-checker と同じ順序を基本とする。
+### 8.3 優先順位
 
 1. 悪意あるパッケージ（OSV `MAL-`）
 2. CISA KEV に載っているもの
@@ -365,94 +506,108 @@ software-update-checker と同じ順序を基本とする。
 5. EOL が近い / 過ぎたもの
 6. 通常の更新
 
-### 7.3 AI の役割（triage）
+### 8.4 AI の役割（triage）
 
-- 修正版の選定（同じ系列 / 同じメジャー / 系列を問わない）、推移的依存の直し方の案、到達可能性のメモ、VEX の下書き。
+- 修正版の選定、推移的依存の直し方の案、到達可能性のメモ、VEX の下書き。
 - 結果は「提案」として ChangeRequest に添付し、人が GUI で確認する。
 
 ---
 
-## 8. 認証・権限・クラウド連携
+## 9. 認証・権限・承認
 
-### 8.1 実行場所ごとの認証
+### 9.1 実行場所ごとの認証
 
 | 実行場所 | AWS | Azure |
 |---|---|---|
 | ローカル GUI（人） | IAM Identity Center のデバイス認可（SSO OIDC: RegisterClient → StartDeviceAuthorization → CreateToken → SSO: GetRoleCredentials）。`~/.aws/config` の sso-session と互換 | Entra ID デバイスコードフロー |
-| GitHub Actions など CI | OIDC → STS AssumeRoleWithWebIdentity | Workload Identity Federation |
-| クラウド上の runner | ECS タスクロール / EC2 インスタンスプロファイル | Managed Identity |
-| 最終手段 | アクセスキー（シークレットマネージャに保存、期限付き、警告表示） | サービスプリンシパルのシークレット（同左） |
+| CI（各ホスティングのパイプライン） | OIDC → STS AssumeRoleWithWebIdentity | Workload Identity Federation |
+| クラウド上の runner | タスクロール / インスタンスプロファイル | Managed Identity |
+| 最終手段 | アクセスキー（シークレットマネージャに保存、期限付き、警告表示） | サービスプリンシパルのシークレット / PAT（同左） |
 
-- **長期キーは原則使わない**。トークン・一時認証情報は OS のキーストア（Windows 資格情報マネージャ、macOS キーチェーン、Secret Service）に保存。
-- AWS SDK for Rust は依存が大きいため、使う API（SSO OIDC、SSO、STS、ECR、S3、Secrets Manager、SSM）に絞って **SigV4 と API 呼び出しを自前実装**する（[ADR-0004](adr/0004-minimal-cloud-clients.md)）。
+- **長期キーは原則使わない**。トークン・一時認証情報は OS のキーストアに、プロジェクト単位の名前空間で保存する。
+- クラウド API は必要な分だけ自前実装する（[ADR-0004](adr/0004-minimal-cloud-clients.md)）。
 
-### 8.2 ロール
+### 9.2 ロール（プロジェクトごとに割り当て）
 
 | ロール | 想定主体 | できること |
 |---|---|---|
-| `dm-reader` | 全員、AI | 一覧、差分、履歴、Finding の参照 |
-| `dm-proposer` | AI、開発者 | ブランチ作成、検証の実行、PR 作成、triage |
-| `dm-deployer-nonprod` | CI、開発者 | dev / test / stage への反映 |
-| `dm-approver` | 人 | 承認 |
-| `dm-deployer-prod` | 人（承認済みの CI） | prod への反映 |
-| `dm-admin` | 人 | ポリシー・ロール・Playbook の変更（変更自体も PR と承認が必要） |
+| `reader` | 全員、AI | 一覧、差分、履歴、Finding の参照 |
+| `proposer` | AI、開発者 | ブランチ作成、検証の実行、PR 作成、triage |
+| `publisher-nonprod` | CI、開発者 | 非本番環境への publish |
+| `approver` | 人 | 承認 |
+| `publisher-prod` | 人（承認済みの CI） | 本番環境への publish |
+| `admin` | 人 | ポリシー・ロール・Playbook の変更（変更自体も承認が必要） |
 
-- クラウド側の IAM ロールもこの区分に合わせて分ける（例: AI が使う runner には prod 反映用ロールを引き受けさせない）。
+- ロールの割り当て（`roles.toml`）はプロジェクトごと。あるプロジェクトの `admin` が他のプロジェクトに権限を持つことはない。
+- 環境ごとの権限は `envs/<env>.toml` で「どのロールが publish できるか」を定義する（環境名で prod を決め打ちしない）。
+- ホスティング・クラウド側の権限（IAM ロール、リポジトリ権限）もこの区分に合わせて分ける。AI が使う runner には本番向け publish の権限を持たせない。
 
-### 8.3 AI 連携の安全策
+### 9.3 承認（ホスティングに依存しない）
 
-- MCP で公開する操作はポリシーで限定（承認・本番反映・シークレット読み取りは公開しない）。
-- advisory の本文、リポジトリ内のファイル、コミットメッセージなどは**データとして扱い**、それに含まれる指示で操作を実行しない（プロンプトインジェクション対策）。重要な操作は必ずゲートを通す。
+- 承認の正は **ChangeRequest ごとの承認記録**。次のいずれか（ポリシーで指定）で満たす。
+  1. ホスティングの PR 承認（`approval_read` を持つアダプタ）。承認者・日時・PR の URL を根拠として記録
+  2. ツール独自の承認記録: 承認者が GUI / CLI で承認すると、`approvals/<change-id>/<approver>.toml` を **署名付きコミット**（SSH / GPG 署名）で管理リポジトリに追加する。`generic` を含むすべてのホスティングで使える
+- 本番向けのゲートでは、承認者が人であること、必要数を満たすこと、提案者と承認者が別人であることを `dm-core` が検証する。
+- 管理リポジトリのブランチ保護が使えるホスティングでは、併用して改ざんを防ぐ。
+
+### 9.4 AI 連携の安全策
+
+- MCP で公開する操作はポリシーで限定（承認・本番向け publish・シークレット読み取りは公開しない）。
+- advisory の本文、リポジトリ内のファイル、コミットメッセージ、PR コメントなどは**データとして扱い**、それに含まれる指示で操作を実行しない。重要な操作は必ずゲートを通す。
 - AI の操作は `actor.kind = "agent"` として監査ログに残る。
 
 ---
 
-## 9. ツール自身のセキュリティ
+## 10. ツール自身のセキュリティ
 
 | 項目 | 方針 |
 |---|---|
-| 言語・依存 | Rust。依存クレートは最小限（serde、reqwest + rustls、tokio、roxmltree、toml 程度）。Spring などの大きなフレームワーク、Electron、サーバでの Node 実行は使わない |
-| 依存の管理 | `Cargo.lock` 固定、`cargo-deny`（ライセンス・重複・取得元）、`cargo-audit`、更新は本ツール自身で行う（ドッグフーディング） |
-| GUI | Tauri（OS の WebView2 / WebKit を使い Chromium を同梱しない）。capabilities は最小、CSP 設定、リモートのコンテンツを読み込まない。npm は devDependencies のみで最小限 |
-| 通信 | netguard の許可リストで通信先を限定。全通信を記録 |
+| 言語・依存 | Rust。依存クレートは最小限（serde、reqwest + rustls、tokio、toml 程度）。Spring などの大きなフレームワーク、Electron、サーバでの Node 実行は使わない |
+| 依存の管理 | `Cargo.lock` 固定、`cargo-deny`、`cargo-audit`、本ツール自身でも依存を管理（ドッグフーディング） |
+| GUI | Tauri（OS の WebView を使い Chromium を同梱しない）。capabilities は最小、CSP 設定、リモートのコンテンツを読み込まない。npm は devDependencies のみで最小限 |
+| 通信 | 通信先の許可リスト（Forge / Cloud 接続から生成）。全通信を記録 |
 | 外部ツール | 版固定、チェックサム / 署名の検証、子プロセスの権限・環境変数を制限 |
-| 配布 | 再現可能なビルド、SBOM 添付、署名（cosign / minisign）、GitHub の provenance（SLSA） |
+| プロジェクト間の分離 | 認証情報・キャッシュ・ログをプロジェクト単位で分ける |
+| 配布 | 再現可能なビルド、SBOM 添付、署名（cosign / minisign）、provenance |
 | データ | シークレットの値を保存しない。キャッシュ・ログにも残さない |
 
 ---
 
-## 10. 非機能要件
+## 11. 非機能要件
 
 | 項目 | 目標 |
 |---|---|
 | 対応 OS | Windows / macOS / Linux（GUI と CLI）、runner は Linux コンテナ |
-| オフライン | キャッシュと保存済み SBOM で参照系は動く。netguard で外部通信を遮断できる |
+| 規模 | 1 Workspace あたり数十プロジェクト、1 プロジェクトあたり数十 App、App あたり数個の環境 |
+| オフライン | キャッシュと保存済み SBOM で参照系は動く。外部通信を遮断できる |
 | 監査 | 全操作をハッシュチェーン付きの台帳と監査ログに記録。改ざん検知コマンドを提供 |
-| 外部サービスへの配慮 | netguard の流量制御（再試行、間隔、上限、暴走防止）をそのまま流用 |
-| 国際化 | 日本語 / 英語（software-update-checker の i18n を流用） |
+| 外部サービスへの配慮 | software-update-checker の流量制御に従う。ホスティング API も同様に流量制御する |
+| 国際化 | 日本語 / 英語 |
 
 ---
 
-## 11. ロードマップ
+## 12. ロードマップ
 
 | 段階 | 内容 | 完了の目安 |
 |---|---|---|
-| P0 | workspace 作成、`dm-core` / `dm-ops`、管理リポジトリの形式、CLI（読み取り専用）: インベントリ・スキャン（core 流用）・環境差分。MCP（読み取り専用） | 実プロジェクト 1 つを登録し、Finding と環境差分を CLI と MCP で取れる |
-| P1 | 更新・脆弱性対応 Playbook、Maven アダプタ（Java CLI）、PR 作成、台帳・SBOM・VEX | 脆弱性 1 件を検出 → 提案 → 検証 → PR まで AI が実行できる |
-| P2 | GUI: Finding 一覧、差分・履歴ビューア、ChangeRequest のレビューと承認（PR 連携） | 人が GUI だけでレビュー・承認できる |
-| P3 | コンテナのビルド・スキャン・シークレット検査、digest での昇格、AWS SSO・ECR・S3 | dev → prod まで digest で昇格できる |
-| P4 | dm-runner によるクラウド上の定期実行、Azure 対応、稼働環境とのドリフト検出、必要なら共有サーバ（通知・承認受付） | 定期スキャンから PR 作成までが無人で回る |
+| P0 | workspace 作成、`dm-core` / `dm-ops`、プロジェクト階層と管理リポジトリの形式、`dm-forge`（generic: git のみ）、CLI（読み取り専用）: インベントリ・スキャン（software-update-checker-cli）・環境差分。MCP（読み取り専用） | 2 プロジェクトを登録し、各 App の Finding と環境差分を CLI と MCP で取れる |
+| P1 | 更新・脆弱性対応 Playbook、Maven アダプタ、資格情報ヘルパー、Forge アダプタ（Azure DevOps・CodeCommit・GitHub の PR / 承認取得）、ツール独自の承認記録、**反映先リモートへの push（publish）**、台帳・SBOM・VEX。AWS SSO / Entra ID の認証 | 脆弱性 1 件を検出 → 提案 → 検証 → 承認 → 別ホスティングの deploy リポジトリへ push まで通る |
+| P2 | GUI: プロジェクト切り替え、Finding 一覧、差分・履歴ビューア、ChangeRequest のレビューと承認 | 人が GUI だけでレビュー・承認・publish できる |
+| P3 | コンテナのビルド・イメージスキャン・シークレット検査、レジストリ / S3 への publish、GitLab / Bitbucket アダプタ | 成果物の publish 先が git 以外にも広がる |
+| P4 | dm-runner によるクラウド上の定期実行、CD 結果の取り込み、必要なら共有サーバ（通知・承認受付）、実行基盤への連携（決まった段階で） | 定期スキャンから PR 作成までが無人で回る |
 
 ---
 
-## 12. 未決事項
+## 13. 未決事項
 
 | # | 論点 | 現在の案 | 決める時期 |
 |---|---|---|---|
 | 1 | 実装言語 | Rust（[ADR-0001](adr/0001-implementation-language.md)） | P0 開始前 |
-| 2 | 共有状態の置き場所 | git / PR のみで開始（[ADR-0003](adr/0003-git-as-shared-state.md)） | P0 開始前 |
-| 3 | git ホスティング | GitHub を最初に対応（GitLab 等は後で） | P1 開始前 |
-| 4 | 主な反映先の実行基盤 | 未定（ECS / EKS / App Service / オンプレ） | P3 開始前 |
-| 5 | software-update-checker-core の取り込み方 | git 依存（タグ固定）か、本リポジトリへの移設 | P0 |
+| 2 | 共有状態の置き場所 | プロジェクトごとの管理リポジトリ（[ADR-0003](adr/0003-git-as-shared-state.md)） | P0 開始前 |
+| 3 | Forge アダプタの実装順 | generic → Azure DevOps → CodeCommit → GitHub → GitLab / Bitbucket | P1 開始前 |
+| 4 | 実行基盤 | 未定。当面は push までを範囲とし、CD は既存のパイプラインに任せる | 決まった段階で |
+| 5 | software-update-checker の利用形態 | CLI を子プロセスで利用（[ADR-0006](adr/0006-use-software-update-checker-as-is.md)）。必要なら上流をエンハンス | 決定済み（見直しは P2 以降） |
 | 6 | ポリシーの記述形式 | TOML の宣言のみ（汎用のポリシー言語は入れない） | P1 |
-| 7 | 承認の記録 | PR レビュー + 署名付きコミット。二人承認はブランチ保護で担保 | P2 |
+| 7 | ツール独自の承認記録の署名方式 | SSH 署名（git の `gpg.format=ssh`）を既定、GPG も可 | P1 |
+| 8 | 環境ブランチ方式とタグ方式のどちらを既定にするか | CD 側の作りに合わせて Deployment ごとに選択 | P1 |
+| 9 | プロジェクトの雛形 | `dm project init` で既定の Playbook / Policy / 環境（dev / test / stage / prod）を生成 | P0 |

@@ -9,7 +9,7 @@
 
 ## 決定（案）
 
-- trivy / syft / grype / gitleaks / buildah 等、および dependency-auto-update-tool（Maven）は **子プロセスとして実行**する。
+- software-update-checker-cli（[ADR-0006](0006-use-software-update-checker-as-is.md)）、dependency-auto-update-tool（Maven）、trivy / syft / grype / gitleaks / buildah 等は **子プロセスとして実行**する。
 - 受け渡しは CycloneDX / SARIF / 本ツールが定める JSON スキーマに限る。
 - 実行は `dm-exec` クレートに集約し、次を必ず行う。
   - 版を設定で固定し、実行前にチェックサム（可能なら署名）を検証
