@@ -38,6 +38,10 @@ pub struct EnvFile {
     /// 署名の無い承認記録も数える（既定は署名付きコミットの承認だけを数える。docs/design.md 9.3）
     #[serde(default)]
     pub allow_unsigned_approvals: bool,
+    /// 承認として数えるもの（`signed-commit` = ツール独自の署名付き承認記録、`forge-pr` = レビュー用 PR の承認）。
+    /// 省略時は `["signed-commit"]`
+    #[serde(default)]
+    pub approval_sources: Vec<String>,
 }
 
 /// git ホスティングの種類（docs/adr/0005-forge-abstraction.md）。
@@ -77,8 +81,14 @@ pub struct ForgeFile {
     pub base_url: Option<String>,
     /// AWS CodeCommit のリージョン
     pub region: Option<String>,
-    /// 認証の設定（`method = "entra" | "pat" | "ssh" | "sigv4" | "github-app" | "token"` など）。
-    /// P0 では読み込むだけで使わない（git の認証はユーザーの git 設定に従う）
+    /// REST API の URL（省略時は種類と base_url から決める。GitHub Enterprise Server やテストで指定する）
+    pub api_url: Option<String>,
+    /// 認証の設定（docs/design.md 6.3）。`method` は次のいずれか
+    /// - `entra`（`cloud` = Azure のクラウド ID）: Entra ID のトークン。git にも dm が資格情報を渡す
+    /// - `sigv4`（`cloud` = AWS のクラウド ID、`role`）: IAM の一時認証情報。git にも dm が資格情報を渡す
+    /// - `token`（`env` = トークンを入れた環境変数名）: PAT など。最終手段
+    /// - `git-credential`: ユーザーの git の資格情報ヘルパー（Git Credential Manager など）から取得する
+    /// - `ssh`: git は SSH（ユーザーの鍵）。API は使わない
     #[serde(default)]
     pub auth: toml::Table,
 }
@@ -119,8 +129,10 @@ pub struct RemoteDef {
     pub name: String,
     /// Forge 接続の ID（`forges/<id>.toml`）
     pub forge: String,
-    /// Forge 内のパス（例: `project-x/_git/web-api`）
+    /// Forge 内のパス（例: `project-x/_git/web-api`）。API（PR など）の対象にもなる
     pub path: String,
+    /// clone / push に使う URL（省略時は Forge 接続と path から作る。SSH の URL を使う場合などに指定する）
+    pub url: Option<String>,
     /// 正とするリモートか
     #[serde(default)]
     pub primary: bool,

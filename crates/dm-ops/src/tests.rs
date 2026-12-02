@@ -10,7 +10,7 @@ fn ctx(name: &str, channel: Channel) -> Context {
     let mut ws = Workspace::load(&file).unwrap();
     ws.state_dir = std::env::temp_dir().join(format!("dm-ops-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&ws.state_dir);
-    Context { ws, actor: Actor { kind: ActorKind::Agent, id: "test".into() }, channel }
+    Context::new(ws, Actor { kind: ActorKind::Agent, id: "test".into() }, channel)
 }
 
 fn run(c: &Context, op: &str, input: Value) -> Value {
@@ -218,7 +218,7 @@ fn publish_gates() {
         v["env"] = env.into();
         v
     };
-    let ai = Context { ws, actor: Actor { kind: ActorKind::Agent, id: "claude".into() }, channel: Channel::Mcp };
+    let ai = Context::new(ws, Actor { kind: ActorKind::Agent, id: "claude".into() }, Channel::Mcp);
 
     // dev: 承認不要・agent:* は publisher-nonprod を持つ
     let dev = run(&ai, "publish.run", with_env("dev"));
@@ -234,11 +234,7 @@ fn publish_gates() {
     let e = execute(&ai, "change.approve", &base).unwrap_err();
     assert_eq!(e.kind, dm_core::error::ErrorKind::Denied);
     // 提案者自身は承認できない
-    let bob = Context {
-        ws: ai.ws,
-        actor: Actor { kind: ActorKind::Human, id: "billing-lead-bob".into() },
-        channel: Channel::Cli,
-    };
+    let bob = Context::new(ai.ws, Actor { kind: ActorKind::Human, id: "billing-lead-bob".into() }, Channel::Cli);
     let input = json!({ "project": "billing", "app": "web-api", "change": cr });
     let e = execute(&bob, "change.approve", &input).unwrap_err();
     assert!(e.message.contains("提案者"), "{e}");
@@ -246,5 +242,160 @@ fn publish_gates() {
     let list = run(&bob, "change.list", json!({ "project": "billing" }));
     assert_eq!(list[0]["state"], "validated", "{list}");
     let ledger = run(&bob, "ledger.verify", json!({ "project": "billing", "app": "web-api" }));
+    assert_eq!(ledger[0]["ok"], true);
+}
+
+fn file_url(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
+}
+
+/// PR 経由の反映と、レビュー用 PR の承認（GitHub の API は手元のモックサーバ、git は手元の bare リポジトリ）。
+#[test]
+fn pull_request_flow() {
+    use dm_http::mock::{Reply, Server};
+    let (ws, cr) = change_fixture("pr");
+    let root = ws.file.parent().unwrap().to_path_buf();
+    let mgmt = root.join("billing");
+    let cr_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(mgmt.join(format!("apps/web-api/changes/{cr}.json"))).unwrap())
+            .unwrap();
+    let head = cr_json["head_commit"].as_str().unwrap().to_string();
+
+    let h = head.clone();
+    let cr2 = cr.clone();
+    let server = Server::start(move |req| {
+        assert_eq!(req.header("authorization"), Some("Bearer tok"), "{}", req.path);
+        let pr = |n: u64, branch: &str, base: &str, merged: bool| {
+            json!({ "number": n, "html_url": format!("https://github.example/pull/{n}"), "state": if merged { "closed" } else { "open" },
+                    "merged": merged, "merge_commit_sha": "m2", "head": { "ref": branch, "sha": h }, "base": { "ref": base }, "user": { "login": "dm-bot" } })
+        };
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/repos/o/src/pulls") => {
+                assert_eq!(req.json()["head"], format!("dm/{cr2}"));
+                assert_eq!(req.json()["base"], "main");
+                Reply::json(201, &pr(1, &format!("dm/{cr2}"), "main", false))
+            }
+            ("GET", "/repos/o/src/pulls/1") => Reply::json(200, &pr(1, &format!("dm/{cr2}"), "main", false)),
+            ("GET", "/repos/o/src/pulls/1/reviews?per_page=100") => Reply::json(
+                200,
+                &json!([
+                    { "user": { "login": "alice" }, "state": "APPROVED", "commit_id": h },
+                    { "user": { "login": "dm-bot" }, "state": "APPROVED", "commit_id": h },
+                    { "user": { "login": "carol" }, "state": "APPROVED", "commit_id": "old" }
+                ]),
+            ),
+            ("POST", "/repos/o/delivery/pulls") => {
+                assert_eq!(req.json()["head"], format!("dm/{cr2}/prod"));
+                Reply::json(201, &pr(2, &format!("dm/{cr2}/prod"), "main", false))
+            }
+            ("GET", "/repos/o/delivery/pulls/2") => Reply::json(200, &pr(2, &format!("dm/{cr2}/prod"), "main", true)),
+            ("GET", "/repos/o/delivery/pulls/2/reviews?per_page=100") => Reply::json(200, &json!([])),
+            _ => Reply::text(404, "not found"),
+        }
+    });
+
+    // 手元の bare リポジトリ（source と deploy）
+    let bare = |name: &str| {
+        let p = root.join(name);
+        let out = std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&p).output().unwrap();
+        assert!(out.status.success());
+        file_url(&p)
+    };
+    let (src, delivery) = (bare("src.git"), bare("delivery.git"));
+    let write = |rel: &str, text: String| std::fs::write(mgmt.join(rel), text).unwrap();
+    write(
+        "forges/gh.toml",
+        format!(
+            "kind = \"github\"\napi_url = \"{}\"\nauth = {{ method = \"token\", env = \"DM_TEST_GH_TOKEN\" }}\n",
+            server.url()
+        ),
+    );
+    write(
+        "forges/ghe.toml",
+        "kind = \"github\"\nbase_url = \"https://ghe.example.invalid\"\nauth = { method = \"token\", env = \"DM_TEST_GH_TOKEN\" }\n".into(),
+    );
+    write(
+        "apps/web-api/app.toml",
+        format!(
+            "name = \"請求 API\"\n\n[[repo]]\nid = \"api\"\nrole = \"source\"\nbranch = \"main\"\nupdater = \"maven\"\nremotes = [\n  {{ name = \"origin\", forge = \"gh\", path = \"o/src\", url = \"{src}\", primary = true }},\n  {{ name = \"mirror\", forge = \"ghe\", path = \"o/mirror\" }},\n]\n\n[[repo]]\nid = \"api-delivery\"\nrole = \"deploy\"\nremotes = [ {{ name = \"origin\", forge = \"gh\", path = \"o/delivery\", url = \"{delivery}\", primary = true }} ]\n"
+        ),
+    );
+    write(
+        "apps/web-api/deploy/prod.toml",
+        "[target]\nrepo = \"api-delivery\"\nmode = \"pull-request\"\nbranch = \"main\"\n".into(),
+    );
+    write(
+        "envs/stage.toml",
+        "publish_roles = [\"publisher-nonprod\"]\napprovals = 1\napproval_sources = [\"forge-pr\"]\n".into(),
+    );
+    write(
+        "envs/prod.toml",
+        "production = true\napprovals = 1\napproval_sources = [\"forge-pr\"]\npublish_roles = [\"publisher-prod\"]\n"
+            .into(),
+    );
+    for args in [vec!["add", "."], vec!["commit", "-q", "-m", "pr fixture"]] {
+        assert!(std::process::Command::new("git").args(&args).current_dir(&mgmt).status().unwrap().success());
+    }
+    // SAFETY: この環境変数はこのテストだけが使う
+    unsafe { std::env::set_var("DM_TEST_GH_TOKEN", "tok") };
+
+    let state_dir = ws.state_dir.clone();
+    let as_user = |id: &str| {
+        let mut ws = Workspace::load(&root.join("workspace.toml")).unwrap();
+        ws.state_dir = state_dir.clone();
+        Context::new(ws, Actor { kind: ActorKind::Human, id: id.into() }, Channel::Cli)
+    };
+    let bob = as_user("dev-bob");
+    let base = json!({ "project": "billing", "app": "web-api", "change": cr });
+    let with = |k: &str, v: &str| {
+        let mut x = base.clone();
+        x[k] = v.into();
+        x
+    };
+
+    // レビュー用 PR（source リポジトリへ push して PR を作る）
+    let r = run(&bob, "change.review", base.clone());
+    assert_eq!(r["created"], true, "{r}");
+    assert_eq!(r["pull_request"]["id"], "1");
+    for env in ["dev", "test"] {
+        let r = run(&bob, "publish.run", with("env", env));
+        assert_eq!(r["pushed"]["commit"], head.as_str(), "{r}");
+    }
+    // stage: PR の承認（作成者 dm-bot と古いコミットへの承認は数えない）
+    let mut dry = with("env", "stage");
+    dry["dry_run"] = true.into();
+    let g = run(&bob, "publish.run", dry);
+    assert_eq!(g["ready"], true, "{g}");
+    assert_eq!(g["approvals"], 1);
+    run(&bob, "publish.run", with("env", "stage"));
+
+    // prod: PR 経由（billing-lead-* は publisher-prod）
+    let alice = as_user("billing-lead-alice");
+    let r = run(&alice, "publish.run", with("env", "prod"));
+    assert_eq!(r["pull_request"]["id"], "2", "{r}");
+    assert_eq!(r["release"], "https://github.example/pull/2");
+
+    let v = run(&alice, "change.verify", base.clone());
+    assert_eq!(v["state"], "verified", "{v}");
+    let shown = run(&alice, "change.show", base.clone());
+    assert_eq!(shown["publishes"][3]["pull_request"]["merge_commit"], "m2");
+    assert_eq!(shown["review"]["url"], "https://github.example/pull/1");
+
+    // git の資格情報ヘルパー（token 方式）
+    let c = run(
+        &alice,
+        "git.credential",
+        json!({ "project": "billing", "protocol": "https", "host": "ghe.example.invalid", "path": "o/mirror.git" }),
+    );
+    assert_eq!(
+        (c["forge"].as_str(), c["username"].as_str(), c["password"].as_str()),
+        (Some("ghe"), Some("x-access-token"), Some("tok"))
+    );
+    assert!(execute(&alice, "git.credential", &json!({ "project": "billing", "host": "evil.example" })).is_err());
+    // 監査ログに資格情報を残さない
+    let audit = std::fs::read_to_string(state_dir.join("projects/billing/audit.jsonl")).unwrap();
+    assert!(!audit.contains("\"tok\""));
+    let ledger = run(&alice, "ledger.verify", json!({ "project": "billing", "app": "web-api" }));
     assert_eq!(ledger[0]["ok"], true);
 }

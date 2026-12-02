@@ -6,14 +6,15 @@ AIエージェントと人間が協力して、アプリの更新作業とセキ
 - 設計: [docs/design.md](docs/design.md)
 - 判断の記録: [docs/adr/](docs/adr/)
 
-現在は **P1a** の段階です。できることは次のとおりです。
+現在は **P1b** の段階です。できることは次のとおりです。
 
 - プロジェクト → アプリ / システム → 環境 の階層で、複数のプロジェクトを管理する（1 プロジェクト = 1 管理リポジトリ）
 - 依存の脆弱性・EOL・更新候補を [software-update-checker-cli](https://github.com/tamacat/dependency-auto-update-tool/tree/main/software-update-checker) でスキャンし、優先度順に一覧する
 - 環境ごとの設定（base + overlay）の差分を、環境依存とシークレットを除いて比較する
-- git ホスティング（GitHub / GitLab / Azure DevOps / CodeCommit / Bitbucket / 汎用 git）のリモートを扱う（P0 は git の操作のみ）
+- git ホスティング（GitHub / GitLab / Azure DevOps / CodeCommit / Bitbucket / 汎用 git）のリモートを扱う（PR の作成・承認の取得は GitHub / Azure DevOps / CodeCommit）
 - 同じ操作を CLI（`dm`）と MCP サーバ（`dm-mcp`）から使う。すべての操作を監査ログに残す
 - Maven の依存更新を提案・検証し（[dependency-auto-update-tool](https://github.com/tamacat/dependency-auto-update-tool)）、人の署名付き承認を経て、環境ごとの反映先リポジトリへ push する。経緯は管理リポジトリの台帳・SBOM・VEX に残す
+- git ホスティングの PR を承認の根拠にしたり、PR 経由で反映したりする。push の認証は `dm` が短期の資格情報を作って git に渡す（AWS IAM Identity Center / Entra ID / トークン）
 
 ## ビルド
 
@@ -86,6 +87,22 @@ dm -p billing ledger verify
 承認は、提案者以外の人が、git の SSH / GPG 署名付きコミットで行います（`git config gpg.format ssh`、`user.signingkey`）。
 署名の検証には管理リポジトリ直下の `allowed_signers`（`git` の形式。プリンシパルは承認者の `user.email`）を使います。
 CLI の操作主体の ID は `DM_ACTOR_ID`（省略時はログオン名）で、`roles.toml` の `user:<ID>` と照合します。
+
+### 認証と PR（P1b）
+
+forge の `auth.method` が `entra` / `sigv4` / `token` / `pat` のとき、push などの git の操作に `dm` を資格情報ヘルパーとして渡します（ユーザーの git 設定は変えません）。
+`git-credential`（既定）と `ssh` はユーザーの git の設定に従います。
+
+```powershell
+dm -p billing auth status
+dm -p billing auth login --cloud azure-corp                # 人のみ。デバイスコードをブラウザで入力する
+dm -p billing change review --app web-api --change CR-…    # 提案のブランチを push してレビュー用 PR を作る
+```
+
+- `envs/<env>.toml` の `approval_sources = ["forge-pr"]` で、レビュー用 PR の承認（作成者・提案者を除き、提案のコミットに対するもの）を承認数に数えます。既定は `["signed-commit"]`（署名付き承認）です。
+- `deploy/<env>.toml` の `[target] mode = "pull-request"` は、`dm/<CR>/<env>` ブランチを push して `branch` への PR を作ります。マージはホスティング側で行い、`change verify` でマージを確認します。
+- `app.toml` のリモートに `url` を書くと、forge から組み立てる URL の代わりに使います。forge の `api_url` で API の場所を変えられます（GitHub Enterprise など）。
+- CI では、AWS は `AWS_ROLE_ARN` + `AWS_WEB_IDENTITY_TOKEN_FILE`、Azure は `AZURE_CLIENT_ID` + `AZURE_TENANT_ID` + `AZURE_FEDERATED_TOKEN_FILE` を使います。
 
 ## 開発
 

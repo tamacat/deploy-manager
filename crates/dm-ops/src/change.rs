@@ -16,7 +16,9 @@ use crate::ops::{git_tool, load, opt, req, to_value};
 use crate::schema::{self, boolean, enumeration, object, string};
 use crate::{Access, Channel, Context, Op};
 use dm_core::audit::ActorKind;
-use dm_core::change::{self, ChangeRequest, FindingRef, HistoryEntry, PublishRecord, State, Validation};
+use dm_core::change::{
+    self, ChangeRequest, FindingRef, HistoryEntry, PublishRecord, PullRequestRef, State, Validation,
+};
 use dm_core::finding::{FindingKind, Severity};
 use dm_core::ledger::{self, LedgerEntry};
 use dm_core::model::{PublishMode, RepoDef};
@@ -125,6 +127,14 @@ pub fn all() -> Vec<Op> {
                 ])
             },
             handler: publish_run,
+        },
+        Op {
+            name: "change.review",
+            summary: "提案をレビュー用の PR にする（提案のブランチを source リポジトリへ push し、元のブランチへの PR を作る）",
+            access: Access::RemoteWrite,
+            ai: true,
+            input: || object(vec![schema::project(), string("app", "App ID", true), cr()]),
+            handler: change_review,
         },
         Op {
             name: "change.verify",
@@ -418,6 +428,7 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
         findings,
         updates: outcome.updates.clone(),
         validation: None,
+        review: None,
         publishes: Vec::new(),
         history: vec![HistoryEntry { at: now, actor: ctx.actor.clone(), from: None, to: State::Proposed, note: None }],
     };
@@ -911,17 +922,29 @@ fn gates(
             ));
         }
     }
-    // 承認
-    let approvals: BTreeSet<String> = read_approvals(tool, p, app, cr, git_ok)
-        .into_iter()
-        .filter(|a| a.problem.is_none() && (a.signed || env_def.def.allow_unsigned_approvals))
-        .map(|a| a.approver.to_ascii_lowercase())
-        .collect();
+    // 承認（ツール独自の署名付き承認記録と、レビュー用 PR の承認）
+    let sources = approval_sources(&env_def.def);
+    let mut approvals: BTreeSet<String> = BTreeSet::new();
+    if sources.iter().any(|s| s == "signed-commit") {
+        approvals.extend(
+            read_approvals(tool, p, app, cr, git_ok)
+                .into_iter()
+                .filter(|a| a.problem.is_none() && (a.signed || env_def.def.allow_unsigned_approvals))
+                .map(|a| a.approver.to_ascii_lowercase()),
+        );
+    }
+    if required > 0 && sources.iter().any(|s| s == "forge-pr") && cr.review.is_some() {
+        match review_approvals(ctx, p, cr) {
+            Ok(names) => approvals.extend(names.into_iter().map(|n| format!("forge:{}", n.to_ascii_lowercase()))),
+            Err(e) => blockers.push(format!("レビュー用 PR の承認を取得できません: {}", e.message)),
+        }
+    }
     if (approvals.len() as u32) < required {
         blockers.push(format!(
-            "承認が足りません（{} / {required}{}）",
+            "承認が足りません（{} / {required}、数えるもの: {}{}）",
             approvals.len(),
-            if env_def.def.allow_unsigned_approvals { "" } else { "、署名付きの承認のみ数えます" }
+            sources.join(" / "),
+            if env_def.def.allow_unsigned_approvals { "" } else { "。承認記録は署名付きのみ" }
         ));
     }
     if !dm_core::roles::has_any(&p.roles, &ctx.actor, &env_def.def.publish_roles) {
@@ -937,7 +960,19 @@ fn gates(
     match app.deploys.get(env).and_then(|d| d.target.as_ref()) {
         None => blockers.push(format!("apps/{}/deploy/{env}.toml に [target] がありません", app.id)),
         Some(t) if t.mode == PublishMode::PullRequest => {
-            blockers.push("mode = \"pull-request\" は P1b で対応します（git ホスティングの API が必要）".into())
+            match target_of(p, app, &t.repo, t.remote.as_deref()) {
+                Ok(tg) if !p.forges.get(&tg.forge).is_some_and(|f| dm_forge::api::supports_pull_requests(f.kind)) => {
+                    blockers.push(format!("リモート {} の git ホスティングでは PR を作れません", tg.remote))
+                }
+                Err(e) => blockers.push(e.message),
+                _ => {}
+            }
+            if t.branch.is_none() {
+                blockers.push(format!(
+                    "apps/{}/deploy/{env}.toml の [target] に branch（PR の向き先）がありません",
+                    app.id
+                ));
+            }
         }
         Some(_) => {}
     }
@@ -967,7 +1002,15 @@ fn valid_ref_name(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
 }
 
-fn target_url(p: &Project, app: &App, repo_id: &str, remote: Option<&str>) -> Result<(String, String)> {
+/// push 先（リモート名、URL、git ホスティング接続、ホスティング上のパス）。
+struct Target {
+    remote: String,
+    url: String,
+    forge: String,
+    path: String,
+}
+
+fn target_of(p: &Project, app: &App, repo_id: &str, remote: Option<&str>) -> Result<Target> {
     let repo = app.repo(repo_id).ok_or_else(|| {
         Error::invalid(format!("deploy の [target] の repo {repo_id} が App {} にありません", app.id))
     })?;
@@ -977,7 +1020,111 @@ fn target_url(p: &Project, app: &App, repo_id: &str, remote: Option<&str>) -> Re
         None => specs.into_iter().find(|s| s.primary),
     }
     .ok_or_else(|| Error::invalid(format!("リポジトリ {repo_id} に push 先のリモートがありません")))?;
-    Ok((spec.name, spec.url))
+    let def =
+        repo.remotes.iter().find(|r| r.name == spec.name).ok_or_else(|| Error::invalid("リモートがありません"))?;
+    Ok(Target { remote: spec.name, url: spec.url, forge: def.forge.clone(), path: def.path.clone() })
+}
+
+/// push / ls-remote に使う git（dm を資格情報ヘルパーにする設定と、その環境変数）。
+fn git_for(ctx: &Context, p: &Project, forge: &str) -> (dm_exec::Tool, Vec<String>) {
+    let mut tool = git_tool(ctx);
+    let config = crate::auth::git_helper_config(ctx, p, forge);
+    if !config.is_empty() {
+        tool.extra_env.extend(crate::auth::git_helper_env(p, forge));
+    }
+    (tool, config)
+}
+
+fn approval_sources(env: &dm_core::model::EnvFile) -> Vec<String> {
+    if env.approval_sources.is_empty() { vec!["signed-commit".into()] } else { env.approval_sources.clone() }
+}
+
+/// レビュー用 PR の承認者（PR の作成者と提案者を除き、現在の提案のコミットに対する承認だけ）。
+fn review_approvals(ctx: &Context, p: &Project, cr: &ChangeRequest) -> Result<Vec<String>> {
+    let Some(r) = &cr.review else { return Ok(Vec::new()) };
+    let pr = fetch_pr(ctx, p, r)?;
+    let head = cr.head_commit.as_deref();
+    if pr.head_commit.as_deref() != head {
+        return Ok(Vec::new()); // PR の内容が提案と違う
+    }
+    Ok(pr
+        .approvals
+        .into_iter()
+        .filter(|a| a.commit.as_deref().is_none_or(|c| Some(c) == head))
+        .filter(|a| pr.author.as_deref().is_none_or(|au| !same_identity(au, &a.reviewer)))
+        .filter(|a| {
+            !same_identity(&a.reviewer, &cr.proposer.id)
+                && !cr.proposer_email.as_deref().is_some_and(|e| same_identity(e, &a.reviewer))
+        })
+        .map(|a| a.reviewer)
+        .collect())
+}
+
+/// PullRequestRef.forge は「<forge-id>:<ホスティング上のパス>」の形で保存する。
+fn split_pr_forge(r: &PullRequestRef) -> Result<(&str, &str)> {
+    r.forge.split_once(':').ok_or_else(|| Error::invalid(format!("PR の記録 {} が読めません", r.forge)))
+}
+
+fn fetch_pr(ctx: &Context, p: &Project, r: &PullRequestRef) -> Result<dm_forge::api::PullRequest> {
+    let (forge_id, path) = split_pr_forge(r)?;
+    let f = p.forges.get(forge_id).ok_or_else(|| Error::not_found(format!("Forge 接続 {forge_id} がありません")))?;
+    let cred = crate::auth::forge_credential(ctx, p, forge_id)?;
+    dm_forge::api::get_pull_request(&crate::auth::forge_client(p, forge_id)?, f, path, &cred, &r.id)
+}
+
+fn create_pr(
+    ctx: &Context,
+    p: &Project,
+    t: &Target,
+    source: &str,
+    target: &str,
+    title: &str,
+    body: &str,
+) -> Result<PullRequestRef> {
+    let f = p.forges.get(&t.forge).ok_or_else(|| Error::not_found(format!("Forge 接続 {} がありません", t.forge)))?;
+    let cred = crate::auth::forge_credential(ctx, p, &t.forge)?;
+    let pr = dm_forge::api::create_pull_request(
+        &crate::auth::forge_client(p, &t.forge)?,
+        f,
+        &t.path,
+        &cred,
+        &dm_forge::api::NewPullRequest { source_branch: source, target_branch: target, title, body },
+    )?;
+    Ok(PullRequestRef {
+        forge: format!("{}:{}", t.forge, t.path),
+        id: pr.id,
+        url: pr.url,
+        source_branch: source.into(),
+        target_branch: target.into(),
+        merge_commit: None,
+    })
+}
+
+fn pr_body(cr: &ChangeRequest, env: Option<&str>) -> String {
+    let mut b =
+        format!("deploy-manager の提案 {}{}\n\n", cr.id, env.map(|e| format!("（{e} への反映）")).unwrap_or_default());
+    b.push_str("| 依存 | 現在 | 更新後 | 区分 | ビルド |\n|---|---|---|---|---|\n");
+    for u in &cr.updates {
+        b.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            u.target, u.current, u.candidate, u.classification, u.validation
+        ));
+    }
+    let fixes: BTreeSet<&String> = cr.updates.iter().filter(|u| u.commit.is_some()).flat_map(|u| &u.fixes).collect();
+    if !fixes.is_empty() {
+        b.push_str(&format!("\n修正される脆弱性: {}\n", fixes.into_iter().cloned().collect::<Vec<_>>().join(", ")));
+    }
+    if let Some(v) = &cr.validation {
+        b.push_str(&format!(
+            "\n検証: {}（解消 {} / 残存 {} / 新規 {}）\n",
+            v.outcome,
+            v.resolved.len(),
+            v.remaining.len(),
+            v.introduced.len()
+        ));
+    }
+    b.push_str(&format!("\nコミット: {}\n", cr.head_commit.as_deref().unwrap_or("-")));
+    b
 }
 
 fn publish_run(ctx: &Context, input: &Value) -> Result<Value> {
@@ -999,8 +1146,11 @@ fn publish_run(ctx: &Context, input: &Value) -> Result<Value> {
     let head = workdir_head(&tool, &cr)?;
     let target =
         app.deploys.get(env).and_then(|d| d.target.clone()).ok_or_else(|| Error::invalid("[target] がありません"))?;
-    let (remote, url) = target_url(&p, app, &target.repo, target.remote.as_deref())?;
+    let tg = target_of(&p, app, &target.repo, target.remote.as_deref())?;
+    let (remote, url) = (tg.remote.clone(), tg.url.clone());
+    let (push_tool, git_config) = git_for(ctx, &p, &tg.forge);
     let workdir = PathBuf::from(&cr.workdir);
+    let mut pr_branches: Option<(String, String)> = None;
 
     let (git_ref, refspec, release) = match target.mode {
         PublishMode::Branch | PublishMode::Mirror => {
@@ -1021,7 +1171,8 @@ fn publish_run(ctx: &Context, input: &Value) -> Result<Value> {
                 if !valid_ref_name(&t) {
                     return Err(Error::invalid(format!("タグ名 {t:?} は使えません（tag_pattern を確認してください）")));
                 }
-                let exists_remote = dm_git::ls_remote(&tool, &url, &format!("refs/tags/{t}"))?.is_some();
+                let exists_remote =
+                    dm_git::ls_remote_with(&push_tool, &url, &format!("refs/tags/{t}"), &git_config)?.is_some();
                 let exists_local = dm_git::rev_parse(&tool, &workdir, &format!("refs/tags/{t}")).is_ok();
                 if !exists_remote && !exists_local {
                     tag = Some(t);
@@ -1038,10 +1189,28 @@ fn publish_run(ctx: &Context, input: &Value) -> Result<Value> {
             let r = format!("refs/tags/{t}");
             (r.clone(), format!("{r}:{r}"), t)
         }
-        PublishMode::PullRequest => unreachable!("gates で除外済み"),
+        PublishMode::PullRequest => {
+            let branch = target.branch.clone().unwrap_or_default();
+            let source = format!("dm/{}/{env}", cr.id);
+            if !valid_ref_name(&branch) || !valid_ref_name(&source) {
+                return Err(Error::invalid(format!("ブランチ名 {branch:?} は使えません")));
+            }
+            pr_branches = Some((source.clone(), branch.clone()));
+            (format!("refs/heads/{branch}"), format!("{head}:refs/heads/{source}"), String::new())
+        }
     };
 
-    dm_git::push(&tool, &workdir, &url, &refspec)?;
+    dm_git::push_with(&push_tool, &workdir, &url, &refspec, &git_config)?;
+    let mut release = release;
+    let mut pull_request = None;
+    if let Some((source, branch)) = &pr_branches {
+        let title = format!("[dm] {} {} → {env}: {}", app.id, cr.id, cr.title);
+        let pr = create_pr(ctx, &p, &tg, source, branch, &title, &pr_body(&cr, Some(env))).map_err(|e| {
+            Error::tool(format!("ブランチ {source} は push しましたが、PR を作れませんでした: {}", e.message))
+        })?;
+        release = pr.url.clone();
+        pull_request = Some(pr);
+    }
 
     // 以降はリモートへの反映後。記録に失敗しても push は取り消さない（エラーで知らせる）
     let record = PublishRecord {
@@ -1055,6 +1224,7 @@ fn publish_run(ctx: &Context, input: &Value) -> Result<Value> {
         commit: head.clone(),
         release: release.clone(),
         verified: false,
+        pull_request: pull_request.clone(),
     };
     cr.publishes.push(record.clone());
     cr.transition(State::Published, &ctx.actor, Some(format!("{env}: {release}")))?;
@@ -1092,8 +1262,13 @@ fn publish_run(ctx: &Context, input: &Value) -> Result<Value> {
         "state": cr.state,
         "pushed": { "remote": remote, "url": record.url, "ref": git_ref, "commit": head },
         "release": release,
+        "pull_request": pull_request,
         "management_commit": commit,
-        "next": "change.verify でリモートへの反映を確認してください",
+        "next": if pull_request.is_some() {
+            "PR がマージされたら change.verify で確認してください"
+        } else {
+            "change.verify でリモートへの反映を確認してください"
+        },
     }))
 }
 
@@ -1109,8 +1284,23 @@ fn change_verify(ctx: &Context, input: &Value) -> Result<Value> {
             results.push(json!({ "env": rec.env, "ref": rec.git_ref, "verified": true }));
             continue;
         }
-        let (_, url) = target_url(&p, app, &rec.repo, Some(&rec.remote))?;
-        let remote_commit = dm_git::ls_remote(&tool, &url, &rec.git_ref)?;
+        if let Some(prr) = rec.pull_request.clone() {
+            // PR 経由: PR がマージされたら反映済み
+            let pr = fetch_pr(ctx, &p, &prr)?;
+            let ok = pr.state == dm_forge::api::PrState::Merged;
+            if ok {
+                rec.verified = true;
+                if let Some(r) = rec.pull_request.as_mut() {
+                    r.merge_commit = pr.merge_commit.clone();
+                }
+                changed = true;
+            }
+            results.push(json!({ "env": rec.env, "pull_request": prr.url, "state": pr.state, "merge_commit": pr.merge_commit, "verified": ok }));
+            continue;
+        }
+        let tg = target_of(&p, app, &rec.repo, Some(&rec.remote))?;
+        let (git, config) = git_for(ctx, &p, &tg.forge);
+        let remote_commit = dm_git::ls_remote_with(&git, &tg.url, &rec.git_ref, &config)?;
         let ok = remote_commit.as_deref() == Some(rec.commit.as_str());
         if ok {
             rec.verified = true;
@@ -1143,6 +1333,72 @@ fn change_verify(ctx: &Context, input: &Value) -> Result<Value> {
         None
     };
     Ok(json!({ "change": cr.id, "state": cr.state, "results": results, "management_commit": commit }))
+}
+
+fn change_review(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let app = p.app(req(input, "app")?)?;
+    let mut cr = load_cr(app, req(input, "change")?)?;
+    if !matches!(cr.state, State::Validated | State::Approved | State::Published) {
+        return Err(Error::denied(format!(
+            "{}: 状態 {} の提案はレビューに出せません（検証済みの提案だけ）",
+            cr.id,
+            cr.state.as_str()
+        )));
+    }
+    if !dm_core::roles::has_any(&p.roles, &ctx.actor, &["proposer".into()]) {
+        return Err(Error::denied(format!(
+            "{} には proposer ロールがありません",
+            dm_core::roles::principal(&ctx.actor)
+        )));
+    }
+    let tool = ensure_mgmt_repo(ctx, &p)?;
+    if let Some(r) = cr.review.clone() {
+        let pr = fetch_pr(ctx, &p, &r)?;
+        return Ok(
+            json!({ "change": cr.id, "created": false, "pull_request": r, "state": pr.state, "approvals": pr.approvals }),
+        );
+    }
+    let head = workdir_head(&tool, &cr)?;
+    let repo = app.repo(&cr.repo).ok_or_else(|| Error::not_found(format!("リポジトリ {} がありません", cr.repo)))?;
+    let tg = target_of(&p, app, &repo.id, None)?;
+    if !p.forges.get(&tg.forge).is_some_and(|f| dm_forge::api::supports_pull_requests(f.kind)) {
+        return Err(Error::invalid(format!("リモート {} の git ホスティングでは PR を作れません", tg.remote)));
+    }
+    let base =
+        cr.base_branch.clone().or_else(|| repo.branch.clone()).ok_or_else(|| {
+            Error::invalid(format!("リポジトリ {} に branch（PR の向き先）を指定してください", repo.id))
+        })?;
+    let (git, config) = git_for(ctx, &p, &tg.forge);
+    dm_git::push_with(&git, Path::new(&cr.workdir), &tg.url, &format!("{head}:refs/heads/{}", cr.branch), &config)?;
+    let title = format!("[dm] {}", cr.title);
+    let pr = create_pr(ctx, &p, &tg, &cr.branch, &base, &title, &pr_body(&cr, None)).map_err(|e| {
+        Error::tool(format!("ブランチ {} は push しましたが、PR を作れませんでした: {}", cr.branch, e.message))
+    })?;
+    cr.review = Some(pr.clone());
+    cr.history.push(HistoryEntry {
+        at: dm_core::time::now_utc(),
+        actor: ctx.actor.clone(),
+        from: Some(cr.state),
+        to: cr.state,
+        note: Some(format!("レビュー用 PR: {}", pr.url)),
+    });
+    let commit = save_and_commit(
+        ctx,
+        &tool,
+        &p,
+        app,
+        &cr,
+        Record {
+            env: None,
+            op: "change.review",
+            result: "review-requested",
+            evidence: json!({ "pull_request": pr.url, "branch": cr.branch, "commit": head }),
+        },
+        &[],
+        false,
+    )?;
+    Ok(json!({ "change": cr.id, "created": true, "pull_request": pr, "management_commit": commit }))
 }
 
 // ---------------------------------------------------------------- ledger / vex

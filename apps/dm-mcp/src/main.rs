@@ -149,7 +149,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let ctx = Context { ws, actor: Actor { kind: ActorKind::Agent, id: agent_id }, channel: Channel::Mcp };
+    let ctx = Context::new(ws, Actor { kind: ActorKind::Agent, id: agent_id }, Channel::Mcp);
 
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
@@ -181,7 +181,7 @@ mod tests {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/workspace.toml");
         let mut ws = Workspace::load(&file).unwrap();
         ws.state_dir = std::env::temp_dir().join(format!("dm-mcp-test-{}", std::process::id()));
-        Context { ws, actor: Actor { kind: ActorKind::Agent, id: "test".into() }, channel: Channel::Mcp }
+        Context::new(ws, Actor { kind: ActorKind::Agent, id: "test".into() }, Channel::Mcp)
     }
 
     #[test]

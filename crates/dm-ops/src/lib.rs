@@ -10,6 +10,7 @@
 //! 4. 実行
 //! 5. 監査ログへの記録（プロジェクトの操作は `state/projects/<project>/audit.jsonl`）
 
+mod auth;
 mod change;
 mod ops;
 mod schema;
@@ -58,6 +59,16 @@ pub struct Context {
     pub ws: Workspace,
     pub actor: Actor,
     pub channel: Channel,
+    /// 人への通知（デバイス認可のコードの表示など）。CLI は標準エラーに出す
+    pub notify: fn(&str),
+}
+
+fn ignore(_: &str) {}
+
+impl Context {
+    pub fn new(ws: Workspace, actor: Actor, channel: Channel) -> Context {
+        Context { ws, actor, channel, notify: ignore }
+    }
 }
 
 /// 操作の定義。
@@ -83,6 +94,7 @@ impl Op {
 pub fn registry() -> Vec<Op> {
     let mut all = ops::all();
     all.extend(change::all());
+    all.extend(auth::all());
     all
 }
 

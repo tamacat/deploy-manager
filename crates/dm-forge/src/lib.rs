@@ -3,7 +3,10 @@
 //! git の操作（clone / fetch / push）は全ホスティング共通で system git を使い、
 //! ホスティングの差は「リモート URL」「認証」「API で得る付加機能（capability）」に閉じ込める。
 //!
-//! P0 で使えるのは `git` だけ。PR・承認・ブランチ保護・CI 状態は P1 以降に実装する（`planned`）。
+//! PR の作成・取得と PR の承認の取得は [`api`]（P1b。github / azure-devops / codecommit）。
+//! ブランチ保護・CI 状態は今後（`planned`）。
+
+pub mod api;
 
 use dm_core::model::{ForgeFile, ForgeKind};
 use dm_core::{Error, Result};
@@ -57,6 +60,9 @@ pub fn capabilities(kind: ForgeKind) -> Vec<CapabilityStatus> {
         .map(|&capability| {
             let support = match (kind, capability) {
                 (_, Git) => Support::Available,
+                (ForgeKind::Github | ForgeKind::AzureDevops | ForgeKind::Codecommit, PullRequest | ApprovalRead) => {
+                    Support::Available
+                }
                 // ローカルの `git verify-commit` で代替できる
                 (ForgeKind::Generic, CommitSignature) => Support::Planned,
                 (ForgeKind::Generic, _) => Support::Unsupported,
@@ -120,6 +126,14 @@ pub fn remote_url(forge: &ForgeFile, path: &str, project_root: &Path) -> Result<
     })
 }
 
+/// リモートの clone / push の URL（`url` があればそれを、無ければ Forge 接続と `path` から作る）。
+pub fn remote_def_url(forge: &ForgeFile, def: &dm_core::model::RemoteDef, project_root: &Path) -> Result<String> {
+    match &def.url {
+        Some(u) => Ok(u.clone()),
+        None => remote_url(forge, &def.path, project_root),
+    }
+}
+
 /// URL から資格情報（`user:pass@`）を取り除く（表示・記録用）。
 pub fn redact_url(url: &str) -> String {
     if let Some((scheme, rest)) = url.split_once("://")
@@ -142,6 +156,7 @@ mod tests {
             description: None,
             base_url: base.map(str::to_string),
             region: region.map(str::to_string),
+            api_url: None,
             auth: Default::default(),
         }
     }
@@ -190,7 +205,7 @@ mod tests {
         assert!(generic.iter().any(|c| c.capability == Capability::PullRequest && c.support == Support::Unsupported));
         let cc = capabilities(ForgeKind::Codecommit);
         assert!(cc.iter().any(|c| c.capability == Capability::CiStatusRead && c.support == Support::Unsupported));
-        assert!(cc.iter().any(|c| c.capability == Capability::PullRequest && c.support == Support::Planned));
+        assert!(cc.iter().any(|c| c.capability == Capability::PullRequest && c.support == Support::Available));
     }
 
     #[test]

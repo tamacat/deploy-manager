@@ -1,0 +1,13 @@
+[package]
+name = "dm-http"
+description = "HTTP クライアントの薄いラッパー（ureq + rustls）。通信先の許可リスト、応答サイズの上限、資格情報の秘匿。docs/adr/0008"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dm-core.workspace = true
+ureq = { version = "3.3", default-features = false, features = ["rustls", "platform-verifier"] }
+serde_json.workspace = true

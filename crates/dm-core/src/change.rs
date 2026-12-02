@@ -116,6 +116,22 @@ pub struct PublishRecord {
     pub release: String,
     #[serde(default)]
     pub verified: bool,
+    /// `mode = "pull-request"` で作った PR
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<PullRequestRef>,
+}
+
+/// git ホスティング上の PR。
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PullRequestRef {
+    pub forge: String,
+    pub id: String,
+    pub url: String,
+    pub source_branch: String,
+    pub target_branch: String,
+    /// マージされたときのコミット
+    #[serde(default)]
+    pub merge_commit: Option<String>,
 }
 
 /// 状態遷移の履歴 1 件。
@@ -164,6 +180,9 @@ pub struct ChangeRequest {
     #[serde(default)]
     pub updates: Vec<UpdateEntry>,
     pub validation: Option<Validation>,
+    /// レビュー用に source リポジトリへ作った PR（`change.review`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<PullRequestRef>,
     #[serde(default)]
     pub publishes: Vec<PublishRecord>,
     #[serde(default)]
@@ -231,6 +250,7 @@ mod tests {
             findings: vec![],
             updates: vec![],
             validation: None,
+            review: None,
             publishes: vec![],
             history: vec![],
         }

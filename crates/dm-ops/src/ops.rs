@@ -518,7 +518,7 @@ pub(crate) fn remote_specs(p: &Project, repo: &dm_core::model::RepoDef) -> Resul
                 p.forges.get(&r.forge).ok_or_else(|| Error::invalid(format!("Forge 接続 {} がありません", r.forge)))?;
             Ok(dm_git::RemoteSpec {
                 name: r.name.clone(),
-                url: dm_forge::remote_url(forge, &r.path, &p.root)?,
+                url: dm_forge::remote_def_url(forge, r, &p.root)?,
                 primary: r.primary || (!any_primary && i == 0),
             })
         })
@@ -545,7 +545,7 @@ fn repo_list(ctx: &Context, input: &Value) -> Result<Value> {
                         "name": rm.name,
                         "forge": rm.forge,
                         "kind": forge.map(|f| f.kind.as_str()),
-                        "url": forge.and_then(|f| dm_forge::remote_url(f, &rm.path, &p.root).ok()).map(|u| dm_forge::redact_url(&u)),
+                        "url": forge.and_then(|f| dm_forge::remote_def_url(f, rm, &p.root).ok()).map(|u| dm_forge::redact_url(&u)),
                         "primary": rm.primary || (!any_primary && i == 0),
                         "capabilities": forge.map(|f| to_value(&dm_forge::capabilities(f.kind))),
                     })

@@ -79,7 +79,16 @@ fn op_help(op: &Op) -> String {
 enum Parsed {
     Help(String),
     Version,
-    Run { global: Global, op: Op, input: Value },
+    Run {
+        global: Global,
+        op: Op,
+        input: Value,
+    },
+    /// git の資格情報ヘルパー（`dm -w <ws> -p <project> git-credential get`）
+    GitCredential {
+        global: Global,
+        action: String,
+    },
 }
 
 fn parse(args: Vec<String>) -> Result<Parsed, String> {
@@ -122,6 +131,10 @@ fn parse(args: Vec<String>) -> Result<Parsed, String> {
                 }
             }
         }
+    }
+    if words.first().map(String::as_str) == Some("git-credential") {
+        let action = words.get(1).cloned().unwrap_or_else(|| "get".into());
+        return Ok(Parsed::GitCredential { global, action });
     }
     if words.is_empty() || words[0] == "help" {
         if words.len() == 2 {
@@ -211,6 +224,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Parsed::Run { global, op, input }) => (global, op, input),
+        Ok(Parsed::GitCredential { global, action }) => return git_credential(global, &action),
         Err(e) => {
             eprintln!("dm: {e}");
             return ExitCode::from(2);
@@ -224,7 +238,8 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let ctx = Context { ws, actor: Actor { kind: global.actor, id: actor_id() }, channel: Channel::Cli };
+    let mut ctx = Context::new(ws, Actor { kind: global.actor, id: actor_id() }, Channel::Cli);
+    ctx.notify = |m| eprintln!("{m}");
     match dm_ops::execute(&ctx, op.name, &input) {
         Ok(v) => {
             if global.json {
@@ -241,6 +256,47 @@ fn main() -> ExitCode {
             } else {
                 eprintln!("dm: {e}");
             }
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// git の資格情報ヘルパーのプロトコル（標準入力の `key=value` を読み、`username=` / `password=` を返す）。
+/// `store` / `erase` は何もしない（dm は短期の資格情報をその都度発行する）。
+fn git_credential(global: Global, action: &str) -> ExitCode {
+    if action != "get" {
+        return ExitCode::SUCCESS;
+    }
+    let mut text = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
+    let mut input = Map::new();
+    if let Some(p) = &global.project {
+        input.insert("project".into(), Value::String(p.clone()));
+    }
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=')
+            && matches!(k, "protocol" | "host" | "path")
+        {
+            input.insert(k.into(), Value::String(v.into()));
+        }
+    }
+    let ws_file = global.workspace.clone().unwrap_or_else(Workspace::default_path);
+    let ws = match Workspace::load(&ws_file) {
+        Ok(ws) => ws,
+        Err(e) => {
+            eprintln!("dm git-credential: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let ctx = Context::new(ws, Actor { kind: global.actor, id: actor_id() }, Channel::Cli);
+    match dm_ops::execute(&ctx, "git.credential", &Value::Object(input)) {
+        Ok(v) => {
+            println!("username={}", v["username"].as_str().unwrap_or_default());
+            println!("password={}", v["password"].as_str().unwrap_or_default());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("dm git-credential: {e}");
             ExitCode::from(1)
         }
     }

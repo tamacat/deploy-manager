@@ -1,6 +1,6 @@
 # deploy-manager 設計書
 
-- 状態: ドラフト（v0.3）
+- 状態: ドラフト（v0.4）
 - 作成日: 2026-12-03
 - 関連: [ADR 一覧](adr/)
 
@@ -11,6 +11,7 @@
 | v0.1 | 2026-12-03 | 初版 |
 | v0.2 | 2026-12-03 | プロジェクト階層を導入。git ホスティングを汎用化（複数・CI/CD 別ホスティング対応）。反映のスコープを「リモートリポジトリへの push まで」に限定。software-update-checker は CLI として利用するだけにする |
 | v0.3 | 2026-12-03 | P1a の実装に合わせて追記（12.2）。承認は反映途中（published）でも行えるようにした（承認の必要な環境の手前まで先に反映する運用のため）。HTTP クライアントの選定を [ADR-0008](adr/0008-http-client.md) に分離 |
+| v0.4 | 2026-12-03 | P1b の実装に合わせて追記（12.3）。git ホスティングの PR API、資格情報ヘルパー、AWS SSO / Entra ID の認証。環境ごとの承認の根拠（`approval_sources`）を追加。トークンの保存先は当面ファイル（権限を絞る）とし、OS のキーストアは P2 に回した。GitHub App は未対応（トークン / git の資格情報） |
 
 ---
 
@@ -369,7 +370,7 @@ must_equal = ["stage", "prod"]   # stage と prod で一致すべき
 - AI と GUI には **HMAC 指紋**（プロジェクトごとの鍵で計算）だけを返す。
   - 「prod と dev で同じ値を使っている」「ローテーションされていない」を値を見せずに検出できる。
 - ソースへのシークレット混入は gitleaks 等で検出し、Finding にする。
-- git ホスティングやクラウドの認証情報（トークン等）は OS のキーストアにプロジェクト単位の名前空間で保存する。
+- git ホスティングやクラウドの認証情報（トークン等）は OS のキーストアにプロジェクト単位の名前空間で保存する（P1b は暫定でファイル。12.3）。
 
 ### 5.5 反映（リモートリポジトリへの push まで）
 
@@ -379,7 +380,7 @@ must_equal = ["stage", "prod"]   # stage と prod で一致すべき
 |---|---|
 | ブランチへの push | `deploy` リポジトリの環境ブランチ（例: `env/stage`）へ fast-forward で push。force push は禁止 |
 | タグの push | リリースタグ（例: `web-api/2026.12.03-1`）を作成して push。タグは署名付きを推奨 |
-| PR 経由 | 反映先ブランチへの PR を作成し、ホスティング側のマージで反映（ブランチ保護を使う場合） |
+| PR 経由 | `dm/<CR>/<env>` ブランチを push して反映先ブランチへの PR を作成し、ホスティング側のマージで反映（ブランチ保護を使う場合）。マージを確認したら `verified` |
 | ミラー | `source` の特定コミットを、別ホスティングの `deploy` リポジトリへそのまま push |
 
 - push の前に、反映するコミットがリリースの組と一致することを検証する。
@@ -438,7 +439,7 @@ must_equal = ["stage", "prod"]   # stage と prod で一致すべき
 - system git には **`dm` 自身を git の資格情報ヘルパーとして登録**する（`git -c credential.helper="dm git-credential -p <project>"`）。プロジェクトと Forge 接続から、短期の資格情報をその場で発行して渡す。
   - Azure DevOps: Entra ID のアクセストークン（デバイスコードフロー / Managed Identity / Workload Identity Federation）。PAT は最終手段
   - CodeCommit: IAM の一時認証情報（SSO / AssumeRole）から SigV4 で HTTPS 用の資格情報を生成（AWS CLI の credential helper と同じ方式）
-  - GitHub: GitHub App のインストールトークン（短期）。PAT は最終手段
+  - GitHub: GitHub App のインストールトークン（短期。未実装）。P1b はトークン（環境変数）か、ユーザーの git の資格情報（`git credential fill`）
 - ユーザーのグローバル git 設定は変更しない（コマンド実行時の `-c` でのみ指定）。
 - SSH を使う場合は、ユーザーの ssh-agent / 鍵設定をそのまま使う。
 
@@ -525,7 +526,7 @@ apply    → ブランチ作成、コミット、（設定により）push と P
 | クラウド上の runner | タスクロール / インスタンスプロファイル | Managed Identity |
 | 最終手段 | アクセスキー（シークレットマネージャに保存、期限付き、警告表示） | サービスプリンシパルのシークレット / PAT（同左） |
 
-- **長期キーは原則使わない**。トークン・一時認証情報は OS のキーストアに、プロジェクト単位の名前空間で保存する。
+- **長期キーは原則使わない**。トークン・一時認証情報は OS のキーストアに、プロジェクト単位の名前空間で保存する（P1b は暫定でファイル。12.3）。
 - クラウド API は必要な分だけ自前実装する（[ADR-0004](adr/0004-minimal-cloud-clients.md)）。
 
 ### 9.2 ロール（プロジェクトごとに割り当て）
@@ -652,6 +653,42 @@ P1b に回したもの:
 - AWS SSO / Entra ID のデバイス認証
 - Maven 以外の更新アダプタ（npm など）、マルチモジュールの Maven
 - 保存済み SBOM の定期再スキャン（5.6）
+
+### 12.3 P1b の実装状況（2026-12-03）
+
+P1b で、git ホスティングの API（PR の作成・状態・承認の取得）と、資格情報ヘルパー、クラウドの認証を加えた。自動テストでは、API は手元のモックサーバ、git は手元の bare リポジトリで「レビュー用 PR → PR の承認による stage への反映 → 本番への PR → マージの確認」まで通している。実際のホスティング・クラウドに対しては未確認。
+
+| 項目 | 状況 |
+|---|---|
+| 追加したクレート | `dm-http`（HTTP クライアントの薄いラッパー。[ADR-0008](adr/0008-http-client.md)）、`dm-cloud`（SigV4、AWS IAM Identity Center / STS、Entra ID） |
+| 外部の依存クレート | ureq 3（rustls + ring、rustls-platform-verifier）を追加。間接依存を含め 25 → 47 クレート（Windows でのビルド。全ターゲットでは OS ごとの証明書検証の依存を含め 80） |
+| 追加した操作 | `auth.status`、`auth.login`・`auth.logout`（人のみ）、`git.credential`（人のみ。CLI は `dm git-credential get`）、`change.review` |
+| Forge API | GitHub（REST）、Azure DevOps（REST 7.1）、CodeCommit（JSON 1.1 + SigV4）で PR の作成・取得・承認の取得。`forges/<id>.toml` の `api_url` で API の場所を上書きできる（GitHub Enterprise など） |
+
+認証:
+
+- git の操作（clone 以外の push / ls-remote）では、forge の `auth.method` が `entra` / `sigv4` / `token` / `pat` のとき `dm` を資格情報ヘルパーとして渡す（`-c credential.helper=` で既存のヘルパーを外してから `-c credential.helper=!"<dm>" -w <workspace> -p <project> git-credential`、`credential.useHttpPath=true`）。ヘルパーはホストとパスからプロジェクトの forge を探し、短期の資格情報をその場で作る。プロジェクトのリモートでないホストには何も返さない
+- `git-credential`（既定）と `ssh` は、ユーザーの git の設定のまま
+- AWS: CI では `AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN` で STS AssumeRoleWithWebIdentity。手元では IAM Identity Center のデバイス認可（`dm auth login`）で、`~/.aws/sso/cache` を AWS CLI と共有する（`aws sso login` 済みならそのまま使える）。ロールは forge の `auth.role`。最後に環境変数のアクセスキー。CodeCommit の HTTPS の資格情報は AWS CLI の credential helper と同じ方式で作る
+- Entra ID: CI では Workload Identity Federation（`AZURE_FEDERATED_TOKEN_FILE`）。手元ではデバイスコードフロー（`dm auth login`）で、リフレッシュトークンを `state/credentials/` に保存する（Unix では 0600）。`client_id` は組織で登録したパブリッククライアント（他製品のクライアント ID は借りない）
+- HTTP の通信先は、forge / cloud の定義から作った許可リストのホストに限る（https のみ。リダイレクトは追わない）。資格情報は監査ログ・エラーメッセージに出さない
+
+承認の根拠（9.3）:
+
+- 環境の `approval_sources` で、`signed-commit`（既定。ツール独自の署名付き承認）と `forge-pr`（`change.review` で作ったレビュー用 PR の承認）を選ぶ。両方を指定すると合算する
+- PR の承認は、PR の作成者と提案者を除き、PR の head が ChangeRequest の `head_commit` と一致し、承認がそのコミットに対するものだけを数える（GitHub はレビューの最新状態、Azure DevOps は vote ≥ 5、CodeCommit は approval state）
+
+反映（`mode = "pull-request"`）:
+
+- 反映先リポジトリに `dm/<CR>/<env>` ブランチを push し、`branch` への PR を作る。publish の記録に PR（`pull_request`）を残す
+- マージはホスティング側で行う。`change.verify` は PR がマージされたことを確かめ、マージコミットを記録する
+
+P2 以降に回したもの:
+
+- トークンの保存先を OS のキーストアにする（P1b はファイル）
+- GitHub App のインストールトークン、Managed Identity / インスタンスプロファイル
+- Bitbucket / GitLab の API
+- PR のコメント・CI の結果の取り込み
 
 ---
 

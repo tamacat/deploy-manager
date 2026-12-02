@@ -273,19 +273,40 @@ pub fn create_tag(tool: &Tool, repo: &Path, name: &str, commit: &str, message: &
     Ok(())
 }
 
+/// `-c key=value` を付けて git を実行する（資格情報ヘルパーの指定など。ユーザーの git 設定は変えない）。
+pub fn git_with(tool: &Tool, cwd: Option<&Path>, config: &[String], args: &[&str]) -> Result<String> {
+    let mut all: Vec<&str> = Vec::new();
+    for c in config {
+        all.push("-c");
+        all.push(c);
+    }
+    all.extend(args);
+    git(tool, cwd, &all)
+}
+
 /// `refspec` を `url` へ push する（force はしない）。
 pub fn push(tool: &Tool, repo: &Path, url: &str, refspec: &str) -> Result<()> {
+    push_with(tool, repo, url, refspec, &[])
+}
+
+/// 設定を付けて push する（force はしない）。
+pub fn push_with(tool: &Tool, repo: &Path, url: &str, refspec: &str, config: &[String]) -> Result<()> {
     if refspec.starts_with('+') || refspec.starts_with('-') {
         return Err(Error::denied("force push はしません"));
     }
-    git(tool, Some(repo), &["push", "--porcelain", "--", url, refspec])?;
+    git_with(tool, Some(repo), config, &["push", "--porcelain", "--", url, refspec])?;
     Ok(())
 }
 
 /// リモートの ref が指すコミット（無ければ None）。
 pub fn ls_remote(tool: &Tool, url: &str, git_ref: &str) -> Result<Option<String>> {
+    ls_remote_with(tool, url, git_ref, &[])
+}
+
+/// 設定を付けて ls-remote する。
+pub fn ls_remote_with(tool: &Tool, url: &str, git_ref: &str, config: &[String]) -> Result<Option<String>> {
     let peeled = format!("{git_ref}^{{}}");
-    let out = git(tool, None, &["ls-remote", "--", url, git_ref, &peeled])?;
+    let out = git_with(tool, None, config, &["ls-remote", "--", url, git_ref, &peeled])?;
     // 注釈付きタグは `^{}` の行が実際のコミット
     let mut found = None;
     for line in out.lines() {
