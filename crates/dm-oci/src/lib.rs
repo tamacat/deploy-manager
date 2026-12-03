@@ -4,6 +4,7 @@
 //! - 環境への昇格は、同じ digest のマニフェストに環境のタグを付けるだけ（作り直さない）
 //! - レジストリとの通信は OCI Distribution API を直接呼ぶ。認証は 401 の `WWW-Authenticate` に従う
 //!   （Bearer: トークンサービスから取得、Basic: そのまま送る）。資格情報の取得（ECR / ACR など）は呼び出し側
+//! - 観測（docs/adr/0012）: タグの一覧、タグの digest、イメージのラベル（設定の blob）を読む
 
 pub mod archive;
 
@@ -96,6 +97,22 @@ pub struct Registry {
     creds: Credentials,
     /// スコープ → Authorization ヘッダーの値
     auth: RefCell<BTreeMap<String, Secret>>,
+    /// blob の取得でリダイレクトされる先（CDN）。認証ヘッダーは付けない
+    blob_redirect: Option<Client>,
+}
+
+/// イメージの情報（観測用）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ImageInfo {
+    /// タグが指すマニフェスト（index のこともある）の digest
+    pub digest: String,
+    pub media_type: String,
+    /// index の場合に選んだプラットフォームのマニフェストの digest
+    pub platform_digest: Option<String>,
+    /// 設定の `created`
+    pub created: Option<String>,
+    /// 設定の `Labels`
+    pub labels: BTreeMap<String, String>,
 }
 
 impl Registry {
@@ -114,7 +131,16 @@ impl Registry {
             upload: Client::with_timeout(hosts, UPLOAD_TIMEOUT),
             creds,
             auth: RefCell::new(BTreeMap::new()),
+            blob_redirect: None,
         })
+    }
+
+    /// blob の取得でリダイレクトされる先（CDN）のホストを許可する（Docker Hub など）。
+    pub fn with_blob_hosts(mut self, hosts: &[String]) -> Registry {
+        if !hosts.is_empty() {
+            self.blob_redirect = Some(Client::new(hosts.to_vec()));
+        }
+        self
     }
 
     pub fn host(&self) -> &str {
@@ -253,6 +279,112 @@ impl Registry {
     }
 
     /// マニフェストを送り、レジストリが返した digest を返す（本文から計算した digest と一致しなければエラー）。
+    /// タグの一覧（`Link` の rel="next" をたどる）。リポジトリが無ければ空。
+    pub fn list_tags(&self, repo: &str) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        let mut next = Some(self.url(repo, "tags/list?n=1000"));
+        let mut pages = 0;
+        while let Some(url) = next.take() {
+            pages += 1;
+            if pages > 100 {
+                return Err(Error::tool(format!("{}: タグの一覧が多すぎます", self.reference(repo, ""))));
+            }
+            let resp = self.send(&self.client, &Request::get(url), &Registry::scope(repo, false))?;
+            if resp.status == 404 {
+                return Ok(out);
+            }
+            let resp = resp.error_for_status(&format!("{} のタグの一覧", self.reference(repo, "")))?;
+            if let Some(link) = resp.header("Link") {
+                next = parse_next_link(link).map(|l| if l.starts_with('/') { format!("{}{l}", self.base) } else { l });
+                if next.as_deref().is_some_and(|n| !n.starts_with(&self.base)) {
+                    return Err(Error::denied(format!("{}: タグの一覧の次のページが別のホストです", self.host)));
+                }
+            }
+            let v = resp.json()?;
+            out.extend(v["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)));
+        }
+        Ok(out)
+    }
+
+    /// blob を取得し、digest を確かめる。CDN へのリダイレクトは `with_blob_hosts` で許可したホストだけたどる。
+    pub fn get_blob(&self, repo: &str, digest: &str) -> Result<Vec<u8>> {
+        if !valid_digest(digest) {
+            return Err(Error::invalid(format!("digest {digest:?} は使えません")));
+        }
+        let resp = self.send(
+            &self.client,
+            &Request::get(self.url(repo, &format!("blobs/{digest}"))),
+            &Registry::scope(repo, false),
+        )?;
+        let body = if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+            let location = resp
+                .header("Location")
+                .ok_or_else(|| Error::tool(format!("{}: blob のリダイレクトに Location がありません", self.host)))?;
+            let location =
+                if location.starts_with('/') { format!("{}{location}", self.base) } else { location.to_string() };
+            let client = self.blob_redirect.as_ref().ok_or_else(|| {
+                let host = dm_http::parse_url(&location).map(|(_, h)| h).unwrap_or_default();
+                Error::denied(format!(
+                    "{}: blob が {host} へリダイレクトされました（registries の blob_hosts で許可してください）",
+                    self.host
+                ))
+            })?;
+            client.send(&Request::get(location))?.error_for_status(&format!("blob {digest}"))?.body
+        } else {
+            resp.error_for_status(&format!("blob {digest}"))?.body
+        };
+        if sha256_digest(&body) != digest {
+            return Err(Error::tool(format!("{}: blob {digest} の内容が digest と一致しません", self.host)));
+        }
+        Ok(body)
+    }
+
+    /// タグ（または digest）のイメージの digest・ラベル。index の場合は `linux/amd64`（無ければ先頭）のマニフェストを見る。
+    pub fn image_info(&self, repo: &str, reference: &str) -> Result<Option<ImageInfo>> {
+        let Some((media, body)) = self.get_manifest(repo, reference)? else { return Ok(None) };
+        let digest = sha256_digest(&body);
+        let v: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|e| Error::tool(format!("{}: マニフェストを読めません: {e}", self.reference(repo, ""))))?;
+        let media = v["mediaType"].as_str().map(str::to_string).unwrap_or(media);
+        let mut platform_digest = None;
+        let manifest = if media == MEDIA_OCI_INDEX || media == MEDIA_DOCKER_LIST || v["manifests"].is_array() {
+            let list: Vec<&serde_json::Value> = v["manifests"].as_array().into_iter().flatten().collect();
+            let pick = list
+                .iter()
+                .find(|m| m["platform"]["os"] == "linux" && m["platform"]["architecture"] == "amd64")
+                .or_else(|| list.iter().find(|m| m["platform"]["os"].as_str().is_some_and(|o| o != "unknown")))
+                .copied();
+            let Some(d) = pick.and_then(|m| m["digest"].as_str()).filter(|d| valid_digest(d)) else {
+                return Ok(Some(ImageInfo {
+                    digest,
+                    media_type: media,
+                    platform_digest,
+                    created: None,
+                    labels: BTreeMap::new(),
+                }));
+            };
+            platform_digest = Some(d.to_string());
+            let (_, child) = self.get_manifest(repo, d)?.ok_or_else(|| {
+                Error::tool(format!("{}: index のマニフェスト {d} がありません", self.reference(repo, "")))
+            })?;
+            serde_json::from_slice(&child)
+                .map_err(|e| Error::tool(format!("{}: マニフェストを読めません: {e}", self.reference(repo, ""))))?
+        } else {
+            v
+        };
+        let mut info = ImageInfo { digest, media_type: media, platform_digest, created: None, labels: BTreeMap::new() };
+        if let Some(cfg) = manifest["config"]["digest"].as_str().filter(|d| valid_digest(d)) {
+            let blob = self.get_blob(repo, cfg)?;
+            let c: serde_json::Value = serde_json::from_slice(&blob).unwrap_or_default();
+            info.created = c["created"].as_str().map(str::to_string);
+            if let Some(labels) = c["config"]["Labels"].as_object() {
+                info.labels =
+                    labels.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect();
+            }
+        }
+        Ok(Some(info))
+    }
+
     pub fn put_manifest(&self, repo: &str, reference: &str, media_type: &str, body: &[u8]) -> Result<String> {
         let expected = sha256_digest(body);
         let req =
@@ -270,6 +402,15 @@ impl Registry {
         }
         Ok(expected)
     }
+}
+
+/// `Link: </v2/x/tags/list?last=a&n=10>; rel="next"` の URL。
+fn parse_next_link(link: &str) -> Option<String> {
+    link.split(',').find(|part| part.contains("rel=\"next\"") || part.contains("rel=next")).and_then(|part| {
+        let start = part.find('<')? + 1;
+        let end = part[start..].find('>')? + start;
+        Some(part[start..end].to_string())
+    })
 }
 
 /// `Bearer realm="...",service="...",scope="..."` を分ける（値の中のカンマを考慮する）。
@@ -376,6 +517,8 @@ pub mod mock {
         pub blobs: BTreeMap<String, Vec<u8>>,
         /// (リポジトリ, タグまたは digest) → (種類, 本文)
         pub manifests: BTreeMap<(String, String), (String, Vec<u8>)>,
+        /// blob の GET を `/cdn/<digest>` へリダイレクトする（CDN の代わり）
+        pub redirect_blobs: bool,
     }
 
     /// ユーザー `u`、パスワード `p` でトークン `t1` を払い出すレジストリ。
@@ -386,6 +529,16 @@ pub mod mock {
         let b = base.clone();
         let server = Server::start(move |req| {
             let path = req.path.clone();
+            if let Some(d) = path.strip_prefix("/cdn/") {
+                // CDN は認証ヘッダーを受け取らない
+                if req.header("Authorization").is_some() {
+                    return Reply::text(400, "auth to cdn");
+                }
+                return match s.lock().unwrap().blobs.get(d) {
+                    Some(b) => Reply::bytes(200, "application/octet-stream", b.clone()),
+                    None => Reply::text(404, ""),
+                };
+            }
             if path.starts_with("/token") {
                 let ok = req.header("Authorization") == Some(&format!("Basic {}", dm_http::base64(b"u:p")));
                 return if ok {
@@ -403,7 +556,39 @@ pub mod mock {
             }
             let mut st = s.lock().unwrap();
             let rest = path.trim_start_matches("/v2/");
+            if let Some((repo, query)) = rest.split_once("/tags/list") {
+                // n=2 のときだけページを分ける（Link のたどり方を確かめる）
+                let mut tags: Vec<String> = st
+                    .manifests
+                    .keys()
+                    .filter(|(r, t)| r == repo && !t.starts_with("sha256:"))
+                    .map(|(_, t)| t.clone())
+                    .collect();
+                if tags.is_empty() {
+                    return Reply::text(404, "name unknown");
+                }
+                tags.sort();
+                let last = query.split("last=").nth(1).map(|l| l.split('&').next().unwrap_or("").to_string());
+                if let Some(l) = &last {
+                    tags.retain(|t| t > l);
+                }
+                if query.contains("n=2") && tags.len() > 2 {
+                    tags.truncate(2);
+                    let next = format!("</v2/{repo}/tags/list?n=2&last={}>; rel=\"next\"", tags[1]);
+                    return Reply::json(200, &serde_json::json!({ "name": repo, "tags": tags })).header("Link", next);
+                }
+                return Reply::json(200, &serde_json::json!({ "name": repo, "tags": tags }));
+            }
             if let Some((repo, tail)) = rest.split_once("/blobs/") {
+                if req.method == "GET" && !tail.starts_with("uploads/") {
+                    if st.redirect_blobs {
+                        return Reply::text(307, "").header("Location", format!("{}/cdn/{tail}", b.lock().unwrap()));
+                    }
+                    return match st.blobs.get(tail) {
+                        Some(body) => Reply::bytes(200, "application/octet-stream", body.clone()),
+                        None => Reply::text(404, ""),
+                    };
+                }
                 if tail.starts_with("uploads/") && req.method == "POST" {
                     return Reply::text(202, "").header("Location", format!("/v2/{repo}/blobs/uploads/u1?_state=x"));
                 }
@@ -495,6 +680,41 @@ mod tests {
             Registry::new(&server.url(), Credentials::Basic { user: "u".into(), password: Secret::new("x") }, &[])
                 .unwrap();
         assert!(bad.manifest_digest("billing/web-api", "dev").is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn observes_tags_and_labels() {
+        let dir = std::env::temp_dir().join(format!("dm-oci-observe-{}", std::process::id()));
+        let (path, digest) = archive::sample::image_archive(&dir, b"layer-o");
+        let a = archive::Archive::open(&path).unwrap();
+        let (server, store) = mock::registry();
+        let creds = Credentials::Basic { user: "u".into(), password: Secret::new("p") };
+        let reg = Registry::new(&server.url(), creds.clone(), &[]).unwrap();
+        push(&reg, "o/app", &a, &["1.0.0".into(), "1.0".into(), "latest".into()]).unwrap();
+
+        // Link の rel="next" をたどる
+        assert_eq!(
+            parse_next_link("</v2/o/app/tags/list?n=2&last=b>; rel=\"next\"").as_deref(),
+            Some("/v2/o/app/tags/list?n=2&last=b")
+        );
+        let all = reg.list_tags("o/app").unwrap();
+        assert_eq!(all, ["1.0", "1.0.0", "latest"]);
+        assert!(reg.list_tags("o/none").unwrap().is_empty());
+
+        let info = reg.image_info("o/app", "1.0").unwrap().unwrap();
+        assert_eq!(info.digest, digest);
+        assert_eq!(info.labels["org.opencontainers.image.revision"], "0123456789abcdef");
+        assert_eq!(info.created.as_deref(), Some("2026-12-01T00:00:00Z"));
+        assert!(reg.image_info("o/app", "nope").unwrap().is_none());
+
+        // CDN へのリダイレクトは許可したときだけたどる（認証ヘッダーは付けない）
+        store.lock().unwrap().redirect_blobs = true;
+        let strict = Registry::new(&server.url(), creds.clone(), &[]).unwrap();
+        let err = strict.image_info("o/app", "1.0").unwrap_err();
+        assert!(err.message.contains("blob_hosts"), "{err}");
+        let cdn = Registry::new(&server.url(), creds, &[]).unwrap().with_blob_hosts(&["cdn.example".into()]);
+        assert_eq!(cdn.image_info("o/app", "latest").unwrap().unwrap().digest, digest);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

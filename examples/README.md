@@ -52,3 +52,10 @@ cargo run -p dm-cli -- -p tamacat project validate
 cargo run -p dm-cli -- -p tamacat line list
 cargo run -p dm-cli -- -p tamacat app show --app zabbix
 ```
+
+実際の状態を集めるには `inventory collect` を使います（GitHub・Docker Hub・Maven の置き場を読み取るだけで、書き込みはしません）。全リポジトリを clone するため、初回は数分かかり、数百 MB のディスクを使います。clone と結果は `examples/state/` に置かれます。
+
+```powershell
+cargo run -p dm-cli -- -p tamacat inventory collect --app httpd
+cargo run -p dm-cli -- -p tamacat inventory show
+```

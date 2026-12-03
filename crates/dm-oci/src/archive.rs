@@ -265,7 +265,7 @@ pub mod sample {
 
     /// 設定 1 つとレイヤー 1 つのイメージのアーカイブ（OCI Image Layout）。
     pub fn image_archive(dir: &Path, layer: &[u8]) -> (PathBuf, String) {
-        let config = br#"{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":[]}}"#.to_vec();
+        let config = br#"{"architecture":"amd64","os":"linux","created":"2026-12-01T00:00:00Z","config":{"Labels":{"org.opencontainers.image.revision":"0123456789abcdef"}},"rootfs":{"type":"layers","diff_ids":[]}}"#.to_vec();
         let cd = sha256_digest(&config);
         let ld = sha256_digest(layer);
         let manifest = serde_json::to_vec(&serde_json::json!({

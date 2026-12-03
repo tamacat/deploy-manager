@@ -83,6 +83,157 @@ fn s(v: &Value) -> String {
     }
 }
 
+fn short(v: &Value, n: usize) -> String {
+    v.as_str().map(|x| x.chars().take(n).collect()).unwrap_or_else(|| "-".into())
+}
+
+/// 観測の結果（系列ごとの表と、リポジトリごとの要約）。
+fn inventory(v: &Value) -> String {
+    let mut out = format!("{} の状態（{}）\n\n", s(&v["project"]), s(&v["collected_at"]));
+    let rows = v["lines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|l| {
+            let head = if l["head"].is_null() {
+                "-".to_string()
+            } else {
+                format!("{} {}", short(&l["head"]["date"], 10), short(&l["head"]["commit"], 8))
+            };
+            let mut remotes: Vec<String> = Vec::new();
+            for r in l["remotes"].as_array().into_iter().flatten() {
+                if r["exists"] == Value::Bool(false) {
+                    remotes.push(format!("{}:なし", s(&r["remote"])));
+                } else if r["missing"].as_u64().unwrap_or(0) > 0 || r["extra"].as_u64().unwrap_or(0) > 0 {
+                    remotes.push(format!("{}:未反映{}", s(&r["remote"]), s(&r["missing"])));
+                }
+            }
+            if !remotes.is_empty() {
+                // 他のリモートとの差は HEAD の後ろに書く
+                remotes.insert(0, String::new());
+            }
+            let release = match &l["release"] {
+                Value::Null if l.get("release").is_some() => "（なし）".to_string(),
+                Value::Null => "-".to_string(),
+                r => s(&r["tag"]),
+            };
+            let unreleased =
+                l["release"]["commits_since"].as_u64().map(|n| n.to_string()).unwrap_or_else(|| "-".into());
+            let prs: Vec<&Value> = l["pull_requests"].as_array().into_iter().flatten().collect();
+            let pr = if prs.is_empty() {
+                "-".to_string()
+            } else {
+                let bots = prs.iter().filter(|p| p["bot"] == Value::Bool(true)).count();
+                let failing = prs.iter().filter(|p| p["ci"]["state"] == "failure").count();
+                let mut t = format!("{}", prs.len());
+                if bots > 0 {
+                    t.push_str(&format!("（ボット {bots}）"));
+                }
+                if failing > 0 {
+                    t.push_str(&format!(" CI失敗 {failing}"));
+                }
+                t
+            };
+            let ci = s(&l["ci"]["state"]);
+            let arts: Vec<String> = l["artifacts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| {
+                    if a["errors"].is_array() {
+                        return format!("{}:エラー", s(&a["id"]));
+                    }
+                    match a["kind"].as_str() {
+                        Some("maven") => {
+                            let mark =
+                                if a["has_release"] == Value::Bool(false) { "（リリース無し）" } else { "" };
+                            format!("{}:{}{mark}", s(&a["id"]), s(&a["latest"]))
+                        }
+                        _ => {
+                            let moving = a["moving_tags"]
+                                .as_array()
+                                .and_then(|m| m.first())
+                                .map(|m| {
+                                    let to = m["points_to"].as_array().and_then(|p| p.first()).map(s);
+                                    format!("{}→{}", s(&m["tag"]), to.unwrap_or_else(|| short(&m["digest"], 19)))
+                                })
+                                .unwrap_or_else(|| s(&a["latest"]["tag"]));
+                            let cur = if a["current"]["tag"].is_null() && a.get("current").is_some() {
+                                "（現版の無い）"
+                            } else {
+                                ""
+                            };
+                            format!("{}:{moving}{cur}", s(&a["id"]))
+                        }
+                    }
+                })
+                .collect();
+            let errors = l["errors"].as_array().map(|e| e.len()).unwrap_or(0);
+            vec![
+                s(&l["app"]),
+                s(&l["line"]),
+                s(&l["status"]),
+                format!("{head}{}", remotes.join(" ")),
+                release,
+                unreleased,
+                pr,
+                ci,
+                if errors > 0 { format!("エラー {errors} / {}", arts.join(", ")) } else { arts.join(", ") },
+            ]
+        })
+        .collect();
+    out.push_str(&table(&["App", "系列", "状態", "HEAD", "最新リリース", "未リリース", "PR", "CI", "成果物"], rows));
+
+    let mut repo_lines = Vec::new();
+    for r in v["repos"].as_array().into_iter().flatten() {
+        let branches: Vec<&Value> = r["branches"].as_array().into_iter().flatten().collect();
+        let bots = branches.iter().filter(|b| b["kind"] == "bot").count();
+        let stale = branches.iter().filter(|b| b["stale"] == Value::Bool(true) && b["kind"] != "line").count();
+        let other_prs = r["pull_requests"].as_array().map(|p| p.len()).unwrap_or(0);
+        let mut notes = Vec::new();
+        if bots > 0 {
+            notes.push(format!("ボットのブランチ {bots}"));
+        }
+        if stale > 0 {
+            notes.push(format!("放置 {stale}（{} 日以上）", 90));
+        }
+        if other_prs > 0 {
+            notes.push(format!("系列以外への PR {other_prs}"));
+        }
+        for e in r["errors"].as_array().into_iter().flatten() {
+            notes.push(format!("エラー: {}", s(e)));
+        }
+        if !notes.is_empty() {
+            repo_lines.push(format!("  {}/{}: {}", s(&r["app"]), s(&r["repo"]), notes.join(" / ")));
+        }
+    }
+    if !repo_lines.is_empty() {
+        out.push_str("\nリポジトリ:\n");
+        out.push_str(&repo_lines.join("\n"));
+        out.push('\n');
+    }
+    let mut details = Vec::new();
+    for l in v["lines"].as_array().into_iter().flatten() {
+        for e in l["errors"].as_array().into_iter().flatten() {
+            details.push(format!("  {}/{}: {}", s(&l["app"]), s(&l["line"]), s(e)));
+        }
+        for a in l["artifacts"].as_array().into_iter().flatten() {
+            for e in a["errors"].as_array().into_iter().flatten() {
+                details.push(format!("  {}/{} {}: {}", s(&l["app"]), s(&l["line"]), s(&a["id"]), s(e)));
+            }
+        }
+    }
+    for w in v["warnings"].as_array().into_iter().flatten() {
+        details.push(format!("  {}", s(w)));
+    }
+    if !details.is_empty() {
+        out.push_str("\nエラー・警告:\n");
+        out.push_str(&details.join("\n"));
+        out.push('\n');
+    }
+    out
+}
+
 /// YAML 風の汎用表示。
 fn generic(v: &Value, indent: usize, out: &mut String) {
     let sp = " ".repeat(indent);
@@ -189,6 +340,7 @@ pub fn render(op: &str, v: &Value) -> String {
                 .collect();
             table(&["ID", "名前", "環境", "リポジトリ"], rows)
         }
+        "inventory.collect" | "inventory.show" => inventory(v),
         "line.list" => {
             let rows = v
                 .as_array()

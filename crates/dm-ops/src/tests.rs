@@ -648,3 +648,220 @@ path = {suc:?}
     assert_eq!(reg.manifest_digest("billing/web-api", "dev").unwrap().as_deref(), Some(pushed.digest.as_str()));
     eprintln!("{}", serde_json::to_string_pretty(&v["validation"]).unwrap());
 }
+
+/// 観測（inventory）: git は手元の bare リポジトリ、GitHub・レジストリ・Maven は手元のモックサーバ。
+#[test]
+fn inventory_collects_lines_and_artifacts() {
+    use dm_http::mock::{Reply, Server};
+    use std::process::Command;
+    let root = std::env::temp_dir().join(format!("dm-ops-inventory-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git_env = |dir: &Path, args: &[&str], date: Option<&str>| {
+        let mut c = Command::new("git");
+        c.args(args).current_dir(dir);
+        if let Some(d) = date {
+            c.env("GIT_COMMITTER_DATE", d).env("GIT_AUTHOR_DATE", d);
+        }
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let git = |dir: &Path, args: &[&str]| git_env(dir, args, None);
+
+    // 開発のリポジトリ: main と v1.7。v1.7.0 のタグの後に 2 コミット。放置されたボットのブランチ
+    let src = root.join("src");
+    std::fs::create_dir_all(src.join("sources/zabbix-7.0.32")).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    git(&src, &["config", "user.email", "dev@example.invalid"]);
+    git(&src, &["config", "user.name", "dev"]);
+    git(&src, &["config", "commit.gpgsign", "false"]);
+    git(&src, &["config", "tag.gpgsign", "false"]);
+    std::fs::write(src.join(".env.example"), "# comment\nZABBIX_VERSION=7.0.32\n").unwrap();
+    std::fs::write(src.join("sources/zabbix-7.0.32/README"), "x").unwrap();
+    git(&src, &["add", "."]);
+    git(&src, &["commit", "-q", "-m", "init"]);
+    git(&src, &["checkout", "-q", "-b", "dependabot/maven/old"]);
+    std::fs::write(src.join("old.txt"), "old").unwrap();
+    git(&src, &["add", "."]);
+    git_env(&src, &["commit", "-q", "-m", "old bump"], Some("2020-01-01T00:00:00Z"));
+    git(&src, &["checkout", "-q", "main"]);
+    git(&src, &["checkout", "-q", "-b", "v1.7"]);
+    std::fs::write(src.join("a.txt"), "1").unwrap();
+    git(&src, &["add", "."]);
+    git(&src, &["commit", "-q", "-m", "release 1.7.0"]);
+    git(&src, &["tag", "-a", "v1.7.0", "-m", "1.7.0"]);
+    git(&src, &["tag", "v1.6.9"]);
+    for i in 2..4 {
+        std::fs::write(src.join("a.txt"), i.to_string()).unwrap();
+        git(&src, &["commit", "-q", "-am", &format!("fix {i}")]);
+    }
+    git(&src, &["checkout", "-q", "main"]);
+    let head = git(&src, &["rev-parse", "v1.7"]);
+    let origin = root.join("origin.git");
+    let mirror = root.join("mirror.git");
+    git(&root, &["clone", "-q", "--bare", src.to_str().unwrap(), origin.to_str().unwrap()]);
+    git(&root, &["clone", "-q", "--bare", src.to_str().unwrap(), mirror.to_str().unwrap()]);
+    // ミラーは 1 コミット遅れ
+    git(&mirror, &["update-ref", "refs/heads/v1.7", "v1.7~1"]);
+
+    // GitHub（PR と CI）
+    let head_runs = format!("/repos/o/r/commits/{head}/check-runs?per_page=100");
+    let gh = Server::start(move |req| {
+        let p = req.path.as_str();
+        if p == "/repos/o/r/pulls?state=open&per_page=100" {
+            Reply::json(
+                200,
+                &json!([
+                    { "number": 5, "html_url": "u5", "title": "Bump lib", "user": { "login": "dependabot[bot]", "type": "Bot" },
+                      "head": { "ref": "dependabot/maven/lib", "sha": "ab12" }, "base": { "ref": "v1.7" } },
+                    { "number": 6, "html_url": "u6", "title": "docs", "user": { "login": "alice", "type": "User" },
+                      "head": { "ref": "docs", "sha": "cd34" }, "base": { "ref": "main" } }
+                ]),
+            )
+        } else if p == head_runs {
+            Reply::json(
+                200,
+                &json!({ "check_runs": [{ "name": "build", "status": "completed", "conclusion": "success" }] }),
+            )
+        } else if p == "/repos/o/r/commits/ab12/check-runs?per_page=100" {
+            Reply::json(
+                200,
+                &json!({ "check_runs": [{ "name": "build", "status": "completed", "conclusion": "failure" }] }),
+            )
+        } else if p.ends_with("/status") {
+            Reply::json(200, &json!({ "statuses": [] }))
+        } else {
+            Reply::text(404, p)
+        }
+    });
+    // レジストリ: 1.7.0 と動くタグ 1.7・latest は同じ digest、1.6.0 は別の系列
+    let (reg_server, _store) = dm_oci::mock::registry();
+    let (a17, d17) = dm_oci::archive::sample::image_archive(&root.join("img17"), b"layer-17");
+    let (a16, _) = dm_oci::archive::sample::image_archive(&root.join("img16"), b"layer-16");
+    let creds = dm_oci::Credentials::Basic { user: "u".into(), password: dm_http::Secret::new("p") };
+    let reg = dm_oci::Registry::new(&reg_server.url(), creds, &[]).unwrap();
+    let open = |p: &Path| dm_oci::archive::Archive::open(p).unwrap();
+    dm_oci::push(&reg, "o/app", &open(&a17), &["1.7.0".into(), "1.7".into(), "latest".into()]).unwrap();
+    dm_oci::push(&reg, "o/app", &open(&a16), &["1.6.0".into()]).unwrap();
+    // Maven
+    let mvn = Server::start(|req| match req.path.as_str() {
+        "/maven2/org/ex/app/maven-metadata.xml" => Reply::text(
+            200,
+            "<metadata><versioning><release>1.7.0</release><versions><version>1.6.0</version><version>1.7.0</version></versions><lastUpdated>20261201</lastUpdated></versioning></metadata>",
+        ),
+        _ => Reply::text(404, ""),
+    });
+
+    // 管理リポジトリ（環境なし）
+    let mgmt = root.join("oss");
+    let w = |rel: &str, text: String| {
+        let p = mgmt.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    let var = format!("DM_TEST_INVENTORY_TOKEN_{}", std::process::id());
+    // SAFETY: このテストだけが使う名前の環境変数
+    unsafe { std::env::set_var(&var, "p") };
+    w("project.toml", "id = \"oss\"\n".into());
+    w("forges/gh.toml", format!("kind = \"github\"\napi_url = \"{}\"\nauth = {{ method = \"none\" }}\n", gh.url()));
+    w(
+        "registries/local.toml",
+        format!("url = \"{}\"\nauth = {{ method = \"token\", env = \"{var}\", user = \"u\" }}\n", reg_server.url()),
+    );
+    w("channels/mvn.toml", format!("kind = \"maven\"\nurl = \"{}/maven2/\"\n", mvn.url()));
+    let app_toml = r#"
+[[repo]]
+id = "app"
+remotes = [
+  { name = "origin", forge = "gh", path = "o/r", url = "ORIGIN", primary = true },
+  { name = "mirror", forge = "gh", path = "o/m", url = "MIRROR" },
+]
+
+[[line]]
+id = "1.7"
+repo = "app"
+branch = "v1.7"
+versions = "1.7.*"
+release_tag = "v{version}"
+upstream = [{ name = "zbx", file = ".env.example", key = "ZABBIX_VERSION" }, { name = "src", path = "sources/zabbix-{version}" }]
+
+[[line.artifact]]
+id = "jar"
+kind = "maven"
+channel = "mvn"
+coordinates = "org.ex:app"
+
+[[line.artifact]]
+id = "image"
+kind = "image"
+registry = "local"
+repository = "o/app"
+tags = ["{version}", "1.7", "latest"]
+
+[[line]]
+id = "next"
+repo = "app"
+branch = "v2.0"
+"#;
+    w("apps/app/app.toml", app_toml.replace("ORIGIN", &file_url(&origin)).replace("MIRROR", &file_url(&mirror)));
+    let ws_file = root.join("workspace.toml");
+    std::fs::write(&ws_file, "[[project]]\nid = \"oss\"\npath = \"oss\"\n").unwrap();
+    let mut ws = Workspace::load(&ws_file).unwrap();
+    ws.state_dir = root.join("state");
+    let c = Context::new(ws, Actor { kind: ActorKind::Agent, id: "claude".into() }, Channel::Mcp);
+    let v = run(&c, "project.validate", json!({ "project": "oss" }));
+    assert_eq!(v["ok"], true, "{v}");
+
+    // 集める（1 つの系列のエラーで止めない）
+    let inv = run(&c, "inventory.collect", json!({ "project": "oss" }));
+    assert!(Path::new(inv["file"].as_str().unwrap()).is_file());
+    let repo = &inv["repos"][0];
+    assert_eq!(repo["fetch"], "cloned", "{repo}");
+    assert_eq!(repo["default_branch"], "main");
+    let branch = |name: &str| repo["branches"].as_array().unwrap().iter().find(|b| b["name"] == name).unwrap().clone();
+    assert_eq!((branch("v1.7")["kind"].as_str(), branch("main")["kind"].as_str()), (Some("line"), Some("default")));
+    let old = branch("dependabot/maven/old");
+    assert_eq!((old["kind"].as_str(), old["stale"].as_bool()), (Some("bot"), Some(true)));
+    // 系列の向き先でない PR はリポジトリに残る
+    assert_eq!(repo["pull_requests"][0]["id"], "6", "{repo}");
+
+    let l = &inv["lines"][0];
+    assert_eq!(l["line"], "1.7");
+    assert_eq!(l["head"]["commit"], head.as_str());
+    assert_eq!(l["head"]["subject"], "fix 3");
+    assert_eq!(l["release"]["tag"], "v1.7.0", "v1.6.9 は versions に合わないので除く: {l}");
+    assert_eq!(l["release"]["commits_since"], 2);
+    assert_eq!(l["release"]["unreleased"][0]["subject"], "fix 3");
+    assert_eq!(l["remotes"][0]["remote"], "mirror");
+    assert_eq!((l["remotes"][0]["missing"].as_u64(), l["remotes"][0]["extra"].as_u64()), (Some(1), Some(0)));
+    assert_eq!(l["upstream"], json!([{ "name": "zbx", "value": "7.0.32" }, { "name": "src", "value": "7.0.32" }]));
+    assert_eq!(l["ci"]["state"], "success", "{l}");
+    assert_eq!(l["pull_requests"][0]["id"], "5");
+    assert_eq!(l["pull_requests"][0]["bot"], true);
+    assert_eq!(l["pull_requests"][0]["ci"]["state"], "failure");
+    let jar = &l["artifacts"][0];
+    assert_eq!((jar["latest"].as_str(), jar["has_release"].as_bool()), (Some("1.7.0"), Some(true)), "{jar}");
+    assert_eq!(jar["versions"], json!(["1.7.0"]));
+    let img = &l["artifacts"][1];
+    assert_eq!(img["version_tags"].as_array().unwrap().len(), 1, "1.6.0 は系列の外: {img}");
+    assert_eq!(img["version_tags"][0]["digest"], d17.as_str());
+    assert_eq!(img["moving_tags"][0], json!({ "tag": "1.7", "exists": true, "digest": d17, "points_to": ["1.7.0"] }));
+    assert_eq!(img["current"]["tag"], "1.7.0");
+    assert_eq!(img["latest"]["labels"]["org.opencontainers.image.revision"], "0123456789abcdef");
+    // ブランチの無い系列はエラーとして残す
+    let next = &inv["lines"][1];
+    assert!(next["errors"][0].as_str().unwrap().contains("v2.0"), "{next}");
+
+    // 表示と、範囲を絞った再収集（前回の結果に重ねる）
+    let shown = run(&c, "inventory.show", json!({ "project": "oss", "app": "app", "line": "1.7" }));
+    assert_eq!(shown["lines"].as_array().unwrap().len(), 1);
+    let again =
+        run(&c, "inventory.collect", json!({ "project": "oss", "app": "app", "line": "1.7", "no_network": true }));
+    assert_eq!(again["lines"][0]["artifacts"][0]["note"], "no_network");
+    assert_eq!(again["repos"][0]["fetch"], "fetched");
+    let all = run(&c, "inventory.show", json!({ "project": "oss" }));
+    assert_eq!(all["lines"].as_array().unwrap().len(), 2, "next は前回の結果を残す: {all}");
+    assert!(execute(&c, "inventory.collect", &json!({ "project": "oss", "line": "1.7" })).is_err());
+    std::fs::remove_dir_all(&root).ok();
+}

@@ -20,6 +20,7 @@ AIエージェントと人間が協力して、アプリの更新作業とセキ
 2026-12-03 に、実際のリポジトリ（GitHub の tamacat）に当てはめて構造を見直しました（[構造の見直し](docs/review/2026-12-03-structure-review.md)）。
 いまは、リポジトリの状態を把握できるようにする段階（M0〜M5。[設計書 12.7](docs/design.md)）を進めています。
 M0 では、App の下に系列（版ごとのブランチ・版ごとのリポジトリ）とそこから出る成果物を書けるようにし、環境を任意にしました（[ADR-0012](docs/adr/0012-lines-and-observed-artifacts.md)）。
+M1 では、リポジトリ・系列・成果物の実際の状態を集めて保存できるようにしました（`inventory collect` / `inventory show`）。
 
 ## ビルド
 
@@ -62,8 +63,31 @@ dm project init --id myproj --path C:/work/dm/myproj-mgmt --name "マイプロ�
 ### 系列と成果物
 
 版ごとのブランチ（または版ごとのリポジトリ）を系列として書き、系列から出る成果物（Maven、コンテナイメージ）を並べます。
-成果物は各リポジトリの CI が作ったものを観測して、git のタグ・コミットに紐づけます（観測は M1 以降）。
+成果物は各リポジトリの CI が作ったものを観測して、git のタグ・コミットに紐づけます。
 書き方は [examples/projects/tamacat](examples/projects/tamacat) と [ADR-0012](docs/adr/0012-lines-and-observed-artifacts.md) を見てください。
+
+### 状態の観測（M1）
+
+```powershell
+dm -p tamacat inventory collect                       # 全 App（git の fetch、GitHub・レジストリ・Maven の読み取り）
+dm -p tamacat inventory collect --app httpd --line 1.7
+dm -p tamacat inventory show
+```
+
+系列ごとに、次の項目を集めます。
+- HEAD
+- 他のリモート（ミラー）との差
+- 最新のリリースタグと、それ以降の未リリースのコミット
+- 開いている PR と CI の状態（GitHub）
+- 上流の版
+- 成果物: Maven の版、イメージの版のタグ・動くタグ（`1.7`、`latest`）が指す digest・最新のイメージのラベル
+
+リポジトリごとに、ボットのブランチや放置されたブランチ、系列以外への PR も集めます。
+
+- 外部への問い合わせは読み取りだけです。結果は `state/projects/<project>/inventory/` に、日時ごとのファイルと `latest.json` として保存します。
+- `--no-fetch` を付けると手元の clone の状態で集め、`--no-network` を付けると git 以外へ問い合わせません。
+- GitHub の API は forge の資格情報を使います。使えなければ認証なしで呼びます（公開リポジトリ。回数の制限は 1 時間に 60 回）。
+- Docker Hub のイメージのラベルを読むには、`registries/<id>.toml` の `blob_hosts = ["*.docker.com"]` が必要です（設定の blob が CDN へリダイレクトされるため）。
 
 ### MCP サーバ
 

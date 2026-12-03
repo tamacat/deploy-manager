@@ -7,6 +7,8 @@
 //! | codecommit | JSON 1.1（`CreatePullRequest`、`GetPullRequest`、`GetPullRequestApprovalStates`）。SigV4 で署名 |
 //!
 //! 認証情報は呼び出し側（dm-ops）が解決して [`Credential`] で渡す。
+//!
+//! 観測（docs/adr/0012）: 開いている PR の一覧と、コミットの CI の状態（GitHub のみ。他は後続）。
 
 use dm_cloud::sigv4::{self, AwsCredentials};
 use dm_core::model::{ForgeFile, ForgeKind};
@@ -60,6 +62,67 @@ pub struct NewPullRequest<'a> {
     pub target_branch: &'a str,
     pub title: &'a str,
     pub body: &'a str,
+}
+
+/// 開いている PR（観測用）。
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct OpenPullRequest {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub author: Option<String>,
+    /// ボット（dependabot・snyk・GitHub Actions など）が作ったか
+    pub bot: bool,
+    pub draft: bool,
+    pub source_branch: String,
+    pub target_branch: String,
+    pub head_commit: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+/// コミットの CI の状態（観測用）。
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct CiStatus {
+    /// `success` / `failure` / `pending` / `none`（CI が無い）
+    pub state: String,
+    pub total: usize,
+    /// 失敗したチェックの名前
+    pub failed: Vec<String>,
+    /// 終わっていないチェックの名前
+    pub pending: Vec<String>,
+}
+
+/// 観測（PR の一覧・CI の状態）に対応しているか。
+pub fn supports_observation(kind: ForgeKind) -> bool {
+    kind == ForgeKind::Github
+}
+
+/// 開いている PR（最大 100 件）。`cred` が無ければ認証なしで呼ぶ（公開リポジトリ）。
+pub fn list_open_pull_requests(
+    http: &Client,
+    forge: &ForgeFile,
+    path: &str,
+    cred: Option<&Credential>,
+) -> Result<Vec<OpenPullRequest>> {
+    match forge.kind {
+        ForgeKind::Github => github::list_open(http, forge, path, cred),
+        other => Err(Error::invalid(format!("{} の PR の一覧には対応していません", other.as_str()))),
+    }
+}
+
+/// コミットの CI の状態。
+pub fn commit_ci_status(
+    http: &Client,
+    forge: &ForgeFile,
+    path: &str,
+    cred: Option<&Credential>,
+    commit: &str,
+) -> Result<CiStatus> {
+    match forge.kind {
+        ForgeKind::Github => github::ci_status(http, forge, path, cred, commit),
+        other => Err(Error::invalid(format!("{} の CI の状態には対応していません", other.as_str()))),
+    }
 }
 
 /// PR の API に対応しているか。
@@ -143,6 +206,99 @@ mod github {
 
     fn req(r: Request, cred: &Credential) -> Request {
         auth(r, cred).header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28")
+    }
+
+    fn req_opt(r: Request, cred: Option<&Credential>) -> Request {
+        let r = match cred {
+            Some(c) => auth(r, c),
+            None => r,
+        };
+        r.header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28")
+    }
+
+    pub fn list_open(
+        http: &Client,
+        f: &ForgeFile,
+        path: &str,
+        cred: Option<&Credential>,
+    ) -> Result<Vec<OpenPullRequest>> {
+        let url = format!("{}/repos/{}/pulls?state=open&per_page=100", api_base(f)?, trim_git(path));
+        let v = http.send(&req_opt(Request::get(url), cred))?.error_for_status("GitHub の PR の一覧")?.json()?;
+        Ok(v.as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| {
+                let login = p["user"]["login"].as_str().map(str::to_string);
+                OpenPullRequest {
+                    id: p["number"].as_u64().map(|n| n.to_string()).unwrap_or_default(),
+                    url: p["html_url"].as_str().unwrap_or_default().into(),
+                    title: p["title"].as_str().unwrap_or_default().into(),
+                    bot: p["user"]["type"] == "Bot" || login.as_deref().is_some_and(|l| l.ends_with("[bot]")),
+                    author: login,
+                    draft: p["draft"].as_bool().unwrap_or(false),
+                    source_branch: p["head"]["ref"].as_str().unwrap_or_default().into(),
+                    target_branch: p["base"]["ref"].as_str().unwrap_or_default().into(),
+                    head_commit: p["head"]["sha"].as_str().map(str::to_string),
+                    created_at: p["created_at"].as_str().map(str::to_string),
+                    updated_at: p["updated_at"].as_str().map(str::to_string),
+                }
+            })
+            .collect())
+    }
+
+    /// check-runs（GitHub Actions など）と、旧来のコミットステータスをまとめる。
+    pub fn ci_status(
+        http: &Client,
+        f: &ForgeFile,
+        path: &str,
+        cred: Option<&Credential>,
+        commit: &str,
+    ) -> Result<CiStatus> {
+        if !commit.chars().all(|c| c.is_ascii_hexdigit()) || commit.is_empty() {
+            return Err(Error::invalid(format!("コミット {commit:?} は使えません")));
+        }
+        let base = format!("{}/repos/{}/commits/{commit}", api_base(f)?, trim_git(path));
+        let runs = http
+            .send(&req_opt(Request::get(format!("{base}/check-runs?per_page=100")), cred))?
+            .error_for_status("GitHub の check-runs")?
+            .json()?;
+        let statuses = http
+            .send(&req_opt(Request::get(format!("{base}/status")), cred))?
+            .error_for_status("GitHub のステータス")?
+            .json()?;
+        let mut st = CiStatus { state: String::new(), total: 0, failed: Vec::new(), pending: Vec::new() };
+        for r in runs["check_runs"].as_array().into_iter().flatten() {
+            st.total += 1;
+            let name = r["name"].as_str().unwrap_or("?").to_string();
+            if r["status"] != "completed" {
+                st.pending.push(name);
+            } else if matches!(
+                r["conclusion"].as_str(),
+                Some("failure" | "timed_out" | "cancelled" | "action_required" | "startup_failure")
+            ) {
+                st.failed.push(name);
+            }
+        }
+        for s in statuses["statuses"].as_array().into_iter().flatten() {
+            st.total += 1;
+            let name = s["context"].as_str().unwrap_or("?").to_string();
+            match s["state"].as_str() {
+                Some("pending") => st.pending.push(name),
+                Some("failure" | "error") => st.failed.push(name),
+                _ => {}
+            }
+        }
+        st.state = if st.total == 0 {
+            "none"
+        } else if !st.failed.is_empty() {
+            "failure"
+        } else if !st.pending.is_empty() {
+            "pending"
+        } else {
+            "success"
+        }
+        .into();
+        Ok(st)
     }
 
     fn parse(v: &Value) -> PullRequest {
@@ -403,6 +559,50 @@ mod tests {
             api_url: Some(api.into()),
             auth: Default::default(),
         }
+    }
+
+    #[test]
+    fn github_observation() {
+        let s = Server::start(|req| {
+            assert!(req.header("authorization").is_none(), "認証なし");
+            match req.path.as_str() {
+                "/repos/o/r/pulls?state=open&per_page=100" => Reply::json(
+                    200,
+                    &json!([
+                        { "number": 3, "html_url": "u3", "title": "Bump x", "draft": false, "user": { "login": "dependabot[bot]", "type": "Bot" },
+                          "head": { "ref": "dependabot/maven/x", "sha": "aa" }, "base": { "ref": "v1.7" }, "created_at": "2026-12-01T00:00:00Z" },
+                        { "number": 4, "html_url": "u4", "title": "feat", "draft": true, "user": { "login": "alice", "type": "User" },
+                          "head": { "ref": "feature/y", "sha": "bb" }, "base": { "ref": "main" } }
+                    ]),
+                ),
+                "/repos/o/r/commits/aa/check-runs?per_page=100" => Reply::json(
+                    200,
+                    &json!({ "check_runs": [
+                        { "name": "build", "status": "completed", "conclusion": "success" },
+                        { "name": "codeql", "status": "completed", "conclusion": "failure" },
+                        { "name": "smoke", "status": "in_progress" }
+                    ] }),
+                ),
+                "/repos/o/r/commits/aa/status" => {
+                    Reply::json(200, &json!({ "statuses": [{ "context": "ci/legacy", "state": "success" }] }))
+                }
+                "/repos/o/r/commits/bb/check-runs?per_page=100" => Reply::json(200, &json!({ "check_runs": [] })),
+                "/repos/o/r/commits/bb/status" => Reply::json(200, &json!({ "statuses": [] })),
+                other => Reply::text(404, other),
+            }
+        });
+        let f = forge(ForgeKind::Github, &s.url());
+        let http = Client::new(Vec::<String>::new());
+        let prs = list_open_pull_requests(&http, &f, "o/r", None).unwrap();
+        assert_eq!(prs.len(), 2);
+        assert!(prs[0].bot && !prs[1].bot && prs[1].draft);
+        assert_eq!((prs[0].target_branch.as_str(), prs[0].head_commit.as_deref()), ("v1.7", Some("aa")));
+        let ci = commit_ci_status(&http, &f, "o/r", None, "aa").unwrap();
+        assert_eq!((ci.state.as_str(), ci.total), ("failure", 4));
+        assert_eq!((ci.failed.clone(), ci.pending.clone()), (vec!["codeql".to_string()], vec!["smoke".to_string()]));
+        assert_eq!(commit_ci_status(&http, &f, "o/r", None, "bb").unwrap().state, "none");
+        assert!(commit_ci_status(&http, &f, "o/r", None, "../x").is_err());
+        assert!(list_open_pull_requests(&http, &forge(ForgeKind::Gitlab, &s.url()), "o/r", None).is_err());
     }
 
     fn new_pr() -> NewPullRequest<'static> {

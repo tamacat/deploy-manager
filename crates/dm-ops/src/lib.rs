@@ -13,6 +13,7 @@
 mod auth;
 mod change;
 mod image;
+mod inventory;
 mod ops;
 mod schema;
 
@@ -96,6 +97,7 @@ pub fn registry() -> Vec<Op> {
     let mut all = ops::all();
     all.extend(change::all());
     all.extend(auth::all());
+    all.extend(inventory::all());
     all
 }
 

@@ -323,7 +323,7 @@ pub(crate) fn registry(ctx: &Context, p: &Project, id: &str) -> Result<dm_oci::R
             )));
         }
     };
-    dm_oci::Registry::new(&r.url, creds, &r.token_hosts)
+    Ok(dm_oci::Registry::new(&r.url, creds, &r.token_hosts)?.with_blob_hosts(&r.blob_hosts))
 }
 
 // ---------------------------------------------------------------- git の資格情報ヘルパー

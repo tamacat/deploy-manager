@@ -445,6 +445,89 @@ pub fn fetch_ref_with(tool: &Tool, repo: &Path, url: &str, git_ref: &str, config
     git_with(tool, Some(repo), config, &["fetch", "-q", "--no-tags", "--", url, git_ref]).map(|_| ())
 }
 
+// ---------------------------------------------------------------- 観測（読み取りのみ）
+
+/// ref 1 つ（ブランチ・タグ）。
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct RefInfo {
+    /// `prefix` を除いた名前（例: `origin/v1.7`、`v1.7.0`）
+    pub name: String,
+    /// 指すコミット（注釈付きタグは中身のコミット）
+    pub commit: String,
+    /// コミットの日時（UNIX 秒）
+    pub commit_time: i64,
+    /// タグを作った日時（注釈付きタグ。軽量タグはコミットの日時）
+    pub created_time: i64,
+    pub subject: String,
+}
+
+/// `prefix`（例: `refs/remotes/origin/`、`refs/tags/`）の下の ref。`merged` を指定すると、その rev から到達できるものだけ。
+pub fn list_refs(tool: &Tool, repo: &Path, prefix: &str, merged: Option<&str>) -> Result<Vec<RefInfo>> {
+    if prefix.starts_with('-') || merged.is_some_and(|m| m.starts_with('-')) {
+        return Err(Error::invalid(format!("ref {prefix:?} は使えません")));
+    }
+    let fmt = "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(committerdate:unix)%1f%(*committerdate:unix)%1f%(creatordate:unix)%1f%(subject)";
+    let merged_arg = merged.map(|m| format!("--merged={m}"));
+    let mut args = vec!["for-each-ref", fmt];
+    if let Some(m) = &merged_arg {
+        args.push(m);
+    }
+    args.push(prefix);
+    let out = git(tool, Some(repo), &args)?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let p: Vec<&str> = l.splitn(7, '\u{1f}').collect();
+            if p.len() < 7 {
+                return None;
+            }
+            let name = p[0].strip_prefix(prefix).unwrap_or(p[0]).to_string();
+            let (commit, ctime) =
+                if p[2].is_empty() { (p[1], p[3]) } else { (p[2], if p[4].is_empty() { p[3] } else { p[4] }) };
+            Some(RefInfo {
+                name,
+                commit: commit.to_string(),
+                commit_time: ctime.parse().unwrap_or(0),
+                created_time: p[5].parse().unwrap_or(0),
+                subject: p[6].to_string(),
+            })
+        })
+        .collect())
+}
+
+/// `a...b` の (a にだけあるコミット数, b にだけあるコミット数)。
+pub fn ahead_behind(tool: &Tool, repo: &Path, a: &str, b: &str) -> Result<(u32, u32)> {
+    if a.starts_with('-') || b.starts_with('-') {
+        return Err(Error::invalid("rev が不正です"));
+    }
+    let out = git(tool, Some(repo), &["rev-list", "--left-right", "--count", &format!("{a}...{b}"), "--"])?;
+    let mut it = out.split_whitespace().map(|n| n.parse::<u32>().unwrap_or(0));
+    Ok((it.next().unwrap_or(0), it.next().unwrap_or(0)))
+}
+
+/// シンボリック ref の先（例: `refs/remotes/origin/HEAD` → `origin/main`）。
+pub fn symbolic_ref(tool: &Tool, repo: &Path, name: &str) -> Option<String> {
+    git(tool, Some(repo), &["symbolic-ref", "--quiet", "--short", name]).ok().map(|s| s.trim().to_string())
+}
+
+/// `rev` の時点のファイルの内容（無ければ None）。
+pub fn show_file(tool: &Tool, repo: &Path, rev: &str, path: &str) -> Option<String> {
+    if rev.starts_with('-') {
+        return None;
+    }
+    git(tool, Some(repo), &["show", &format!("{rev}:{path}")]).ok()
+}
+
+/// `rev` の時点の、ディレクトリ直下の名前（`dir` が空ならリポジトリの最上位）。
+pub fn tree_names(tool: &Tool, repo: &Path, rev: &str, dir: &str) -> Result<Vec<String>> {
+    if rev.starts_with('-') {
+        return Err(Error::invalid(format!("rev {rev:?} は使えません")));
+    }
+    let spec = if dir.is_empty() { rev.to_string() } else { format!("{rev}:{}", dir.trim_end_matches('/')) };
+    let out = git(tool, Some(repo), &["ls-tree", "--name-only", &spec])?;
+    Ok(out.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
+}
+
 /// 同期の対象リモート。
 #[derive(Debug, Clone)]
 pub struct RemoteSpec {
@@ -480,7 +563,11 @@ pub fn sync_managed(tool: &Tool, dest: &Path, remotes: &[RemoteSpec], branch: Op
             std::fs::create_dir_all(parent).map_err(|e| Error::io_at(parent, e))?;
         }
         let dest_s = dest.to_string_lossy().to_string();
-        let mut args = vec!["clone", "--origin", primary.name.as_str()];
+        let mut args = vec!["clone", "-q", "--origin", primary.name.as_str()];
+        // Windows では深いパス（zabbix のソースなど）で checkout に失敗するため、長いパスを許す（clone の設定として残る）
+        if cfg!(windows) {
+            args.extend(["-c", "core.longpaths=true"]);
+        }
         if let Some(b) = branch {
             args.extend(["--branch", b]);
         }
@@ -488,9 +575,16 @@ pub fn sync_managed(tool: &Tool, dest: &Path, remotes: &[RemoteSpec], branch: Op
         git(tool, None, &args)?;
         for r in remotes.iter().filter(|r| r.name != primary.name) {
             git(tool, Some(dest), &["remote", "add", &r.name, &r.url])?;
+            // 他のリモート（ミラーなど）も取得しておく（リモート間の差を見るため）
+            if let Err(e) = git(tool, Some(dest), &["fetch", "--tags", &r.name]) {
+                warnings.push(format!("{} を fetch できません: {}", r.name, e.message));
+            }
         }
         "cloned"
     } else {
+        if cfg!(windows) && git(tool, Some(dest), &["config", "--local", "--get", "core.longpaths"]).is_err() {
+            git(tool, Some(dest), &["config", "--local", "core.longpaths", "true"])?;
+        }
         let current = remotes_map(tool, dest)?;
         for r in remotes {
             match current.iter().find(|c| c.name == r.name) {

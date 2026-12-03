@@ -1,0 +1,846 @@
+//! 観測（inventory）: リポジトリ・系列・成果物の実際の状態を集めて、スナップショットとして保存する
+//! （docs/adr/0012、docs/design.md 12.7 の M1）。
+//!
+//! | 対象 | 集めるもの |
+//! |---|---|
+//! | git（ツールが管理する clone を fetch） | ブランチ（系列 / 既定 / ボット / その他、放置）、系列の HEAD、リモート間の差、最新のリリースタグと未リリースのコミット、上流の版 |
+//! | git ホスティング（GitHub） | 開いている PR、系列の HEAD と PR の CI の状態 |
+//! | コンテナレジストリ | タグの一覧、版のタグと動くタグの digest、最新の版のイメージのラベル |
+//! | Maven リポジトリ | `maven-metadata.xml` の版 |
+//!
+//! 外部への問い合わせは読み取りだけ。失敗はその項目の `errors` に記録して続ける。
+//! 保存先: `state/projects/<project>/inventory/<日時>.json` と `latest.json`。
+
+use crate::ops::{git_tool, load, opt, remote_specs};
+use crate::schema::{boolean, object, string};
+use crate::{Access, Context, Op, auth, schema};
+use dm_core::model::{ArtifactDef, ArtifactKind, ForgeFile, LineDef, RepoDef};
+use dm_core::pattern::{compare_versions, glob_match, is_literal, match_pattern};
+use dm_core::project::{App, Project};
+use dm_core::{Error, Result};
+use dm_forge::api::{self as forge_api, Credential};
+use dm_http::{Client, Request};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// この日数より古いコミットのブランチを「放置」とする
+const STALE_DAYS: i64 = 90;
+/// ボットや自動更新が作るブランチの接頭辞
+const BOT_PREFIXES: &[&str] = &["dependabot/", "renovate/", "snyk-", "dependency-auto-update/", "dm/"];
+/// 版のタグのうち digest を調べる数（新しい順）
+const IMAGE_TAGS_RESOLVED: usize = 5;
+/// 一覧に残す件数
+const LIST_LIMIT: usize = 10;
+/// 表示するラベル
+const LABELS: &[&str] = &[
+    "org.opencontainers.image.source",
+    "org.opencontainers.image.revision",
+    "org.opencontainers.image.version",
+    "org.opencontainers.image.created",
+];
+
+pub fn all() -> Vec<Op> {
+    vec![
+        Op {
+            name: "inventory.collect",
+            summary: "リポジトリ・系列・成果物の状態を集めて保存する（git の fetch、git ホスティング・レジストリ・Maven の読み取り）",
+            access: Access::LocalWrite,
+            ai: true,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("app", "App ID（省略時は全 App）", false),
+                    string("line", "系列 ID（app と一緒に指定）", false),
+                    boolean("no_fetch", "git の fetch をしない（手元の clone の状態で集める）"),
+                    boolean("no_network", "git ホスティング・レジストリ・Maven に問い合わせない"),
+                ])
+            },
+            handler: collect,
+        },
+        Op {
+            name: "inventory.show",
+            summary: "最後に集めた状態（inventory.collect の結果）を表示する",
+            access: Access::Read,
+            ai: true,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("app", "App ID", false),
+                    string("line", "系列 ID（app と一緒に指定）", false),
+                ])
+            },
+            handler: show,
+        },
+    ]
+}
+
+fn inventory_dir(ctx: &Context, p: &Project) -> PathBuf {
+    ctx.ws.project_state_dir(p.id()).join("inventory")
+}
+
+/// 同じ実行の中で使い回すもの（資格情報・HTTP クライアント・問い合わせの結果）。
+struct Session<'a> {
+    ctx: &'a Context,
+    p: &'a Project,
+    network: bool,
+    now: i64,
+    forge_creds: RefCell<BTreeMap<String, Option<Credential>>>,
+    warnings: RefCell<Vec<String>>,
+    registries: RefCell<BTreeMap<String, Cached<RegistryRef>>>,
+    tags: RefCell<BTreeMap<RepoKey, Cached<Vec<String>>>>,
+    digests: RefCell<BTreeMap<TagKey, Option<String>>>,
+    images: RefCell<BTreeMap<TagKey, Cached<Option<dm_oci::ImageInfo>>>>,
+    maven: RefCell<BTreeMap<RepoKey, Cached<MavenMeta>>>,
+}
+
+type Cached<T> = std::result::Result<T, String>;
+type RegistryRef = std::rc::Rc<dm_oci::Registry>;
+/// (レジストリ, リポジトリ, タグ)
+type TagKey = (String, String, String);
+/// (レジストリ, リポジトリ) / (チャネル, 座標)
+type RepoKey = (String, String);
+
+#[derive(Clone)]
+struct MavenMeta {
+    versions: Vec<String>,
+    release: Option<String>,
+    last_updated: Option<String>,
+}
+
+impl<'a> Session<'a> {
+    fn warn(&self, w: String) {
+        let mut ws = self.warnings.borrow_mut();
+        if !ws.contains(&w) {
+            ws.push(w);
+        }
+    }
+
+    /// git ホスティングの API の認証情報。使えなければ認証なし（公開リポジトリ）で呼ぶ。
+    fn forge_cred(&self, forge_id: &str, f: &ForgeFile) -> Option<Credential> {
+        if let Some(c) = self.forge_creds.borrow().get(forge_id) {
+            return c.clone();
+        }
+        let c = if matches!(auth::method(f).as_str(), "none" | "") {
+            None
+        } else {
+            match auth::forge_credential(self.ctx, self.p, forge_id) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    self.warn(format!("{forge_id}: 資格情報を使えないため認証なしで問い合わせます（{}）", e.message));
+                    None
+                }
+            }
+        };
+        self.forge_creds.borrow_mut().insert(forge_id.to_string(), c.clone());
+        c
+    }
+
+    fn registry(&self, id: &str) -> Cached<RegistryRef> {
+        if let Some(r) = self.registries.borrow().get(id) {
+            return r.clone();
+        }
+        let r = auth::registry(self.ctx, self.p, id).map(std::rc::Rc::new).map_err(|e| e.message);
+        self.registries.borrow_mut().insert(id.to_string(), r.clone());
+        r
+    }
+
+    fn tags(&self, registry: &str, repository: &str) -> Cached<Vec<String>> {
+        let key = (registry.to_string(), repository.to_string());
+        if let Some(t) = self.tags.borrow().get(&key) {
+            return t.clone();
+        }
+        let t = self.registry(registry).and_then(|r| r.list_tags(repository).map_err(|e| e.message));
+        self.tags.borrow_mut().insert(key, t.clone());
+        t
+    }
+
+    fn digest(&self, registry: &str, repository: &str, tag: &str) -> Option<String> {
+        let key = (registry.to_string(), repository.to_string(), tag.to_string());
+        if let Some(d) = self.digests.borrow().get(&key) {
+            return d.clone();
+        }
+        let d = match self.registry(registry) {
+            Ok(r) => match r.manifest_digest(repository, tag) {
+                Ok(d) => d,
+                Err(e) => {
+                    self.warn(format!("{repository}:{tag} の digest を取得できません: {}", e.message));
+                    None
+                }
+            },
+            Err(_) => None,
+        };
+        self.digests.borrow_mut().insert(key, d.clone());
+        d
+    }
+
+    fn image(&self, registry: &str, repository: &str, tag: &str) -> Cached<Option<dm_oci::ImageInfo>> {
+        let key = (registry.to_string(), repository.to_string(), tag.to_string());
+        if let Some(i) = self.images.borrow().get(&key) {
+            return i.clone();
+        }
+        let i = self.registry(registry).and_then(|r| r.image_info(repository, tag).map_err(|e| e.message));
+        self.images.borrow_mut().insert(key, i.clone());
+        i
+    }
+
+    fn maven(&self, channel: &str, coordinates: &str) -> Cached<MavenMeta> {
+        let key = (channel.to_string(), coordinates.to_string());
+        if let Some(m) = self.maven.borrow().get(&key) {
+            return m.clone();
+        }
+        let m = fetch_maven(self.p, channel, coordinates).map_err(|e| e.message);
+        self.maven.borrow_mut().insert(key, m.clone());
+        m
+    }
+}
+
+fn collect(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let (only_app, only_line) = (opt(input, "app"), opt(input, "line"));
+    if only_line.is_some() && only_app.is_none() {
+        return Err(Error::invalid("line を指定するときは app も指定してください"));
+    }
+    let apps: Vec<&App> = match only_app {
+        Some(id) => vec![p.app(id)?],
+        None => p.apps.iter().collect(),
+    };
+    if let (Some(a), Some(l)) = (apps.first(), only_line)
+        && a.line(l).is_none()
+    {
+        return Err(Error::not_found(format!("App {} に系列 {l} はありません", a.id)));
+    }
+    let fetch = !input.get("no_fetch").and_then(Value::as_bool).unwrap_or(false);
+    let network = !input.get("no_network").and_then(Value::as_bool).unwrap_or(false);
+    let s = Session {
+        ctx,
+        p: &p,
+        network,
+        now: dm_core::time::now_secs(),
+        forge_creds: RefCell::default(),
+        warnings: RefCell::default(),
+        registries: RefCell::default(),
+        tags: RefCell::default(),
+        digests: RefCell::default(),
+        images: RefCell::default(),
+        maven: RefCell::default(),
+    };
+
+    let mut repos = Vec::new();
+    let mut lines = Vec::new();
+    for a in apps {
+        for r in &a.def.repos {
+            let a_lines: Vec<&LineDef> =
+                a.lines.iter().filter(|l| l.repo == r.id && only_line.is_none_or(|id| l.id == id)).collect();
+            if only_line.is_some() && a_lines.is_empty() {
+                continue;
+            }
+            let (repo_v, line_vs) = observe_repo(&s, a, r, &a_lines, fetch);
+            repos.push(repo_v);
+            lines.extend(line_vs);
+        }
+    }
+
+    let collected_at = dm_core::time::now_utc();
+    let snapshot = json!({
+        "project": p.id(),
+        "collected_at": collected_at,
+        "scope": { "app": only_app, "line": only_line, "fetch": fetch, "network": network },
+        "repos": repos,
+        "lines": lines,
+        "warnings": s.warnings.borrow().clone(),
+    });
+
+    // 保存（範囲を絞った場合は前回の結果に重ねる）
+    let dir = inventory_dir(ctx, &p);
+    fs::create_dir_all(&dir).map_err(|e| Error::io_at(&dir, e))?;
+    let stamp = collected_at.replace([':', '-'], "");
+    let file = dir.join(format!("{stamp}.json"));
+    write_json(&file, &snapshot)?;
+    let merged = match (only_app, read_latest(&dir)) {
+        (Some(app), Some(prev)) => merge(prev, &snapshot, app, only_line),
+        _ => snapshot.clone(),
+    };
+    write_json(&dir.join("latest.json"), &merged)?;
+
+    let mut out = snapshot;
+    out["file"] = json!(file.display().to_string());
+    Ok(out)
+}
+
+fn show(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let (only_app, only_line) = (opt(input, "app"), opt(input, "line"));
+    if only_line.is_some() && only_app.is_none() {
+        return Err(Error::invalid("line を指定するときは app も指定してください"));
+    }
+    if let Some(a) = only_app {
+        p.app(a)?;
+    }
+    let dir = inventory_dir(ctx, &p);
+    let mut v = read_latest(&dir).ok_or_else(|| {
+        Error::not_found(format!(
+            "プロジェクト {} の状態はまだ集めていません（inventory collect を実行してください）",
+            p.id()
+        ))
+    })?;
+    let keep = |e: &Value| {
+        only_app.is_none_or(|a| e["app"] == a) && only_line.is_none_or(|l| e.get("line").is_none_or(|x| x == l))
+    };
+    for key in ["repos", "lines"] {
+        if let Some(list) = v[key].as_array_mut() {
+            list.retain(|e| keep(e));
+        }
+    }
+    if let Some(l) = only_line {
+        // 系列を指定したら、その系列のリポジトリだけ
+        let repos: Vec<String> = v["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x["repo"].as_str().map(str::to_string))
+            .collect();
+        if let Some(list) = v["repos"].as_array_mut() {
+            list.retain(|r| r["repo"].as_str().is_some_and(|id| repos.iter().any(|x| x == id)));
+        }
+        if v["lines"].as_array().is_none_or(|x| x.is_empty()) {
+            return Err(Error::not_found(format!("系列 {l} の状態はありません")));
+        }
+    }
+    Ok(v)
+}
+
+fn write_json(path: &Path, v: &Value) -> Result<()> {
+    let text = serde_json::to_string_pretty(v).map_err(|e| Error::io(e.to_string()))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text).map_err(|e| Error::io_at(&tmp, e))?;
+    fs::rename(&tmp, path).map_err(|e| Error::io_at(path, e))
+}
+
+fn read_latest(dir: &Path) -> Option<Value> {
+    fs::read_to_string(dir.join("latest.json")).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
+/// 前回の結果の、今回集めた範囲（App・系列）を置き換える。
+fn merge(mut prev: Value, now: &Value, app: &str, line: Option<&str>) -> Value {
+    let lines_now: Vec<Value> = now["lines"].as_array().cloned().unwrap_or_default();
+    let repos_now: Vec<Value> = now["repos"].as_array().cloned().unwrap_or_default();
+    if let Some(list) = prev["lines"].as_array_mut() {
+        list.retain(|l| !(l["app"] == app && line.is_none_or(|id| l["line"] == id)));
+        list.extend(lines_now);
+    }
+    if let Some(list) = prev["repos"].as_array_mut() {
+        list.retain(|r| !(r["app"] == app && repos_now.iter().any(|n| n["repo"] == r["repo"])));
+        list.extend(repos_now);
+    }
+    prev["collected_at"] = now["collected_at"].clone();
+    prev["warnings"] = now["warnings"].clone();
+    prev
+}
+
+// ---------------------------------------------------------------- git
+
+fn branch_kind(name: &str, line_branches: &[String], default: Option<&str>) -> &'static str {
+    if line_branches.iter().any(|b| b == name) {
+        "line"
+    } else if default == Some(name) {
+        "default"
+    } else if BOT_PREFIXES.iter().any(|p| name.starts_with(p)) {
+        "bot"
+    } else {
+        "other"
+    }
+}
+
+fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bool) -> (Value, Vec<Value>) {
+    let tool = git_tool(s.ctx);
+    let mut errors: Vec<String> = Vec::new();
+    let mut repo_v = json!({ "app": a.id, "repo": r.id, "role": r.role });
+    let checkout = match s.ctx.ws.checkout(s.p.id(), &a.id, &r.id) {
+        Ok(c) => c,
+        Err(e) => {
+            repo_v["errors"] = json!([e.message]);
+            return (repo_v, lines.iter().map(|l| line_error(a, l, "作業コピーの場所を決められません")).collect());
+        }
+    };
+    repo_v["path"] = json!(checkout.path.display().to_string());
+    repo_v["managed"] = json!(checkout.managed);
+
+    // fetch（ツールが管理する clone だけ）
+    if fetch && checkout.managed && !r.remotes.is_empty() {
+        match remote_specs(s.p, r)
+            .and_then(|specs| dm_git::sync_managed(&tool, &checkout.path, &specs, r.branch.as_deref()))
+        {
+            Ok(res) => {
+                repo_v["fetch"] = json!(res.action);
+                errors.extend(res.warnings);
+            }
+            Err(e) => errors.push(format!("fetch できません: {}", e.message)),
+        }
+    }
+    if !dm_git::is_work_tree(&tool, &checkout.path) {
+        errors.push("作業コピーがありません（fetch できなかったか、no_fetch で未取得）".into());
+        repo_v["errors"] = json!(errors);
+        return (repo_v, lines.iter().map(|l| line_error(a, l, "リポジトリの作業コピーがありません")).collect());
+    }
+    let path = checkout.path.as_path();
+
+    // リモートとブランチ
+    let primary = r.remotes.iter().find(|x| x.primary).or(r.remotes.first());
+    let primary_name = primary.map(|x| x.name.clone());
+    let (prefix, ref_prefix) = match &primary_name {
+        Some(n) if dm_git::list_refs(&tool, path, &format!("refs/remotes/{n}/"), None).is_ok_and(|v| !v.is_empty()) => {
+            (format!("refs/remotes/{n}/"), format!("{n}/"))
+        }
+        _ => ("refs/heads/".to_string(), String::new()),
+    };
+    let default_branch = primary_name
+        .as_deref()
+        .and_then(|n| dm_git::symbolic_ref(&tool, path, &format!("refs/remotes/{n}/HEAD")))
+        .map(|s| s.split_once('/').map(|(_, b)| b.to_string()).unwrap_or(s));
+    let branches = dm_git::list_refs(&tool, path, &prefix, None).unwrap_or_else(|e| {
+        errors.push(e.message);
+        Vec::new()
+    });
+    let branches: Vec<dm_git::RefInfo> = branches.into_iter().filter(|b| b.name != "HEAD").collect();
+    let line_branches: Vec<String> =
+        lines.iter().filter_map(|l| a.line_branch(l).map(str::to_string).or_else(|| default_branch.clone())).collect();
+    let stale_before = s.now - STALE_DAYS * 86_400;
+    let branch_vs: Vec<Value> = branches
+        .iter()
+        .map(|b| {
+            json!({
+                "name": b.name,
+                "commit": b.commit,
+                "date": dm_core::time::format_utc(b.commit_time),
+                "subject": b.subject,
+                "kind": branch_kind(&b.name, &line_branches, default_branch.as_deref()),
+                "stale": b.commit_time < stale_before,
+            })
+        })
+        .collect();
+    let tags = dm_git::list_refs(&tool, path, "refs/tags/", None).unwrap_or_default();
+    repo_v["default_branch"] = json!(default_branch);
+    repo_v["remotes"] = json!(r.remotes.iter().map(|x| json!({ "name": x.name, "forge": x.forge, "path": x.path, "primary": Some(&x.name) == primary_name.as_ref() })).collect::<Vec<_>>());
+    repo_v["branches"] = json!(branch_vs);
+    repo_v["tags"] = json!(tags.len());
+
+    // PR（GitHub）
+    let forge = primary.and_then(|x| s.p.forges.get(&x.forge).map(|f| (x, f)));
+    let mut prs: Vec<forge_api::OpenPullRequest> = Vec::new();
+    let mut pr_note = None;
+    if !s.network {
+        pr_note = Some("no_network".to_string());
+    } else {
+        match forge {
+            Some((rm, f)) if forge_api::supports_observation(f.kind) => {
+                let cred = s.forge_cred(&rm.forge, f);
+                match auth::forge_client(s.p, &rm.forge)
+                    .and_then(|http| forge_api::list_open_pull_requests(&http, f, &rm.path, cred.as_ref()))
+                {
+                    Ok(list) => prs = list,
+                    Err(e) => errors.push(format!("PR の一覧を取得できません: {}", e.message)),
+                }
+            }
+            Some((_, f)) => pr_note = Some(format!("{} の PR の一覧には未対応", f.kind.as_str())),
+            None => pr_note = Some("リモートがありません".into()),
+        }
+    }
+    let ci_of = |commit: &str| -> Value {
+        match forge {
+            Some((rm, f)) if s.network && forge_api::supports_observation(f.kind) => {
+                let cred = s.forge_cred(&rm.forge, f);
+                match auth::forge_client(s.p, &rm.forge)
+                    .and_then(|http| forge_api::commit_ci_status(&http, f, &rm.path, cred.as_ref(), commit))
+                {
+                    Ok(st) => json!(st),
+                    Err(e) => json!({ "state": "unknown", "error": e.message }),
+                }
+            }
+            _ => Value::Null,
+        }
+    };
+    let pr_json = |pr: &forge_api::OpenPullRequest, with_ci: bool| -> Value {
+        let mut v = json!(pr);
+        if with_ci && let Some(c) = &pr.head_commit {
+            v["ci"] = ci_of(c);
+        }
+        v
+    };
+    let line_branch_set: Vec<&String> = line_branches.iter().collect();
+    repo_v["pull_requests"] = json!(
+        prs.iter()
+            .filter(|pr| !line_branch_set.iter().any(|b| **b == pr.target_branch))
+            .map(|pr| pr_json(pr, false))
+            .collect::<Vec<_>>()
+    );
+    repo_v["pull_requests_note"] = json!(pr_note);
+
+    // 系列
+    let mut line_vs = Vec::new();
+    for l in lines {
+        let branch = a.line_branch(l).map(str::to_string).or_else(|| default_branch.clone());
+        let mut v = json!({
+            "app": a.id, "line": l.id, "repo": r.id, "branch": branch, "status": l.status,
+        });
+        let mut lerr: Vec<String> = Vec::new();
+        let Some(branch) = branch else {
+            lerr.push("既定のブランチが分かりません（系列に branch を書いてください）".into());
+            v["errors"] = json!(lerr);
+            line_vs.push(v);
+            continue;
+        };
+        let full = format!("{prefix}{branch}");
+        let Some(head) = branches.iter().find(|b| b.name == branch) else {
+            lerr.push(format!("ブランチ {ref_prefix}{branch} がありません"));
+            v["errors"] = json!(lerr);
+            line_vs.push(v);
+            continue;
+        };
+        v["head"] = json!({
+            "commit": head.commit,
+            "date": dm_core::time::format_utc(head.commit_time),
+            "subject": head.subject,
+        });
+
+        // 他のリモートとの差（ミラーなど）
+        let mut others = Vec::new();
+        for rm in r.remotes.iter().filter(|x| Some(&x.name) != primary_name.as_ref()) {
+            let other = format!("refs/remotes/{}/{branch}", rm.name);
+            let exists = dm_git::list_refs(&tool, path, &other, None).is_ok_and(|x| !x.is_empty());
+            if !exists {
+                others.push(json!({ "remote": rm.name, "exists": false }));
+                continue;
+            }
+            match dm_git::ahead_behind(&tool, path, &full, &other) {
+                Ok((ahead, behind)) => others.push(json!({
+                    "remote": rm.name, "exists": true,
+                    "commit": dm_git::rev_parse(&tool, path, &other).ok(),
+                    "missing": ahead, "extra": behind,
+                })),
+                Err(e) => lerr.push(e.message),
+            }
+        }
+        v["remotes"] = json!(others);
+
+        // リリース（git のタグ）
+        let mut release_version: Option<String> = None;
+        if let Some(pattern) = &l.release_tag {
+            let merged = dm_git::list_refs(&tool, path, "refs/tags/", Some(&full)).unwrap_or_default();
+            let mut rel: Vec<(String, &dm_git::RefInfo)> = merged
+                .iter()
+                .filter_map(|t| {
+                    let m = match_pattern(pattern, &t.name)?;
+                    let ver = m.get("version")?.clone();
+                    l.versions.as_deref().is_none_or(|g| glob_match(g, &ver)).then_some((ver, t))
+                })
+                .collect();
+            rel.sort_by(|x, y| y.1.created_time.cmp(&x.1.created_time).then_with(|| compare_versions(&y.0, &x.0)));
+            v["releases"] = json!(rel.iter().take(LIST_LIMIT).map(|(ver, t)| json!({
+                "tag": t.name, "version": ver, "commit": t.commit, "date": dm_core::time::format_utc(t.created_time),
+            })).collect::<Vec<_>>());
+            if let Some((ver, t)) = rel.first() {
+                release_version = Some(ver.clone());
+                let since = dm_git::commits_between(&tool, path, &t.commit, &full).unwrap_or_default();
+                v["release"] = json!({
+                    "tag": t.name, "version": ver, "commit": t.commit,
+                    "date": dm_core::time::format_utc(t.created_time),
+                    "commits_since": since.len(),
+                    "unreleased": since.iter().rev().take(LIST_LIMIT).collect::<Vec<_>>(),
+                });
+            } else {
+                v["release"] = Value::Null;
+            }
+        }
+
+        // 上流の版
+        let mut upstream_vals: BTreeMap<String, String> = BTreeMap::new();
+        let mut ups = Vec::new();
+        for u in &l.upstream {
+            let value = read_upstream(&tool, path, &full, u);
+            if let Ok(val) = &value {
+                upstream_vals.insert(u.name.clone(), val.clone());
+            }
+            ups.push(match value {
+                Ok(val) => json!({ "name": u.name, "value": val }),
+                Err(e) => json!({ "name": u.name, "error": e }),
+            });
+        }
+        v["upstream"] = json!(ups);
+
+        // CI と PR
+        if s.network {
+            v["ci"] = ci_of(&head.commit);
+        }
+        v["pull_requests"] =
+            json!(prs.iter().filter(|pr| pr.target_branch == branch).map(|pr| pr_json(pr, true)).collect::<Vec<_>>());
+
+        // 成果物
+        let current = CurrentVersions { release: release_version, upstream: upstream_vals };
+        v["artifacts"] = json!(l.artifacts.iter().map(|art| observe_artifact(s, l, art, &current)).collect::<Vec<_>>());
+        if !lerr.is_empty() {
+            v["errors"] = json!(lerr);
+        }
+        line_vs.push(v);
+    }
+    if !errors.is_empty() {
+        repo_v["errors"] = json!(errors);
+    }
+    (repo_v, line_vs)
+}
+
+fn line_error(a: &App, l: &LineDef, msg: &str) -> Value {
+    json!({ "app": a.id, "line": l.id, "repo": l.repo, "branch": a.line_branch(l), "status": l.status, "errors": [msg] })
+}
+
+/// 上流の版を系列の先頭のコミットから読む。
+fn read_upstream(
+    tool: &dm_exec::Tool,
+    repo: &Path,
+    rev: &str,
+    u: &dm_core::model::UpstreamPin,
+) -> std::result::Result<String, String> {
+    if let (Some(file), Some(key)) = (&u.file, &u.key) {
+        let text = dm_git::show_file(tool, repo, rev, file).ok_or_else(|| format!("{file} がありません"))?;
+        for line in text.lines() {
+            let line = line.trim();
+            let rest = line.strip_prefix(key.as_str()).map(str::trim_start);
+            if let Some(rest) = rest
+                && let Some(val) = rest.strip_prefix('=').or_else(|| rest.strip_prefix(':'))
+            {
+                let val = val.trim().trim_matches(['"', '\'']);
+                if !val.is_empty() {
+                    return Ok(val.to_string());
+                }
+            }
+        }
+        return Err(format!("{file} に {key} がありません"));
+    }
+    if let Some(pattern) = &u.path {
+        let (dir, last) = pattern.rsplit_once('/').unwrap_or(("", pattern));
+        if dir.contains('{') {
+            return Err("path の {version} は最後の要素にだけ書けます".into());
+        }
+        let names = dm_git::tree_names(tool, repo, rev, dir).map_err(|e| e.message)?;
+        let mut found: Vec<String> =
+            names.iter().filter_map(|n| match_pattern(last, n).and_then(|m| m.get("version").cloned())).collect();
+        found.sort_by(|a, b| compare_versions(b, a));
+        return found.into_iter().next().ok_or_else(|| format!("{pattern} に一致するものがありません"));
+    }
+    Err("upstream の定義がありません".into())
+}
+
+// ---------------------------------------------------------------- 成果物
+
+struct CurrentVersions {
+    /// 最新のリリースの版（git のタグから）
+    release: Option<String>,
+    /// 上流の版
+    upstream: BTreeMap<String, String>,
+}
+
+fn observe_artifact(s: &Session, l: &LineDef, art: &ArtifactDef, cur: &CurrentVersions) -> Value {
+    let mut v = json!({ "id": art.id, "kind": art.kind });
+    if !s.network {
+        v["note"] = json!("no_network");
+        return v;
+    }
+    match art.kind {
+        ArtifactKind::Maven => {
+            let (channel, coords) =
+                (art.channel.clone().unwrap_or_default(), art.coordinates.clone().unwrap_or_default());
+            v["coordinates"] = json!(coords);
+            match s.maven(&channel, &coords) {
+                Err(e) => v["errors"] = json!([e]),
+                Ok(meta) => {
+                    let mut vers: Vec<String> = meta
+                        .versions
+                        .iter()
+                        .filter(|x| l.versions.as_deref().is_none_or(|g| glob_match(g, x)))
+                        .cloned()
+                        .collect();
+                    // 版の文字列の比較では 1.7.0-tc11.0.27 と 1.7.0-b20261121 のような形の違う版を正しく並べられない。
+                    // maven-metadata.xml の versions はおおむね配置した順（後ろほど新しい）だが、入れ替わっていることもある。
+                    // そのため最新は「metadata の release（系列内のとき）→ git のリリースの版 → 配置順の最後」の順で決める
+                    vers.reverse();
+                    let latest = [meta.release.as_ref(), cur.release.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .find(|x| vers.contains(*x))
+                        .or(vers.first());
+                    v["versions_total"] = json!(vers.len());
+                    v["latest"] = json!(latest);
+                    v["versions"] = json!(vers.iter().take(LIST_LIMIT).collect::<Vec<_>>());
+                    v["metadata_release"] = json!(meta.release);
+                    v["last_updated"] = json!(meta.last_updated);
+                    if let Some(rv) = &cur.release {
+                        v["has_release"] = json!(meta.versions.iter().any(|x| x == rv));
+                    }
+                }
+            }
+        }
+        ArtifactKind::Image => {
+            let (reg, repo) = (art.registry.clone().unwrap_or_default(), art.repository.clone().unwrap_or_default());
+            v["registry"] = json!(reg);
+            v["repository"] = json!(repo);
+            let tags = match s.tags(&reg, &repo) {
+                Ok(t) => t,
+                Err(e) => {
+                    v["errors"] = json!([e]);
+                    return v;
+                }
+            };
+            let patterns: Vec<String> = if art.tags.is_empty() { vec!["{version}".into()] } else { art.tags.clone() };
+            // 版のタグ（置き換えを含む形に一致し、版が系列の versions に合うもの）
+            let mut versioned: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+            // 動くタグ（latest など、置き換えを含まない形）そのものは版のタグとして数えない
+            for t in tags.iter().filter(|t| !patterns.iter().any(|p| is_literal(p) && p == *t)) {
+                for pat in patterns.iter().filter(|x| !is_literal(x)) {
+                    if let Some(m) = match_pattern(pat, t) {
+                        let ok = m.iter().all(|(k, val)| {
+                            !(k == "version" || k.starts_with("upstream."))
+                                || l.versions.as_deref().is_none_or(|g| glob_match(g, val))
+                        });
+                        if ok {
+                            versioned.push((t.clone(), m));
+                            break;
+                        }
+                    }
+                }
+            }
+            let key = |m: &BTreeMap<String, String>| -> String {
+                m.get("version")
+                    .or_else(|| m.iter().find(|(k, _)| k.starts_with("upstream.")).map(|(_, v)| v))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            versioned.sort_by(|(ta, a), (tb, b)| {
+                let by_date = b.get("date").cmp(&a.get("date"));
+                if a.contains_key("date") && b.contains_key("date") && by_date != Ordering::Equal {
+                    return by_date;
+                }
+                compare_versions(&key(b), &key(a)).then_with(|| tb.cmp(ta))
+            });
+            let resolved: Vec<Value> = versioned
+                .iter()
+                .take(IMAGE_TAGS_RESOLVED)
+                .map(|(t, m)| json!({ "tag": t, "vars": m, "digest": s.digest(&reg, &repo, t) }))
+                .collect();
+            let moving: Vec<Value> = patterns
+                .iter()
+                .filter(|x| is_literal(x))
+                .map(|t| {
+                    let exists = tags.iter().any(|x| x == t);
+                    let digest = if exists { s.digest(&reg, &repo, t) } else { None };
+                    let points_to: Vec<&str> = resolved
+                        .iter()
+                        .filter(|r| digest.is_some() && r["digest"].as_str() == digest.as_deref())
+                        .filter_map(|r| r["tag"].as_str())
+                        .collect();
+                    json!({ "tag": t, "exists": exists, "digest": digest, "points_to": points_to })
+                })
+                .collect();
+            v["tags_total"] = json!(tags.len());
+            v["version_tags_total"] = json!(versioned.len());
+            v["version_tags"] = json!(resolved);
+            v["moving_tags"] = json!(moving);
+            // 期待するタグ（最新のリリースの版、取り込んでいる上流の版）があるか
+            let mut expect = BTreeMap::new();
+            if let Some(rv) = &cur.release {
+                expect.insert("version".to_string(), rv.clone());
+            }
+            for (k, val) in &cur.upstream {
+                expect.insert(format!("upstream.{k}"), val.clone());
+            }
+            if !expect.is_empty() {
+                let found = versioned.iter().find(|(_, m)| {
+                    m.iter().filter(|(k, _)| expect.contains_key(*k)).all(|(k, val)| expect.get(k) == Some(val))
+                        && m.keys().any(|k| expect.contains_key(k))
+                });
+                v["current"] = json!({ "expected": expect, "tag": found.map(|(t, _)| t) });
+            }
+            // 最新の版のイメージのラベル
+            if let Some((t, _)) = versioned.first() {
+                match s.image(&reg, &repo, t) {
+                    Ok(Some(info)) => {
+                        let labels: BTreeMap<&String, &String> =
+                            info.labels.iter().filter(|(k, _)| LABELS.contains(&k.as_str())).collect();
+                        v["latest"] = json!({
+                            "tag": t, "digest": info.digest, "media_type": info.media_type,
+                            "created": info.created, "labels": labels,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(e) => v["latest"] = json!({ "tag": t, "error": e }),
+                }
+            }
+        }
+    }
+    v
+}
+
+/// Maven リポジトリの `maven-metadata.xml`。
+fn fetch_maven(p: &Project, channel: &str, coordinates: &str) -> Result<MavenMeta> {
+    let ch = p.channels.get(channel).ok_or_else(|| Error::not_found(format!("チャネル {channel} がありません")))?;
+    let (group, artifact) =
+        coordinates.split_once(':').ok_or_else(|| Error::invalid(format!("座標 {coordinates:?} が不正です")))?;
+    let url = format!("{}/{}/{artifact}/maven-metadata.xml", ch.url.trim_end_matches('/'), group.replace('.', "/"));
+    let host = dm_http::parse_url(&ch.url).map(|(_, h)| h).unwrap_or_default();
+    let resp = Client::new(vec![host]).send(&Request::get(url))?;
+    if resp.status == 404 {
+        return Ok(MavenMeta { versions: Vec::new(), release: None, last_updated: None });
+    }
+    let text = resp.error_for_status(&format!("{coordinates} の maven-metadata.xml"))?.text();
+    Ok(parse_maven_metadata(&text))
+}
+
+fn parse_maven_metadata(text: &str) -> MavenMeta {
+    let all = |text: &str, tag: &str| -> Vec<String> {
+        let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+        let mut out = Vec::new();
+        let mut rest = text;
+        while let Some(i) = rest.find(&open) {
+            let after = &rest[i + open.len()..];
+            let Some(j) = after.find(&close) else { break };
+            out.push(after[..j].trim().to_string());
+            rest = &after[j + close.len()..];
+        }
+        out
+    };
+    // 版の一覧は <versions> の中だけ（直下の <version> はメタデータ自体の版のことがある）
+    let versions = all(text, "versions").into_iter().next().unwrap_or_default();
+    MavenMeta {
+        versions: all(&versions, "version").into_iter().filter(|v| !v.is_empty()).collect(),
+        release: all(text, "release").into_iter().next(),
+        last_updated: all(text, "lastUpdated").into_iter().next(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maven_metadata() {
+        let m = parse_maven_metadata(
+            "<metadata><groupId>o</groupId><artifactId>a</artifactId><version>9</version><versioning><release>1.7.0</release><versions><version>1.5</version><version>1.7.0</version></versions><lastUpdated>20261121</lastUpdated></versioning></metadata>",
+        );
+        // 直下の <version> は数えない
+        assert_eq!(m.versions, ["1.5", "1.7.0"]);
+        assert_eq!(m.release.as_deref(), Some("1.7.0"));
+        assert_eq!(m.last_updated.as_deref(), Some("20261121"));
+    }
+
+    #[test]
+    fn branch_kinds() {
+        let lines = vec!["v1.7".to_string()];
+        assert_eq!(branch_kind("v1.7", &lines, Some("master")), "line");
+        assert_eq!(branch_kind("master", &lines, Some("master")), "default");
+        assert_eq!(branch_kind("dependabot/maven/x", &lines, None), "bot");
+        assert_eq!(branch_kind("snyk-upgrade-1", &lines, None), "bot");
+        assert_eq!(branch_kind("feature/x", &lines, None), "other");
+    }
+}

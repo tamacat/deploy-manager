@@ -4,6 +4,7 @@
 //! - [`workspace`] — ツールを使う場所ごとの設定（登録したプロジェクト一覧、状態の保存先）
 //! - [`finding`] — 検出事項（脆弱性・更新候補・EOL など）の共通モデル
 //! - [`audit`] — 監査ログ（追記のみ、ハッシュチェーン）
+//! - [`pattern`] — 版・タグの形との照合
 
 pub mod audit;
 pub mod change;
@@ -13,6 +14,7 @@ pub mod id;
 pub mod ledger;
 pub mod lock;
 pub mod model;
+pub mod pattern;
 pub mod project;
 pub mod roles;
 pub mod time;

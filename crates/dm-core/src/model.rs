@@ -122,6 +122,9 @@ pub struct RegistryFile {
     /// トークンサービスがレジストリと別のホストにある場合に許可するホスト（Docker Hub の `auth.docker.io` など）
     #[serde(default)]
     pub token_hosts: Vec<String>,
+    /// blob の取得でリダイレクトされる先（CDN。Docker Hub は `*.docker.com`）。観測でイメージのラベルを読むときに使う
+    #[serde(default)]
+    pub blob_hosts: Vec<String>,
     /// 認証の設定。`method` は次のいずれか
     /// - `ecr`（`cloud` = AWS のクラウド ID、`role`、`region`）: ECR の認可トークン
     /// - `acr`（`cloud` = Azure のクラウド ID）: Entra ID のトークンを ACR のトークンに交換する

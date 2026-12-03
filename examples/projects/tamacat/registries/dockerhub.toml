@@ -4,3 +4,5 @@ url = "https://registry-1.docker.io"
 token_hosts = ["auth.docker.io"]
 # 公開イメージの観測は匿名で足りる
 auth = { method = "none" }
+# イメージのラベル（設定の blob）を読むときのリダイレクト先（CDN）
+blob_hosts = ["*.docker.com"]

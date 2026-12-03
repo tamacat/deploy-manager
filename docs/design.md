@@ -1,6 +1,6 @@
 # deploy-manager 設計書
 
-- 状態: ドラフト（v0.8）
+- 状態: ドラフト（v0.9）
 - 作成日: 2026-12-03
 - 関連: [ADR 一覧](adr/)
 
@@ -16,6 +16,7 @@
 | v0.6 | 2026-12-03 | 仕上げの作業を追記（12.5）。反映の可否に fast-forward の確認を追加。Entra ID のリフレッシュトークンを OS のキーストアに保存（[ADR-0010](adr/0010-os-keystore.md)）。2 つの workspace の依存の検査（`scripts/check-deps.sh`、`deny.toml`） |
 | v0.7 | 2026-12-03 | P3 の最初の区切りを追記（12.6）。コンテナイメージを検証でビルド・スキャンし、digest を変えずにレジストリの環境タグへ昇格する（[ADR-0011](adr/0011-container-images.md)）。`registries/<id>.toml`、`[[image]]`、`deploy/<env>.toml` の `[image]` を追加。クレート `dm-oci` を追加 |
 | v0.8 | 2026-12-03 | 実際のリポジトリ（GitHub の tamacat）に当てはめて構造を見直した（[構造の見直し](review/2026-12-03-structure-review.md)）。App の下に系列（`[[line]]`）と成果物（`[[line.artifact]]`）、成果物の置き場（`channels/`）を追加し、環境を任意にした（[ADR-0012](adr/0012-lines-and-observed-artifacts.md)）。ロードマップを、観測を中心にした M0〜M5 に組み直した（12.7） |
+| v0.9 | 2026-12-03 | M1（観測の収集）を実装し、tamacat の実リポジトリで確かめた結果を追記（12.7）。`inventory.collect` / `inventory.show`、レジストリの `blob_hosts`、Windows での長いパス |
 
 ---
 
@@ -800,14 +801,14 @@ P3 で残っているもの:
 - GitLab / Bitbucket の API（PR の作成・承認の取得）
 - イメージ: 複数プラットフォーム（index）、分割アップロード、レジストリ間のマウント、イメージの SBOM、実際のレジストリでの確認
 
-### 12.7 見直し後の計画と M0 の実装状況（2026-12-03）
+### 12.7 見直し後の計画と M0・M1 の実装状況（2026-12-03）
 
 第一段階の目的を「あちこちの git リポジトリの状態の把握・可視化」と「更新の AI・ツールによる自動化」とし、次の順に進める。各段階の完了条件は、tamacat の実リポジトリを読み取って確かめられること。GitHub・Docker Hub への書き込みは M5 まで行わない。
 
 | 段階 | 内容 | 状況 |
 |---|---|---|
 | M0 | 系列・成果物・置き場の形式と検証、環境を任意に、tamacat の管理リポジトリの例 | 完了 |
-| M1 | 観測の収集（git のブランチ・タグ・リモート間の差、GitHub の PR と CI の状態、レジストリのタグ・digest・ラベル、Maven のメタデータ）。スナップショットとして保存 | 未着手 |
+| M1 | 観測の収集（git のブランチ・タグ・リモート間の差、GitHub の PR と CI の状態、レジストリのタグ・digest・ラベル、Maven のメタデータ）。スナップショットとして保存 | 完了 |
 | M2 | リリースの紐づけと検査（タグはあるのに成果物が無い、動くタグが古い、放置されたブランチなど）。スナップショット間の差 | 未着手 |
 | M3 | GUI を観測を中心にした一覧（App / 系列 × 状態）と系列の詳細に作り直す | 未着手 |
 | M4 | 系列ごとの更新（ブランチと JDK）、既存の PR（dependabot・自動更新）の取り込み、上流の版の検出 | 未着手 |
@@ -825,6 +826,21 @@ M0 で分かったこと:
 - zabbix の上流の版の固定のしかたが系列で違う（`.env.example` の `ZABBIX_VERSION` が無い系列があり、どの系列も `sources/zabbix-<版>` のディレクトリ名に版がある）。このため `upstream` に `path` の形を加えた
 - Maven の置き場の `maven-metadata.xml` には全系列の版が混ざっている（`1.5`、`1.6.1-tc9.0.124`、`1.7.0-b20261121` …）。系列への振り分けには `versions` が要る
 - イメージのラベル: zabbix は `org.opencontainers.image.source` だけ、httpd はラベルが無い。コミットへの紐づけは、httpd はタグの形で行える。zabbix は CI でラベル（`revision`）を付けないと紐づかない
+
+M1 で行ったこと:
+
+- 操作: `inventory.collect`（ローカルへの書き込み、AI も可。`app`・`line` で絞る、`no_fetch`、`no_network`）と `inventory.show`。CLI は `dm inventory collect|show`。結果は `state/projects/<p>/inventory/<日時>.json` と `latest.json` に保存する（絞った収集は前回の `latest.json` に合わせる）
+- git: ツールが管理する clone を fetch し、ブランチを系列・既定・ボット（`dependabot/` など）・その他に分け、90 日以上更新の無いものを放置として数える。系列ごとに HEAD、リモート間の差、ブランチに含まれるリリースのタグ（`release_tag` と `versions` に合うもの）、リリース後のコミット、上流の版
+- GitHub: 開いている PR（系列のブランチ宛てとそれ以外）、HEAD と PR の CI の状態（check-runs と commit status）。資格情報が無ければ匿名で読む
+- レジストリ: タグの一覧（`Link` のページ送り）、digest（HEAD で取得し、pull の回数に数えない）、最新のイメージの設定（作成日時・ラベル）。blob の転送先（Docker Hub の CDN）は `registries/<id>.toml` の `blob_hosts` に挙げたホストにだけ認証なしで従い、digest を確かめる
+- Maven: `maven-metadata.xml` の版を系列の `versions` で振り分ける
+
+M1 で分かったこと（tamacat の 16 系列・4 リポジトリ群を約 90 秒で収集）:
+
+- Windows ではパスの長さの制限で zabbix・tomcat-custom の checkout に失敗した。clone に `core.longpaths=true` を付けて解決した（既存の clone にも設定する）
+- Maven の最新の版は、版の文字列の比較では決められない（`1.7.0-tc11.0.27` と `1.7.0-b20261121` は形が違う）。`maven-metadata.xml` の並びも配置順とは限らない（tamacat-dao は 1.5、1.4 の順）。最新は metadata の `release`（系列内のとき）→ git のリリースの版 → 配置順の最後 の順に決める
+- 動くタグ（`2.0-latest`）の名前が、版のタグの形（`{version}`）と系列の `versions`（`2.0*`）にも一致してしまうため、動くタグの名前と同じタグは版のタグとして数えない
+- 観測できた状態の例: httpd 1.5 の CI が失敗、1.5 にリリース後 7 コミット、ボット・放置のブランチが多いリポジトリ（blackhole-smtpd 75、core 34、dao 10）、ライブラリに開いた PR（core 7、dao 2、monitor 3）。zabbix は git のタグが無く、リリースはイメージのタグ（`<版>-alpine-b<日付>`）でしか分からない。M2 の検査（タグと成果物の対応、放置されたブランチ）の対象になる
 
 ---
 
