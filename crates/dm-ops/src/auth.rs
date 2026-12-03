@@ -101,7 +101,16 @@ fn entra(ctx: &Context, c: &CloudFile, id: &str) -> Result<Entra> {
             "clouds/{id}.toml に client_id（組織で登録したパブリッククライアントのアプリケーション ID）がありません"
         ))
     })?;
-    Ok(Entra::new(&tenant, &client, setting(c, "authority").as_deref(), &credentials_dir(ctx)))
+    let dir = credentials_dir(ctx);
+    let e = Entra::new(&tenant, &client, setting(c, "authority").as_deref(), &dir);
+    // リフレッシュトークンの保存先（docs/adr/0010）。既定は OS のキーストア
+    match setting(c, "credential_store").as_deref() {
+        None | Some("os") => Ok(e),
+        Some("file") => Ok(e.with_keystore(dm_cloud::keystore::Keystore::file(&dir))),
+        Some(other) => {
+            Err(Error::invalid(format!("clouds/{id}.toml の credential_store は os か file です（{other}）")))
+        }
+    }
 }
 
 fn sso(c: &CloudFile, id: &str) -> Result<SsoSession> {

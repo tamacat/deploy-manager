@@ -420,6 +420,31 @@ pub fn ls_remote_with(tool: &Tool, url: &str, git_ref: &str, config: &[String]) 
     Ok(found)
 }
 
+/// `ancestor` が `descendant` の祖先（または同じコミット）か。push が fast-forward になるかの判定に使う。
+pub fn is_ancestor(tool: &Tool, repo: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
+    for r in [ancestor, descendant] {
+        if r.starts_with('-') {
+            return Err(Error::invalid(format!("rev {r:?} は使えません")));
+        }
+    }
+    let args: Vec<OsString> =
+        ["merge-base", "--is-ancestor", ancestor, descendant].iter().map(OsString::from).collect();
+    let out = dm_exec::run(tool, &args, Some(repo))?;
+    match out.exit_code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(Error::tool(format!("git merge-base --is-ancestor: {}", out.stderr.trim()))),
+    }
+}
+
+/// リモートの ref を取得する（ローカルの ref は変えない。FETCH_HEAD だけが更新される）。
+pub fn fetch_ref_with(tool: &Tool, repo: &Path, url: &str, git_ref: &str, config: &[String]) -> Result<()> {
+    if git_ref.starts_with('-') || url.starts_with('-') {
+        return Err(Error::invalid(format!("ref {git_ref:?} は使えません")));
+    }
+    git_with(tool, Some(repo), config, &["fetch", "-q", "--no-tags", "--", url, git_ref]).map(|_| ())
+}
+
 /// 同期の対象リモート。
 #[derive(Debug, Clone)]
 pub struct RemoteSpec {

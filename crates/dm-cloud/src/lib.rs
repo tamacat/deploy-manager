@@ -5,6 +5,7 @@
 pub mod aws;
 pub mod azure;
 pub mod crypto;
+pub mod keystore;
 pub mod sigv4;
 
 use dm_core::{Error, Result};

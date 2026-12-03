@@ -13,3 +13,7 @@ dm-http.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+# OS のキーストア（docs/adr/0010）。既に依存ツリーにある版を使う（クレートは増えない）
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }

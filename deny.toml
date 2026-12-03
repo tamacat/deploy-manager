@@ -1,0 +1,42 @@
+# 依存の検査（cargo deny）。両方の Cargo workspace（ルートと apps/dm-gui）で使う。scripts/check-deps.sh
+[graph]
+all-features = true
+
+[advisories]
+# RustSec の勧告。脆弱性・取り下げられた版は失敗にする
+yanked = "deny"
+ignore = []
+
+[licenses]
+# 配布物に入れてよいライセンス
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    # ファイル単位のコピーレフト。改変しないで使う限り義務は出所の表示だけ（GUI の CSS パーサーなど）
+    "MPL-2.0",
+]
+confidence-threshold = 0.9
+# 1 つの設定を 2 つの workspace で使うため、片方にしか現れないライセンスは警告しない
+unused-allowed-license = "allow"
+# ルート証明書のデータ（Mozilla の CA 一覧）。データ向けの寛容なライセンスで、この 2 つに限って認める
+exceptions = [
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+# crates.io 以外（git や別のレジストリ）からの取得は認めない
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

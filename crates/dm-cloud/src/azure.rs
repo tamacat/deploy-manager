@@ -1,11 +1,13 @@
 //! Entra ID（Azure）の認証（docs/design.md 9.1）。
 //!
-//! - 人: デバイスコードフロー（OAuth 2.0 device authorization grant）。リフレッシュトークンをキャッシュする
+//! - 人: デバイスコードフロー（OAuth 2.0 device authorization grant）。リフレッシュトークンは OS のキーストアに、
+//!   短命のアクセストークンは所有者だけが読めるキャッシュファイルに置く（docs/adr/0010）
 //! - CI: Workload Identity Federation（`AZURE_CLIENT_ID` + `AZURE_TENANT_ID` + `AZURE_FEDERATED_TOKEN_FILE`）
 //!
 //! クライアント ID は組織で登録したパブリッククライアントを `clouds/<id>.toml` の `client_id` に指定する
 //! （他製品のクライアント ID は借用しない）。
 
+use crate::keystore::Keystore;
 use crate::{Notify, poll_interval};
 use dm_core::time::now_secs;
 use dm_core::{Error, Result};
@@ -23,8 +25,10 @@ pub struct Entra {
     pub client_id: String,
     /// 既定: `https://login.microsoftonline.com`（ソブリンクラウドでは変更する）
     pub authority: String,
-    /// トークンのキャッシュ（ワークスペースの state 配下）
+    /// アクセストークンのキャッシュ（ワークスペースの state 配下）
     pub cache_file: PathBuf,
+    /// リフレッシュトークンの保存先
+    pub keystore: Keystore,
 }
 
 impl Entra {
@@ -34,7 +38,30 @@ impl Entra {
             client_id: client_id.into(),
             authority: authority.unwrap_or("https://login.microsoftonline.com").trim_end_matches('/').into(),
             cache_file: cache_dir.join(format!("entra-{}-{}.json", safe(tenant), safe(client_id))),
+            keystore: Keystore::system(cache_dir),
         }
+    }
+
+    /// リフレッシュトークンの保存先を差し替える（テスト、または OS のキーストアを使わないとき）。
+    pub fn with_keystore(mut self, keystore: Keystore) -> Entra {
+        self.keystore = keystore;
+        self
+    }
+
+    fn account(&self) -> String {
+        format!("entra:{}:{}", self.tenant, self.client_id)
+    }
+
+    /// リフレッシュトークン。以前の版がキャッシュファイルに置いたものはキーストアへ移す。
+    fn refresh_token(&self) -> Result<Option<String>> {
+        let mut c = self.read_cache();
+        if let Some(old) = c["refresh_token"].as_str().map(str::to_string) {
+            self.keystore.set(&self.account(), &old)?;
+            c.as_object_mut().map(|o| o.remove("refresh_token"));
+            self.write_cache(&c)?;
+            return Ok(Some(old));
+        }
+        self.keystore.get(&self.account())
     }
 
     pub fn allowed_hosts(&self) -> Vec<String> {
@@ -61,15 +88,17 @@ impl Entra {
             .flatten()
             .map(|(scope, t)| json!({ "scope": scope, "expires_at": t["expires_at"].as_i64().map(dm_core::time::format_utc) }))
             .collect();
-        json!({ "logged_in": c["refresh_token"].is_string(), "tokens": tokens })
+        let logged_in = self.refresh_token().ok().flatten().is_some();
+        json!({ "logged_in": logged_in, "storage": self.keystore.kind(), "tokens": tokens })
     }
 
     pub fn logout(&self) -> Result<bool> {
+        let mut removed = self.keystore.delete(&self.account())?;
         if self.cache_file.is_file() {
             fs::remove_file(&self.cache_file).map_err(|e| Error::io_at(&self.cache_file, e))?;
-            return Ok(true);
+            removed = true;
         }
-        Ok(false)
+        Ok(removed)
     }
 
     fn token_request(&self, http: &Client, fields: &[(&str, &str)]) -> Result<(u16, Value)> {
@@ -78,10 +107,11 @@ impl Entra {
     }
 
     fn store(&self, scope: &str, tok: &Value) -> Result<Secret> {
-        let mut c = self.read_cache();
         if let Some(r) = tok["refresh_token"].as_str() {
-            c["refresh_token"] = r.into();
+            self.keystore.set(&self.account(), r)?;
         }
+        let mut c = self.read_cache();
+        c.as_object_mut().map(|o| o.remove("refresh_token"));
         let at =
             tok["access_token"].as_str().ok_or_else(|| Error::tool("トークンの応答に access_token がありません"))?;
         if !c["tokens"].is_object() {
@@ -157,7 +187,7 @@ impl Entra {
                 self.tenant
             ))
         };
-        let refresh = c["refresh_token"].as_str().ok_or_else(need_login)?.to_string();
+        let refresh = self.refresh_token()?.ok_or_else(need_login)?;
         let full_scope = format!("{scope} offline_access");
         let (status, tok) = self.token_request(
             http,
@@ -237,7 +267,7 @@ mod tests {
         });
         let dir = std::env::temp_dir().join(format!("dm-cloud-entra-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let e = Entra::new("tenant-1", "app-1", Some(&server.url()), &dir);
+        let e = Entra::new("tenant-1", "app-1", Some(&server.url()), &dir).with_keystore(Keystore::file(&dir));
         let http = Client::new(Vec::<String>::new());
         assert!(e.access_token(&http, AZURE_DEVOPS_SCOPE).unwrap_err().message.contains("dm auth login"));
         e.login(&http, AZURE_DEVOPS_SCOPE, &|m| assert!(m.contains("XYZ"))).unwrap();
@@ -245,6 +275,20 @@ mod tests {
         assert_eq!(e.access_token(&http, AZURE_DEVOPS_SCOPE).unwrap().expose(), "at2");
         assert_eq!(e.access_token(&http, AZURE_DEVOPS_SCOPE).unwrap().expose(), "at2");
         assert_eq!(e.status()["logged_in"], true);
+        assert_eq!(e.status()["storage"], "file");
+        // リフレッシュトークンはアクセストークンのキャッシュに入らない
+        let cache = fs::read_to_string(&e.cache_file).unwrap();
+        assert!(!cache.contains("rt2") && cache.contains("at2"));
+        assert_eq!(e.keystore.get("entra:tenant-1:app-1").unwrap().as_deref(), Some("rt2"));
+        assert!(e.logout().unwrap());
+        assert_eq!(e.status()["logged_in"], false);
+
+        // 以前の版の形式（キャッシュファイルにリフレッシュトークン）はキーストアへ移す
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&e.cache_file, r#"{"refresh_token":"rt-old","tokens":{}}"#).unwrap();
+        assert_eq!(e.status()["logged_in"], true);
+        assert!(!fs::read_to_string(&e.cache_file).unwrap().contains("rt-old"));
+        assert_eq!(e.keystore.get("entra:tenant-1:app-1").unwrap().as_deref(), Some("rt-old"));
         assert!(e.logout().unwrap());
         fs::remove_dir_all(&dir).ok();
     }

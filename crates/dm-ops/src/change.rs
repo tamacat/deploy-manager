@@ -1025,7 +1025,57 @@ fn gates(
     if !git_ok {
         blockers.push("管理リポジトリが git リポジトリではありません".into());
     }
+    // ほかの条件を満たすときだけ、反映先のブランチへ fast-forward できるかを確かめる（リモートへの問い合わせを伴うため）
+    if blockers.is_empty()
+        && let Some(t) = app.deploys.get(env).and_then(|d| d.target.as_ref())
+        && matches!(t.mode, PublishMode::Branch | PublishMode::Mirror)
+        && let Some(branch) = t.branch.as_deref()
+        && let Some(msg) = fast_forward_blocker(ctx, p, app, cr, t, branch)
+    {
+        blockers.push(msg);
+    }
     Gates { blockers, approvals: approvals.len(), required }
+}
+
+/// 反映先のブランチが提案のコミットの祖先でなければ、理由を返す（force push はしないので push できない）。
+fn fast_forward_blocker(
+    ctx: &Context,
+    p: &Project,
+    app: &App,
+    cr: &ChangeRequest,
+    target: &dm_core::model::PublishTarget,
+    branch: &str,
+) -> Option<String> {
+    let head = cr.head_commit.as_deref()?;
+    let git_ref = format!("refs/heads/{branch}");
+    let check = || -> Result<Option<String>> {
+        let tg = target_of(p, app, &target.repo, target.remote.as_deref())?;
+        let (tool, config) = git_for(ctx, p, &tg.forge);
+        let Some(remote) = dm_git::ls_remote_with(&tool, &tg.url, &git_ref, &config)? else {
+            return Ok(None); // まだブランチが無い（新しく作る）
+        };
+        if remote == head {
+            return Ok(None);
+        }
+        let workdir = Path::new(&cr.workdir);
+        if !dm_git::is_work_tree(&tool, workdir) {
+            return Err(Error::not_found(format!("提案の作業コピー {} がありません", workdir.display())));
+        }
+        if !dm_git::has_commit(&tool, workdir, &remote) {
+            dm_git::fetch_ref_with(&tool, workdir, &tg.url, &git_ref, &config)?;
+        }
+        if dm_git::is_ancestor(&tool, workdir, &remote, head)? {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "反映先の {branch}（{}）が提案のコミットの祖先ではありません。fast-forward にならないため push できません（force push はしません。反映先を提案の元にそろえるか、提案を作り直してください）",
+            &remote[..remote.len().min(12)]
+        )))
+    };
+    match check() {
+        Ok(m) => m,
+        Err(e) => Some(format!("反映先の {branch} を確認できません: {}", e.message)),
+    }
 }
 
 fn render_tag(pattern: &str, app: &str, env: &str, cr: &str, seq: u32) -> String {

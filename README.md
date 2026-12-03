@@ -123,6 +123,8 @@ dm -p billing change review --app web-api --change CR-…    # 提案のブラ�
 - `deploy/<env>.toml` の `[target] mode = "pull-request"` は、`dm/<CR>/<env>` ブランチを push して `branch` への PR を作ります。マージはホスティング側で行い、`change verify` でマージを確認します。
 - `app.toml` のリモートに `url` を書くと、forge から組み立てる URL の代わりに使います。forge の `api_url` で API の場所を変えられます（GitHub Enterprise など）。
 - CI では、AWS は `AWS_ROLE_ARN` + `AWS_WEB_IDENTITY_TOKEN_FILE`、Azure は `AZURE_CLIENT_ID` + `AZURE_TENANT_ID` + `AZURE_FEDERATED_TOKEN_FILE` を使います。
+- Entra ID のリフレッシュトークンは OS のキーストア（Windows の資格情報マネージャー、Linux の Secret Service。`secret-tool` が必要）に保存します。使えないときと macOS では `state/credentials/` のファイルです。`clouds/<id>.toml` の `credential_store = "file"` でファイルにできます（[ADR-0010](docs/adr/0010-os-keystore.md)）。
+- 環境ブランチ・ミラーへの反映は fast-forward のときだけ行います。反映先が先に進んでいるときは、反映の可否に理由が表示されます（force push はしません）。
 
 ## 開発
 
@@ -132,6 +134,12 @@ cargo clippy --workspace --all-targets
 cargo fmt --all
 # GUI（別の workspace）
 cd apps/dm-gui; cargo test; cargo clippy --all-targets
+```
+
+依存の検査（ルートと GUI の `cargo audit` / `cargo deny`、画面の `npm audit`）は次のスクリプトでまとめて実行します。`cargo install --locked cargo-audit cargo-deny` が必要です。
+
+```powershell
+bash scripts/check-deps.sh
 ```
 
 依存クレートを追加するときは、理由を docs に残してください（[ADR-0001](docs/adr/0001-implementation-language.md)、[ADR-0002](docs/adr/0002-external-tools-as-subprocess.md)）。

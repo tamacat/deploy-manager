@@ -1,6 +1,6 @@
 # deploy-manager 設計書
 
-- 状態: ドラフト（v0.5）
+- 状態: ドラフト（v0.6）
 - 作成日: 2026-12-03
 - 関連: [ADR 一覧](adr/)
 
@@ -13,6 +13,7 @@
 | v0.3 | 2026-12-03 | P1a の実装に合わせて追記（12.2）。承認は反映途中（published）でも行えるようにした（承認の必要な環境の手前まで先に反映する運用のため）。HTTP クライアントの選定を [ADR-0008](adr/0008-http-client.md) に分離 |
 | v0.4 | 2026-12-03 | P1b の実装に合わせて追記（12.3）。git ホスティングの PR API、資格情報ヘルパー、AWS SSO / Entra ID の認証。環境ごとの承認の根拠（`approval_sources`）を追加。トークンの保存先は当面ファイル（権限を絞る）とし、OS のキーストアは P2 に回した。GitHub App は未対応（トークン / git の資格情報） |
 | v0.5 | 2026-12-03 | P2 の実装に合わせて追記（12.4）。GUI は別の Cargo workspace にした（[ADR-0009](adr/0009-gui.md)）。提案の差分の操作（`change.diff`）を追加。監査ログ・台帳の追記をファイルロックで排他（並行実行でチェーンが切れる不具合の修正）。Rust の最低版を 1.89 に上げた |
+| v0.6 | 2026-12-03 | 仕上げの作業を追記（12.5）。反映の可否に fast-forward の確認を追加。Entra ID のリフレッシュトークンを OS のキーストアに保存（[ADR-0010](adr/0010-os-keystore.md)）。2 つの workspace の依存の検査（`scripts/check-deps.sh`、`deny.toml`） |
 
 ---
 
@@ -371,7 +372,7 @@ must_equal = ["stage", "prod"]   # stage と prod で一致すべき
 - AI と GUI には **HMAC 指紋**（プロジェクトごとの鍵で計算）だけを返す。
   - 「prod と dev で同じ値を使っている」「ローテーションされていない」を値を見せずに検出できる。
 - ソースへのシークレット混入は gitleaks 等で検出し、Finding にする。
-- git ホスティングやクラウドの認証情報（トークン等）は OS のキーストアにプロジェクト単位の名前空間で保存する（P1b は暫定でファイル。12.3）。
+- git ホスティングやクラウドの長期の認証情報（リフレッシュトークン等）は OS のキーストアに保存する（[ADR-0010](adr/0010-os-keystore.md)。短命のアクセストークンは所有者だけが読めるファイル）。
 
 ### 5.5 反映（リモートリポジトリへの push まで）
 
@@ -527,7 +528,7 @@ apply    → ブランチ作成、コミット、（設定により）push と P
 | クラウド上の runner | タスクロール / インスタンスプロファイル | Managed Identity |
 | 最終手段 | アクセスキー（シークレットマネージャに保存、期限付き、警告表示） | サービスプリンシパルのシークレット / PAT（同左） |
 
-- **長期キーは原則使わない**。トークン・一時認証情報は OS のキーストアに、プロジェクト単位の名前空間で保存する（P1b は暫定でファイル。12.3）。
+- **長期キーは原則使わない**。リフレッシュトークンは OS のキーストアに保存する（Windows の資格情報マネージャー、Linux の Secret Service。使えないときは所有者だけが読めるファイル。[ADR-0010](adr/0010-os-keystore.md)）。
 - クラウド API は必要な分だけ自前実装する（[ADR-0004](adr/0004-minimal-cloud-clients.md)）。
 
 ### 9.2 ロール（プロジェクトごとに割り当て）
@@ -566,7 +567,7 @@ apply    → ブランチ作成、コミット、（設定により）push と P
 | 項目 | 方針 |
 |---|---|
 | 言語・依存 | Rust。依存クレートは最小限（serde、reqwest + rustls、tokio、toml 程度）。Spring などの大きなフレームワーク、Electron、サーバでの Node 実行は使わない |
-| 依存の管理 | `Cargo.lock` 固定、`cargo-deny`、`cargo-audit`、本ツール自身でも依存を管理（ドッグフーディング） |
+| 依存の管理 | `Cargo.lock` 固定、`cargo-deny`、`cargo-audit`、`npm audit`（`scripts/check-deps.sh` で 2 つの workspace をまとめて検査。12.5）、本ツール自身でも依存を管理（ドッグフーディング） |
 | GUI | Tauri（OS の WebView を使い Chromium を同梱しない）。capabilities は最小、CSP 設定、リモートのコンテンツを読み込まない。npm は devDependencies のみで最小限 |
 | 通信 | 通信先の許可リスト（Forge / Cloud 接続から生成）。全通信を記録 |
 | 外部ツール | 版固定、チェックサム / 署名の検証、子プロセスの権限・環境変数を制限 |
@@ -714,6 +715,22 @@ P3 以降に回したもの:
 - 反映の可否（ゲート）で、反映先のブランチへ fast-forward できるかを確かめる。現在は push の時点で拒否され、理由が表示される
 - インストーラの作成と署名（`tauri-cli`）、macOS / Linux での動作確認
 - GUI からの VEX の登録（`vex.add`）、プロジェクトの作成（`project.init`）、設定の検査（`config.check`）の画面
+
+（キーストアと fast-forward の確認は 12.5 で対応した）
+
+### 12.5 仕上げ（2026-12-03）
+
+| 項目 | 状況 |
+|---|---|
+| 反映の可否（fast-forward） | `mode = "branch"` / `"mirror"` で、反映先のブランチが既にあり、提案のコミットがその子孫でないとき（反映先が先に進んでいる、別の履歴になっている）は、反映の可否で止めて理由を表示する（force push はしない）。確認のため `ls-remote` で反映先のコミットを取り、手元になければ取得して `merge-base --is-ancestor` で調べる。確かめられないとき（接続できないなど）も止める |
+| OS のキーストア | Entra ID のリフレッシュトークンを Windows の資格情報マネージャー / Linux の Secret Service（`secret-tool`）に保存する（[ADR-0010](adr/0010-os-keystore.md)）。macOS と、キーストアが使えない環境ではファイル。`auth status` の `storage` に保存先を出す。`clouds/<id>.toml` の `credential_store = "file"` でファイルにできる。依存のクレートは増えない（`windows-sys` は既に依存ツリーにある） |
+| 依存の検査 | `scripts/check-deps.sh` で、ルートと `apps/dm-gui` の `cargo audit` / `cargo deny`（`deny.toml`: 勧告・ライセンス・取得元）と、画面の `npm audit` を実行する。`cargo audit` は Cargo.lock をそのまま読むため、ビルドされない任意機能の依存も数える。保守されていない版は警告に留め、実際の依存グラフでの判定は `cargo deny` に任せる |
+
+依存の検査で見つけて直したもの（`apps/dm-gui`）:
+
+- `time` 0.3.45（RUSTSEC-2026-0009、スタック枯渇による DoS）→ 0.3.55
+- `quick-xml` 0.38.4（RUSTSEC-2026-0194 / 0195、属性・名前空間の処理の DoS）→ `plist` 1.10.5 に上げて 0.42.0
+- ライセンス: Tauri の CSS パーサー（`cssparser`、`selectors` など）の MPL-2.0 を許可した（ファイル単位のコピーレフトで、改変せずに使う限り義務は出所の表示）。ルート証明書のデータ（`webpki-roots`、`webpki-root-certs`）の CDLA-Permissive-2.0 は、この 2 つのクレートに限って許可した
 
 ---
 

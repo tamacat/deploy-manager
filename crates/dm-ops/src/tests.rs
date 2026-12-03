@@ -212,6 +212,16 @@ fn copy_dir(from: &Path, to: &Path) {
 #[test]
 fn publish_gates() {
     let (ws, cr) = change_fixture("gates");
+    // 反映先は手元の bare リポジトリにする（テストから外部へは接続しない）
+    let root = ws.file.parent().unwrap().to_path_buf();
+    let bare = root.join("delivery.git");
+    assert!(std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).status().unwrap().success());
+    let app_toml = root.join("billing/apps/web-api/app.toml");
+    let text = std::fs::read_to_string(&app_toml).unwrap().replace(
+        "path = \"billing-web-api-delivery\", primary = true }",
+        &format!("path = \"billing-web-api-delivery\", url = \"{}\", primary = true }}", file_url(&bare)),
+    );
+    std::fs::write(&app_toml, text).unwrap();
     let base = json!({ "project": "billing", "app": "web-api", "change": cr, "dry_run": true });
     let with_env = |env: &str| {
         let mut v = base.clone();
@@ -358,10 +368,41 @@ fn pull_request_flow() {
     let r = run(&bob, "change.review", base.clone());
     assert_eq!(r["created"], true, "{r}");
     assert_eq!(r["pull_request"]["id"], "1");
-    for env in ["dev", "test"] {
-        let r = run(&bob, "publish.run", with("env", env));
-        assert_eq!(r["pushed"]["commit"], head.as_str(), "{r}");
-    }
+    let r = run(&bob, "publish.run", with("env", "dev"));
+    assert_eq!(r["pushed"]["commit"], head.as_str(), "{r}");
+    // 反映先の env/test に別の系統のコミットがあると、fast-forward にならないので反映できない
+    let other = root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let g = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(&other).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    g(&["init", "-q", "-b", "main"]);
+    std::fs::write(other.join("x.txt"), "x").unwrap();
+    g(&["add", "."]);
+    g(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "-m",
+        "other",
+    ]);
+    g(&["push", "-q", &delivery, "HEAD:refs/heads/env/test"]);
+    let mut dry = with("env", "test");
+    dry["dry_run"] = true.into();
+    let gt = run(&bob, "publish.run", dry.clone());
+    assert_eq!(gt["ready"], false, "{gt}");
+    assert!(gt["blockers"].to_string().contains("fast-forward"), "{gt}");
+    // 反映先を消せば（新しいブランチとして）反映できる
+    g(&["push", "-q", &delivery, ":refs/heads/env/test"]);
+    assert_eq!(run(&bob, "publish.run", dry)["ready"], true);
+    let r = run(&bob, "publish.run", with("env", "test"));
+    assert_eq!(r["pushed"]["commit"], head.as_str(), "{r}");
     // stage: PR の承認（作成者 dm-bot と古いコミットへの承認は数えない）
     let mut dry = with("env", "stage");
     dry["dry_run"] = true.into();
