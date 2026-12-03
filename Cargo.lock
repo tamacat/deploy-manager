@@ -188,6 +188,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dm-oci"
+version = "0.1.0"
+dependencies = [
+ "dm-core",
+ "dm-http",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "dm-ops"
 version = "0.1.0"
 dependencies = [
@@ -198,6 +208,7 @@ dependencies = [
  "dm-forge",
  "dm-git",
  "dm-http",
+ "dm-oci",
  "dm-scan",
  "dm-update",
  "serde",

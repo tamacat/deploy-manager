@@ -4,6 +4,7 @@
 //! - `git.credential`: git の資格情報ヘルパー（`dm git-credential`）。git ホスティングへの push に
 //!   短期の資格情報をその場で渡す。ユーザーの git 設定は変えず、push のときだけ `-c credential.helper=…` で指定する
 //! - 各 git ホスティングの API の認証情報の解決（[`forge_credential`]）
+//! - コンテナレジストリの資格情報の解決（[`registry`]。docs/adr/0011）
 
 use crate::ops::{load, opt, req};
 use crate::schema::{self, object, string};
@@ -267,6 +268,62 @@ pub(crate) fn forge_credential(ctx: &Context, p: &Project, forge_id: &str) -> Re
 pub(crate) fn forge_client(p: &Project, forge_id: &str) -> Result<Client> {
     let f = p.forges.get(forge_id).ok_or_else(|| Error::not_found(format!("Forge 接続 {forge_id} がありません")))?;
     Ok(Client::new(dm_forge::api::api_hosts(f)))
+}
+
+// ---------------------------------------------------------------- コンテナレジストリ
+
+/// レジストリへの接続（`registries/<id>.toml` の auth から資格情報を作る）。
+pub(crate) fn registry(ctx: &Context, p: &Project, id: &str) -> Result<dm_oci::Registry> {
+    let r = p
+        .registries
+        .get(id)
+        .ok_or_else(|| Error::not_found(format!("レジストリ {id}（registries/{id}.toml）がありません")))?;
+    let get = |k: &str| r.auth.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let need_cloud =
+        || get("cloud").ok_or_else(|| Error::invalid(format!("registries/{id}.toml の auth に cloud がありません")));
+    let creds = match get("method").as_deref().unwrap_or("none") {
+        "none" => dm_oci::Credentials::Anonymous,
+        "token" => {
+            let var = get("env").ok_or_else(|| {
+                Error::invalid(format!("registries/{id}.toml の auth に env（トークンを入れた環境変数名）がありません"))
+            })?;
+            let token = std::env::var(&var)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| Error::denied(format!("環境変数 {var} にトークンがありません")))?;
+            dm_oci::Credentials::Basic {
+                user: get("user").unwrap_or_else(|| "token".into()),
+                password: Secret::new(token),
+            }
+        }
+        "ecr" => {
+            let cloud_id = need_cloud()?;
+            let region = get("region")
+                .or_else(|| cloud(p, &cloud_id).ok().and_then(|c| setting(c, "region")))
+                .ok_or_else(|| Error::invalid(format!("registries/{id}.toml の auth に region がありません")))?;
+            let creds = aws_credentials(ctx, p, &cloud_id, get("role").as_deref())?;
+            let http = Client::new(vec![dm_cloud::registry::ecr_api_host(&region)]);
+            let (user, password) = dm_cloud::registry::ecr_credentials(&http, &creds, &region, None)?;
+            dm_oci::Credentials::Basic { user, password }
+        }
+        "acr" => {
+            let cloud_id = need_cloud()?;
+            let tenant = cloud(p, &cloud_id)
+                .ok()
+                .and_then(|c| setting(c, "tenant_id"))
+                .ok_or_else(|| Error::invalid(format!("clouds/{cloud_id}.toml に tenant_id がありません")))?;
+            let aad = entra_token(ctx, p, &cloud_id, dm_cloud::registry::ACR_SCOPE)?;
+            let host = dm_http::parse_url(&r.url).map(|(_, h)| h).unwrap_or_default();
+            let rt = dm_cloud::registry::acr_refresh_token(&Client::new(vec![host]), &r.url, &tenant, &aad)?;
+            dm_oci::Credentials::Basic { user: dm_cloud::registry::ACR_USER.into(), password: rt }
+        }
+        other => {
+            return Err(Error::invalid(format!(
+                "registries/{id}.toml の auth.method = {other:?} は使えません（ecr / acr / token / none）"
+            )));
+        }
+    };
+    dm_oci::Registry::new(&r.url, creds, &r.token_hosts)
 }
 
 // ---------------------------------------------------------------- git の資格情報ヘルパー

@@ -1,6 +1,6 @@
 # deploy-manager 設計書
 
-- 状態: ドラフト（v0.6）
+- 状態: ドラフト（v0.7）
 - 作成日: 2026-12-03
 - 関連: [ADR 一覧](adr/)
 
@@ -14,6 +14,7 @@
 | v0.4 | 2026-12-03 | P1b の実装に合わせて追記（12.3）。git ホスティングの PR API、資格情報ヘルパー、AWS SSO / Entra ID の認証。環境ごとの承認の根拠（`approval_sources`）を追加。トークンの保存先は当面ファイル（権限を絞る）とし、OS のキーストアは P2 に回した。GitHub App は未対応（トークン / git の資格情報） |
 | v0.5 | 2026-12-03 | P2 の実装に合わせて追記（12.4）。GUI は別の Cargo workspace にした（[ADR-0009](adr/0009-gui.md)）。提案の差分の操作（`change.diff`）を追加。監査ログ・台帳の追記をファイルロックで排他（並行実行でチェーンが切れる不具合の修正）。Rust の最低版を 1.89 に上げた |
 | v0.6 | 2026-12-03 | 仕上げの作業を追記（12.5）。反映の可否に fast-forward の確認を追加。Entra ID のリフレッシュトークンを OS のキーストアに保存（[ADR-0010](adr/0010-os-keystore.md)）。2 つの workspace の依存の検査（`scripts/check-deps.sh`、`deny.toml`） |
+| v0.7 | 2026-12-03 | P3 の最初の区切りを追記（12.6）。コンテナイメージを検証でビルド・スキャンし、digest を変えずにレジストリの環境タグへ昇格する（[ADR-0011](adr/0011-container-images.md)）。`registries/<id>.toml`、`[[image]]`、`deploy/<env>.toml` の `[image]` を追加。クレート `dm-oci` を追加 |
 
 ---
 
@@ -44,7 +45,7 @@ AIエージェントと人間が協力して、アプリケーションの更新
 | git ホスティング | GitHub / GitLab / Azure DevOps (Azure Repos) / AWS CodeCommit / Bitbucket / 汎用 git。**CI 用と CD 用でホスティングが分かれる構成、複数の併用**に対応 |
 | 差分確認 | git の管理・操作・ビューア、変更差分、環境ごとの差異、環境依存を除いた差異、コミット履歴 |
 | 反映 | **リモートリポジトリへの push まで**（[5.5](#55-反映リモートリポジトリへの-push-まで)）。その先の CD（パイプライン）は既存の仕組みに任せる |
-| コンテナ | ビルド、イメージの脆弱性チェック、シークレットチェック（レジストリへの push は後続段階） |
+| コンテナ | ビルド、イメージの脆弱性チェック、レジストリへの push（digest 単位の昇格）、シークレットチェック（後続） |
 | クラウド連携 | AWS（IAM Identity Center のデバイス認可、ロール）、Azure（Entra ID）、API キー（最終手段）。まずは git ホスティングの認証とシークレット参照に使う |
 | 実行場所 | クラウド上での自動実行（AI / CI）、ローカル GUI からの実行（人） |
 
@@ -216,7 +217,8 @@ deploy-manager/
     dm-git/                  git 操作（system git）、差分、履歴、ビューア用データ、資格情報ヘルパー
     dm-forge/                git ホスティングのアダプタ（PR、承認状況、ブランチ保護、CI 状態の取得）
     dm-config/               設定の重ね合わせ、スキーマ、正規化差分、シークレット参照
-    dm-cloud/                AWS（SSO OIDC / SSO / STS / SigV4）、Azure（デバイスコード / MI）
+    dm-cloud/                AWS（SSO OIDC / SSO / STS / SigV4 / ECR）、Azure（デバイスコード / MI / ACR）、OS のキーストア
+    dm-oci/                  OCI のアーカイブの読み取りと、レジストリ（Distribution API）への push・タグの付け替え
     dm-exec/                 外部ツールの子プロセス実行（版固定・チェックサム検証・タイムアウト・環境変数の制限）
   apps/
     dm-cli/                  `dm [-p <project>] <noun> <verb> [--json]`
@@ -253,7 +255,7 @@ deploy-manager/
 | Maven 更新 | dependency-auto-update-tool | 構造化レポート |
 | SBOM 生成 | cyclonedx-maven-plugin 等の各エコシステムのツール、syft | CycloneDX |
 | シークレット検出 | gitleaks（または trivy secret） | SARIF |
-| コンテナのビルド・イメージスキャン（後続段階） | buildah / podman / docker、trivy | 終了コード、digest、CycloneDX / SARIF |
+| コンテナのビルド・イメージスキャン | podman / docker（`build`・`save`）、trivy（`image --input`） | OCI のアーカイブ（digest）、trivy の JSON |
 
 - 版を設定ファイルで固定し、**実行前にチェックサム（と署名）を検証**する。
 - タイムアウト、作業ディレクトリの分離、環境変数の受け渡しは許可リスト方式。
@@ -384,10 +386,11 @@ must_equal = ["stage", "prod"]   # stage と prod で一致すべき
 | タグの push | リリースタグ（例: `web-api/2026.12.03-1`）を作成して push。タグは署名付きを推奨 |
 | PR 経由 | `dm/<CR>/<env>` ブランチを push して反映先ブランチへの PR を作成し、ホスティング側のマージで反映（ブランチ保護を使う場合）。マージを確認したら `verified` |
 | ミラー | `source` の特定コミットを、別ホスティングの `deploy` リポジトリへそのまま push |
+| イメージ | 検証でビルドしたイメージ（digest）をレジストリへ送り、環境のタグを付ける。次の環境では同じ digest にタグを付けるだけ（[ADR-0011](adr/0011-container-images.md)）。git の反映先と併用でき、その場合はイメージを先に反映する |
 
 - push の前に、反映するコミットがリリースの組と一致することを検証する。
 - push の結果（リモート、ref、コミット）を台帳に記録する。CD の実行結果は、ホスティングの API から取れる場合に参照情報として記録する（任意）。
-- コンテナレジストリ・S3 への反映は同じ「publish 先」の一種として後続段階で追加する（OCI は digest 単位の昇格、S3 はマニフェスト付き同期）。
+- S3 への反映は同じ「publish 先」の一種として後続段階で追加する（マニフェスト付き同期）。コンテナレジストリへの反映は P3 で追加した（digest 単位の昇格。12.6）。
 
 ### 5.6 SBOM と更新履歴
 
@@ -731,6 +734,27 @@ P3 以降に回したもの:
 - `time` 0.3.45（RUSTSEC-2026-0009、スタック枯渇による DoS）→ 0.3.55
 - `quick-xml` 0.38.4（RUSTSEC-2026-0194 / 0195、属性・名前空間の処理の DoS）→ `plist` 1.10.5 に上げて 0.42.0
 - ライセンス: Tauri の CSS パーサー（`cssparser`、`selectors` など）の MPL-2.0 を許可した（ファイル単位のコピーレフトで、改変せずに使う限り義務は出所の表示）。ルート証明書のデータ（`webpki-roots`、`webpki-root-certs`）の CDLA-Permissive-2.0 は、この 2 つのクレートに限って許可した
+
+### 12.6 P3 の実装状況（2026-12-03）
+
+P3 の最初の区切りとして、コンテナイメージを扱えるようにした（[ADR-0011](adr/0011-container-images.md)）。自動テストでは、レジストリは手元のモック（Bearer のトークンサービスを含む）で「dev で blob とマニフェストを送る → test では同じ digest にタグを付けるだけ → 確認」まで通している。実際の podman と trivy でのビルド・スキャンと、podman が作ったアーカイブのモックレジストリへの push は、手元で実行するテスト（`cargo test -p dm-ops -- --ignored real_image_build`）で確認した。実際のレジストリ（ECR / ACR / GHCR）に対しては未確認。
+
+| 項目 | 状況 |
+|---|---|
+| 追加したクレート | `dm-oci`（OCI のアーカイブの読み取り、Distribution API のクライアント、push とタグの付け替え）。外部の依存クレートは増えない |
+| 管理リポジトリの形式 | `registries/<id>.toml`（`url`、`auth`、`token_hosts`）、`app.toml` の `[[image]]`（`repo`、`dockerfile`、`context`、`registry`、`repository`、`fail_on`）、`deploy/<env>.toml` の `[image]`（`image`、`tags`。`{env}` `{app}` `{cr}` `{date}` `{commit}`） |
+| 検証（`change.validate`） | 提案のリポジトリから作る `[[image]]` を podman / docker でビルドし、OCI のアーカイブに保存して trivy でスキャンする。digest・大きさ・深刻度ごとの件数を `validation.images` に記録する。修正版のある脆弱性が `fail_on`（既定 `critical`）以上なら検証を失敗にする（VEX で影響なしとしたものは除く） |
+| 反映（`publish.run`） | `[image]` がある環境では、レジストリに digest が無ければ blob とマニフェストを送り、あればタグだけを付ける。`[target]`（git）と併用でき、イメージを先に反映する。`[image]` だけの環境も作れる |
+| 確認（`change.verify`） | タグが記録した digest を指しているかを確かめる |
+| 認証 | `ecr`（GetAuthorizationToken）、`acr`（Entra ID のトークンを `/oauth2/exchange` で交換）、`token`（環境変数）、`none` |
+| GUI | 変更の詳細に、ビルドしたイメージ（digest・大きさ・脆弱性の件数・判定）、各環境の反映済みのタグと digest、反映の確認ダイアログにイメージと「送る / タグのみ」を表示する |
+
+P3 で残っているもの:
+
+- シークレット検査（gitleaks / trivy secret）を Finding にする
+- S3 への反映（マニフェスト付き同期）
+- GitLab / Bitbucket の API（PR の作成・承認の取得）
+- イメージ: 複数プラットフォーム（index）、分割アップロード、レジストリ間のマウント、イメージの SBOM、実際のレジストリでの確認
 
 ---
 

@@ -126,6 +126,34 @@ dm -p billing change review --app web-api --change CR-…    # 提案のブラ�
 - Entra ID のリフレッシュトークンは OS のキーストア（Windows の資格情報マネージャー、Linux の Secret Service。`secret-tool` が必要）に保存します。使えないときと macOS では `state/credentials/` のファイルです。`clouds/<id>.toml` の `credential_store = "file"` でファイルにできます（[ADR-0010](docs/adr/0010-os-keystore.md)）。
 - 環境ブランチ・ミラーへの反映は fast-forward のときだけ行います。反映先が先に進んでいるときは、反映の可否に理由が表示されます（force push はしません）。
 
+### コンテナイメージ（P3）
+
+`app.toml` に `[[image]]` を書くと、`change validate` で提案の作業コピーからイメージをビルドし（podman / docker）、trivy でスキャンして digest を記録します。
+`deploy/<env>.toml` の `[image]` で、その digest をレジストリへ送り、環境のタグを付けます。次の環境では同じ digest にタグを付けるだけで、作り直しません（[ADR-0011](docs/adr/0011-container-images.md)）。
+
+```toml
+# registries/ecr-tokyo.toml
+url = "https://123456789012.dkr.ecr.ap-northeast-1.amazonaws.com"
+auth = { method = "ecr", cloud = "aws-main", role = "deploy-publisher" }   # acr / token / none
+
+# apps/web-api/app.toml
+[[image]]
+id = "api"
+repo = "api"                    # ビルドするリポジトリ
+registry = "ecr-tokyo"
+repository = "billing/web-api"
+fail_on = "critical"            # 修正版のある脆弱性がこれ以上なら検証を失敗にする（none で無効）
+
+# apps/web-api/deploy/stage.toml
+[image]
+image = "api"
+tags = ["{env}", "{env}-{commit}"]
+```
+
+- podman / docker と trivy は PATH から探します（workspace.toml の `[tools.podman]` / `[tools.trivy]` でも指定できます）。
+- `[target]`（git）と `[image]` は併用でき、イメージを先に反映します。
+- GHCR など: `auth = { method = "token", env = "GHCR_TOKEN", user = "<ユーザー名>" }`。トークンサービスが別ホストのレジストリ（Docker Hub など）は `token_hosts` で許可します。
+
 ## 開発
 
 ```powershell
@@ -134,6 +162,8 @@ cargo clippy --workspace --all-targets
 cargo fmt --all
 # GUI（別の workspace）
 cd apps/dm-gui; cargo test; cargo clippy --all-targets
+# 実際の podman / docker と trivy でのビルド・スキャン（手元のみ）
+cargo test -p dm-ops -- --ignored real_image_build
 ```
 
 依存の検査（ルートと GUI の `cargo audit` / `cargo deny`、画面の `npm audit`）は次のスクリプトでまとめて実行します。`cargo install --locked cargo-audit cargo-deny` が必要です。

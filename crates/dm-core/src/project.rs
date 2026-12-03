@@ -6,6 +6,7 @@
 //!   envs/<env>.toml
 //!   forges/<forge-id>.toml
 //!   clouds/<cloud-id>.toml
+//!   registries/<registry-id>.toml
 //!   roles.toml
 //!   apps/<app>/app.toml
 //!   apps/<app>/deploy/<env>.toml
@@ -90,6 +91,7 @@ pub struct Project {
     pub envs: Vec<Env>,
     pub forges: BTreeMap<String, ForgeFile>,
     pub clouds: BTreeMap<String, CloudFile>,
+    pub registries: BTreeMap<String, RegistryFile>,
     /// `roles.toml`（割り当てが無ければロールでの制限はしない）
     pub roles: RolesFile,
     /// ID の順
@@ -180,6 +182,32 @@ impl Project {
             }
         }
         let clouds: BTreeMap<String, CloudFile> = read_dir_tomls(&root, "clouds")?;
+        let registries: BTreeMap<String, RegistryFile> = read_dir_tomls(&root, "registries")?;
+        for (id, r) in &registries {
+            let loc = format!("registries/{id}.toml");
+            if !is_valid_id(id) {
+                issues.push(Issue::error(&loc, format!("レジストリ ID {id:?} は使えません")));
+            }
+            let rest = r.url.strip_prefix("https://").or_else(|| {
+                r.url.strip_prefix("http://").filter(|h| h.starts_with("127.0.0.1:") || h.starts_with("localhost:"))
+            });
+            if rest.is_none_or(|h| h.trim_end_matches('/').contains('/') || h.is_empty()) {
+                issues
+                    .push(Issue::error(&loc, "url は https://<ホスト> にしてください（http は手元のレジストリだけ）"));
+            }
+            match r.auth.get("method").and_then(|m| m.as_str()).unwrap_or("none") {
+                "none" | "token" => {}
+                "ecr" | "acr"
+                    if r.auth.get("cloud").and_then(|c| c.as_str()).is_some_and(|c| clouds.contains_key(c)) => {}
+                "ecr" | "acr" => {
+                    issues.push(Issue::error(&loc, "auth.cloud に clouds/ のクラウド ID を指定してください"))
+                }
+                other => issues.push(Issue::error(
+                    &loc,
+                    format!("auth.method {other:?} は使えません（ecr / acr / token / none）"),
+                )),
+            }
+        }
         let roles: RolesFile = read_optional_toml(&root, "roles.toml")?.unwrap_or_default();
 
         // App
@@ -189,10 +217,10 @@ impl Project {
             if !dir.join("app.toml").is_file() {
                 continue;
             }
-            apps.push(load_app(&root, &id, &dir, &env_ids, &forges, &mut issues)?);
+            apps.push(load_app(&root, &id, &dir, &env_ids, &forges, &registries, &mut issues)?);
         }
 
-        Ok(Project { root, def, envs, forges, clouds, roles, apps, issues })
+        Ok(Project { root, def, envs, forges, clouds, registries, roles, apps, issues })
     }
 }
 
@@ -202,6 +230,7 @@ fn load_app(
     dir: &Path,
     env_ids: &[String],
     forges: &BTreeMap<String, ForgeFile>,
+    registries: &BTreeMap<String, RegistryFile>,
     issues: &mut Vec<Issue>,
 ) -> Result<App> {
     let rel = format!("apps/{id}");
@@ -265,12 +294,65 @@ fn load_app(
         }
     }
 
+    // イメージ
+    let mut image_ids = BTreeSet::new();
+    for im in &def.images {
+        let loc = format!("{rel}/app.toml#image.{}", im.id);
+        if !is_valid_id(&im.id) || !image_ids.insert(im.id.clone()) {
+            issues.push(Issue::error(&loc, format!("イメージ ID {:?} が使えないか重複しています", im.id)));
+        }
+        if !repo_ids.contains(&im.repo) {
+            issues.push(Issue::error(&loc, format!("repo {} はこの App にありません", im.repo)));
+        }
+        if !registries.contains_key(&im.registry) {
+            issues.push(Issue::error(
+                &loc,
+                format!("レジストリ {} がありません（registries/{}.toml）", im.registry, im.registry),
+            ));
+        }
+        let repo_ok = im.repository.split('/').all(|p| {
+            !p.is_empty()
+                && p.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-'))
+        });
+        if !repo_ok {
+            issues.push(Issue::error(
+                &loc,
+                format!("repository {:?} は使えません（英小文字・数字・._-、/ 区切り）", im.repository),
+            ));
+        }
+        for p in [&im.dockerfile, &im.context].into_iter().flatten() {
+            if Path::new(p).is_absolute() || p.split(['/', '\\']).any(|x| x == "..") {
+                issues.push(Issue::error(&loc, format!("{p:?} はリポジトリ内の相対パスにしてください")));
+            }
+        }
+        if let Some(f) = &im.fail_on
+            && f != "none"
+            && crate::finding::Severity::parse(f).is_none()
+        {
+            issues.push(Issue::error(
+                &loc,
+                format!("fail_on {f:?} は使えません（critical / high / medium / low / none）"),
+            ));
+        }
+    }
+
     // Deployment
     let deploys: BTreeMap<String, DeployFile> = read_dir_tomls(dir, "deploy").map_err(|e| prefix_err(&rel, e))?;
     for (env, d) in &deploys {
         let loc = format!("{rel}/deploy/{env}.toml");
         if !envs.contains(env) {
             issues.push(Issue::error(&loc, format!("環境 {env} はこの App の envs にありません")));
+        }
+        if let Some(it) = &d.image {
+            if !image_ids.contains(&it.image) {
+                issues
+                    .push(Issue::error(&loc, format!("image.image {} はこの App の [[image]] にありません", it.image)));
+            }
+            for t in &it.tags {
+                if t.is_empty() || !t.chars().all(|c| c.is_ascii_alphanumeric() || "._-{}".contains(c)) {
+                    issues.push(Issue::error(&loc, format!("image.tags の {t:?} は使えません")));
+                }
+            }
         }
         let Some(t) = &d.target else { continue };
         match def.repos.iter().find(|r| r.id == t.repo) {

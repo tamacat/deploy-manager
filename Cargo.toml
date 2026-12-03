@@ -12,6 +12,7 @@ members = [
     "crates/dm-update",
     "crates/dm-http",
     "crates/dm-cloud",
+    "crates/dm-oci",
     "crates/dm-ops",
     "apps/dm-cli",
     "apps/dm-mcp",
@@ -41,6 +42,7 @@ dm-forge = { path = "crates/dm-forge" }
 dm-update = { path = "crates/dm-update" }
 dm-http = { path = "crates/dm-http" }
 dm-cloud = { path = "crates/dm-cloud" }
+dm-oci = { path = "crates/dm-oci" }
 dm-ops = { path = "crates/dm-ops" }
 
 [profile.release]

@@ -12,6 +12,7 @@
 
 mod auth;
 mod change;
+mod image;
 mod ops;
 mod schema;
 

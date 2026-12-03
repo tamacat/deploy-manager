@@ -170,6 +170,11 @@ pub struct Client {
 impl Client {
     /// 通信してよいホストを指定して作る。
     pub fn new(allowed_hosts: impl IntoIterator<Item = String>) -> Client {
+        Client::with_timeout(allowed_hosts, Duration::from_secs(120))
+    }
+
+    /// 全体のタイムアウトを指定して作る（レジストリへの大きなアップロードなど）。
+    pub fn with_timeout(allowed_hosts: impl IntoIterator<Item = String>, timeout: Duration) -> Client {
         let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -177,7 +182,7 @@ impl Client {
             .user_agent(USER_AGENT)
             .tls_config(tls)
             .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_global(Some(Duration::from_secs(120)))
+            .timeout_global(Some(timeout))
             .build();
         Client { agent: config.new_agent(), allowed: allowed_hosts.into_iter().collect() }
     }
@@ -266,9 +271,42 @@ pub fn base64(data: &[u8]) -> String {
     out
 }
 
+/// base64（標準のアルファベット。`=` の有無は問わない）を読む。不正な文字があれば None。
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.trim().trim_end_matches('=').bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_round_trip() {
+        for s in ["", "f", "fo", "foo", "AWS:pass-word"] {
+            assert_eq!(base64_decode(&base64(s.as_bytes())).unwrap(), s.as_bytes());
+        }
+        assert_eq!(base64_decode("QVdTOng="), Some(b"AWS:x".to_vec()));
+        assert_eq!(base64_decode("@@"), None);
+    }
 
     #[test]
     fn parses_and_checks_hosts() {

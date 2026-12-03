@@ -52,6 +52,25 @@ export function time(iso) {
 
 export const short = (sha) => (sha ? String(sha).slice(0, 10) : '—');
 
+/** `sha256:<hex>` を短く表す */
+export const shortDigest = (d) => (d ? `${String(d).replace(/^sha256:/, '').slice(0, 12)}` : '—');
+
+/** バイト数を読みやすく表す */
+export function bytes(n) {
+  if (n == null) return '—';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${i ? v.toFixed(1) : v} ${units[i]}`;
+}
+
+/** 深刻度の並び（高い順） */
+export const severities = ['critical', 'high', 'medium', 'low', 'unknown'];
+
 export const actor = (a) => (a ? `${a.id}${a.kind && a.kind !== 'human' ? `（${a.kind}）` : ''}` : '—');
 
 export function count(n, unit = '件') {

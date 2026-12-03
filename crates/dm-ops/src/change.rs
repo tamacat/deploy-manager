@@ -1,7 +1,7 @@
 //! 変更の提案・検証・承認・反映（P1。docs/design.md 3.2、5.5、5.6、9.3）。
 //!
 //! ```text
-//! change.propose ─▶ change.validate ─▶ change.approve（人・署名付きコミット）─▶ publish.run（git push）─▶ change.verify
+//! change.propose ─▶ change.validate ─▶ change.approve（人・署名付きコミット）─▶ publish.run（git push / イメージ）─▶ change.verify
 //! ```
 //!
 //! 管理リポジトリ（プロジェクトのルート）に次を記録し、操作ごとにコミットする。
@@ -531,6 +531,29 @@ fn change_validate(ctx: &Context, input: &Value) -> Result<Value> {
         notes.push("対象の脆弱性は解消していません（バージョン更新のみ）".into());
     }
 
+    // コンテナイメージ（docs/adr/0011）: ビルドして digest を決め、trivy でスキャンする
+    let mut images = Vec::new();
+    for im in crate::image::images_for(app, &cr) {
+        match crate::image::build_and_scan(ctx, app, &cr, im, &work_root(ctx, &p, &cr.id).join("images")) {
+            Ok(b) => {
+                if !b.blocking.is_empty() {
+                    failed = true;
+                    notes.push(format!(
+                        "イメージ {} に修正版のある脆弱性が {} 件あります（fail_on 以上）: {}",
+                        im.id,
+                        b.blocking.len(),
+                        b.blocking.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+                    ));
+                }
+                images.push(b);
+            }
+            Err(e) => {
+                failed = true;
+                notes.push(format!("イメージ {} のビルド・スキャンに失敗しました: {}", im.id, e.message));
+            }
+        }
+    }
+
     cr.validation = Some(Validation {
         at: scan.scanned_at.clone(),
         outcome: if failed { "failed" } else { "passed" }.into(),
@@ -538,6 +561,7 @@ fn change_validate(ctx: &Context, input: &Value) -> Result<Value> {
         remaining: remaining.clone(),
         introduced: introduced.iter().map(|f| f.title.clone()).collect(),
         notes: notes.clone(),
+        images: images.clone(),
     });
     if cr.state == State::Approved {
         cr.transition(State::Validated, &ctx.actor, Some("再検証したため、承認をやり直します".into()))?;
@@ -559,7 +583,7 @@ fn change_validate(ctx: &Context, input: &Value) -> Result<Value> {
             env: None,
             op: "change.validate",
             result: cr.state.as_str(),
-            evidence: json!({ "resolved": resolved.len(), "remaining": remaining.len(), "introduced": introduced.len(), "tool": scan.tool, "tool_verified": scan.tool_verified }),
+            evidence: json!({ "resolved": resolved.len(), "remaining": remaining.len(), "introduced": introduced.len(), "tool": scan.tool, "tool_verified": scan.tool_verified, "images": images.iter().map(|b| json!({ "image": b.image, "digest": b.digest, "vulnerabilities": b.vulnerabilities, "blocking": b.blocking.len() })).collect::<Vec<_>>() }),
         },
         &[],
         false,
@@ -569,6 +593,7 @@ fn change_validate(ctx: &Context, input: &Value) -> Result<Value> {
         "state": cr.state,
         "validation": to_value(&cr.validation),
         "components": scan.inventory.len(),
+        "images": images,
         "management_commit": commit,
     }))
 }
@@ -1003,8 +1028,13 @@ fn gates(
     if ctx.channel == Channel::Mcp && env_def.def.production {
         blockers.push(format!("{env} は本番環境です。AI（MCP）からは反映できません"));
     }
-    match app.deploys.get(env).and_then(|d| d.target.as_ref()) {
-        None => blockers.push(format!("apps/{}/deploy/{env}.toml に [target] がありません", app.id)),
+    let deploy = app.deploys.get(env);
+    if let Some(it) = deploy.and_then(|d| d.image.as_ref()) {
+        blockers.extend(crate::image::blockers(p, app, cr, env, it));
+    }
+    match deploy.and_then(|d| d.target.as_ref()) {
+        None if deploy.is_some_and(|d| d.image.is_some()) => {}
+        None => blockers.push(format!("apps/{}/deploy/{env}.toml に [target] も [image] もありません", app.id)),
         Some(t) if t.mode == PublishMode::PullRequest => {
             match target_of(p, app, &t.repo, t.remote.as_deref()) {
                 Ok(tg) if !p.forges.get(&tg.forge).is_some_and(|f| dm_forge::api::supports_pull_requests(f.kind)) => {
@@ -1240,88 +1270,53 @@ fn publish_run(ctx: &Context, input: &Value) -> Result<Value> {
         return Err(Error::denied(format!("{env} へは反映できません: {}", g.blockers.join(" / "))));
     }
     let head = workdir_head(&tool, &cr)?;
-    let target =
-        app.deploys.get(env).and_then(|d| d.target.clone()).ok_or_else(|| Error::invalid("[target] がありません"))?;
-    let tg = target_of(&p, app, &target.repo, target.remote.as_deref())?;
-    let (remote, url) = (tg.remote.clone(), tg.url.clone());
-    let (push_tool, git_config) = git_for(ctx, &p, &tg.forge);
-    let workdir = PathBuf::from(&cr.workdir);
-    let mut pr_branches: Option<(String, String)> = None;
+    let deploy = app.deploys.get(env).cloned().unwrap_or_default();
 
-    let (git_ref, refspec, release) = match target.mode {
-        PublishMode::Branch | PublishMode::Mirror => {
-            let branch = target.branch.clone().ok_or_else(|| {
-                Error::invalid(format!("apps/{}/deploy/{env}.toml の [target] に branch がありません", app.id))
-            })?;
-            if !valid_ref_name(&branch) {
-                return Err(Error::invalid(format!("ブランチ名 {branch:?} は使えません")));
-            }
-            let r = format!("refs/heads/{branch}");
-            (r.clone(), format!("{head}:{r}"), format!("{branch}@{}", &head[..head.len().min(12)]))
-        }
-        PublishMode::Tag => {
-            let pattern = target.tag_pattern.clone().unwrap_or_else(|| "{app}/{date}-{seq}".into());
-            let mut tag = None;
-            for seq in 1..=999 {
-                let t = render_tag(&pattern, &app.id, env, &cr.id, seq);
-                if !valid_ref_name(&t) {
-                    return Err(Error::invalid(format!("タグ名 {t:?} は使えません（tag_pattern を確認してください）")));
-                }
-                let exists_remote =
-                    dm_git::ls_remote_with(&push_tool, &url, &format!("refs/tags/{t}"), &git_config)?.is_some();
-                let exists_local = dm_git::rev_parse(&tool, &workdir, &format!("refs/tags/{t}")).is_ok();
-                if !exists_remote && !exists_local {
-                    tag = Some(t);
-                    break;
-                }
-                if !pattern.contains("{seq}") {
-                    return Err(Error::invalid(format!(
-                        "タグ {t} は既にあります（tag_pattern に {{seq}} を入れてください）"
-                    )));
-                }
-            }
-            let t = tag.ok_or_else(|| Error::invalid("空いているタグ名が見つかりません"))?;
-            dm_git::create_tag(&tool, &workdir, &t, &head, &format!("{} {} → {env}\n\n{}", app.id, cr.id, cr.title))?;
-            let r = format!("refs/tags/{t}");
-            (r.clone(), format!("{r}:{r}"), t)
-        }
-        PublishMode::PullRequest => {
-            let branch = target.branch.clone().unwrap_or_default();
-            let source = format!("dm/{}/{env}", cr.id);
-            if !valid_ref_name(&branch) || !valid_ref_name(&source) {
-                return Err(Error::invalid(format!("ブランチ名 {branch:?} は使えません")));
-            }
-            pr_branches = Some((source.clone(), branch.clone()));
-            (format!("refs/heads/{branch}"), format!("{head}:refs/heads/{source}"), String::new())
-        }
+    // イメージを先に反映する（git の反映先の CD がイメージを参照するため）
+    let image = match &deploy.image {
+        Some(t) => Some(crate::image::publish(ctx, &p, app, &cr, env, t)?),
+        None => None,
     };
-
-    dm_git::push_with(&push_tool, &workdir, &url, &refspec, &git_config)?;
-    let mut release = release;
-    let mut pull_request = None;
-    if let Some((source, branch)) = &pr_branches {
-        let title = format!("[dm] {} {} → {env}: {}", app.id, cr.id, cr.title);
-        let pr = create_pr(ctx, &p, &tg, source, branch, &title, &pr_body(&cr, Some(env))).map_err(|e| {
-            Error::tool(format!("ブランチ {source} は push しましたが、PR を作れませんでした: {}", e.message))
-        })?;
-        release = pr.url.clone();
-        pull_request = Some(pr);
+    let git = match deploy.target.clone() {
+        Some(target) => Some(publish_git(ctx, &tool, &p, app, &cr, env, &head, target).map_err(|e| match &image {
+            Some(i) => Error::new(
+                e.kind,
+                format!(
+                    "イメージ（{}@{}）は反映しましたが、git の反映に失敗しました: {}",
+                    i.repository, i.digest, e.message
+                ),
+            ),
+            None => e,
+        })?),
+        None => None,
+    };
+    if git.is_none() && image.is_none() {
+        return Err(Error::invalid(format!("apps/{}/deploy/{env}.toml に [target] も [image] もありません", app.id)));
     }
 
     // 以降はリモートへの反映後。記録に失敗しても push は取り消さない（エラーで知らせる）
+    let release = match (&git, &image) {
+        (Some(g), _) => g.release.clone(),
+        (None, Some(i)) => {
+            format!("{}:{}@{}", i.repository, i.tags.first().map(String::as_str).unwrap_or(""), i.digest)
+        }
+        (None, None) => String::new(),
+    };
     let record = PublishRecord {
         env: env.into(),
         at: dm_core::time::now_utc(),
         actor: ctx.actor.clone(),
-        repo: target.repo.clone(),
-        remote: remote.clone(),
-        url: dm_forge::redact_url(&url),
-        git_ref: git_ref.clone(),
+        repo: git.as_ref().map(|g| g.repo.clone()).unwrap_or_default(),
+        remote: git.as_ref().map(|g| g.remote.clone()).unwrap_or_default(),
+        url: git.as_ref().map(|g| g.url.clone()).unwrap_or_default(),
+        git_ref: git.as_ref().map(|g| g.git_ref.clone()).unwrap_or_default(),
         commit: head.clone(),
         release: release.clone(),
+        image: image.clone(),
         verified: false,
-        pull_request: pull_request.clone(),
+        pull_request: git.as_ref().and_then(|g| g.pull_request.clone()),
     };
+    let pull_request = record.pull_request.clone();
     cr.publishes.push(record.clone());
     cr.transition(State::Published, &ctx.actor, Some(format!("{env}: {release}")))?;
 
@@ -1346,17 +1341,18 @@ fn publish_run(ctx: &Context, input: &Value) -> Result<Value> {
             env: Some(env),
             op: "publish.run",
             result: "published",
-            evidence: json!({ "repo": target.repo, "remote": remote, "url": record.url, "ref": git_ref, "commit": head, "release": release, "approvals": g.approvals, "fixes": fixes, "sbom": sbom_dst.is_file() }),
+            evidence: json!({ "repo": record.repo, "remote": record.remote, "url": record.url, "ref": record.git_ref, "commit": head, "release": release, "image": image, "approvals": g.approvals, "fixes": fixes, "sbom": sbom_dst.is_file() }),
         },
         &extra,
         false,
     )
-    .map_err(|e| Error::io(format!("push は完了しましたが、記録のコミットに失敗しました: {}", e.message)))?;
+    .map_err(|e| Error::io(format!("反映は完了しましたが、記録のコミットに失敗しました: {}", e.message)))?;
     Ok(json!({
         "change": cr.id,
         "env": env,
         "state": cr.state,
-        "pushed": { "remote": remote, "url": record.url, "ref": git_ref, "commit": head },
+        "pushed": git.as_ref().map(|g| json!({ "remote": g.remote, "url": g.url, "ref": g.git_ref, "commit": head })),
+        "image": image,
         "release": release,
         "pull_request": pull_request,
         "management_commit": commit,
@@ -1368,6 +1364,97 @@ fn publish_run(ctx: &Context, input: &Value) -> Result<Value> {
     }))
 }
 
+/// git への反映の結果。
+struct GitPublished {
+    repo: String,
+    remote: String,
+    /// 表示用（資格情報を伏せたもの）
+    url: String,
+    git_ref: String,
+    release: String,
+    pull_request: Option<PullRequestRef>,
+}
+
+/// git の反映先へ push する（branch / mirror / tag / pull-request）。
+#[allow(clippy::too_many_arguments)]
+fn publish_git(
+    ctx: &Context,
+    tool: &dm_exec::Tool,
+    p: &Project,
+    app: &App,
+    cr: &ChangeRequest,
+    env: &str,
+    head: &str,
+    target: dm_core::model::PublishTarget,
+) -> Result<GitPublished> {
+    let tg = target_of(p, app, &target.repo, target.remote.as_deref())?;
+    let (remote, url) = (tg.remote.clone(), tg.url.clone());
+    let (push_tool, git_config) = git_for(ctx, p, &tg.forge);
+    let workdir = PathBuf::from(&cr.workdir);
+    let mut pr_branches: Option<(String, String)> = None;
+
+    let (git_ref, refspec, release) = match target.mode {
+        PublishMode::Branch | PublishMode::Mirror => {
+            let branch = target.branch.clone().ok_or_else(|| {
+                Error::invalid(format!("apps/{}/deploy/{env}.toml の [target] に branch がありません", app.id))
+            })?;
+            if !valid_ref_name(&branch) {
+                return Err(Error::invalid(format!("ブランチ名 {branch:?} は使えません")));
+            }
+            let r = format!("refs/heads/{branch}");
+            (r.clone(), format!("{head}:{r}"), format!("{branch}@{}", &head[..head.len().min(12)]))
+        }
+        PublishMode::Tag => {
+            let pattern = target.tag_pattern.clone().unwrap_or_else(|| "{app}/{date}-{seq}".into());
+            let mut tag = None;
+            for seq in 1..=999 {
+                let t = render_tag(&pattern, &app.id, env, &cr.id, seq);
+                if !valid_ref_name(&t) {
+                    return Err(Error::invalid(format!("タグ名 {t:?} は使えません（tag_pattern を確認してください）")));
+                }
+                let exists_remote =
+                    dm_git::ls_remote_with(&push_tool, &url, &format!("refs/tags/{t}"), &git_config)?.is_some();
+                let exists_local = dm_git::rev_parse(tool, &workdir, &format!("refs/tags/{t}")).is_ok();
+                if !exists_remote && !exists_local {
+                    tag = Some(t);
+                    break;
+                }
+                if !pattern.contains("{seq}") {
+                    return Err(Error::invalid(format!(
+                        "タグ {t} は既にあります（tag_pattern に {{seq}} を入れてください）"
+                    )));
+                }
+            }
+            let t = tag.ok_or_else(|| Error::invalid("空いているタグ名が見つかりません"))?;
+            dm_git::create_tag(tool, &workdir, &t, head, &format!("{} {} → {env}\n\n{}", app.id, cr.id, cr.title))?;
+            let r = format!("refs/tags/{t}");
+            (r.clone(), format!("{r}:{r}"), t)
+        }
+        PublishMode::PullRequest => {
+            let branch = target.branch.clone().unwrap_or_default();
+            let source = format!("dm/{}/{env}", cr.id);
+            if !valid_ref_name(&branch) || !valid_ref_name(&source) {
+                return Err(Error::invalid(format!("ブランチ名 {branch:?} は使えません")));
+            }
+            pr_branches = Some((source.clone(), branch.clone()));
+            (format!("refs/heads/{branch}"), format!("{head}:refs/heads/{source}"), String::new())
+        }
+    };
+
+    dm_git::push_with(&push_tool, &workdir, &url, &refspec, &git_config)?;
+    let mut release = release;
+    let mut pull_request = None;
+    if let Some((source, branch)) = &pr_branches {
+        let title = format!("[dm] {} {} → {env}: {}", app.id, cr.id, cr.title);
+        let pr = create_pr(ctx, p, &tg, source, branch, &title, &pr_body(cr, Some(env))).map_err(|e| {
+            Error::tool(format!("ブランチ {source} は push しましたが、PR を作れませんでした: {}", e.message))
+        })?;
+        release = pr.url.clone();
+        pull_request = Some(pr);
+    }
+    Ok(GitPublished { repo: target.repo, remote, url: dm_forge::redact_url(&url), git_ref, release, pull_request })
+}
+
 fn change_verify(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let app = p.app(req(input, "app")?)?;
@@ -1377,32 +1464,44 @@ fn change_verify(ctx: &Context, input: &Value) -> Result<Value> {
     let mut changed = false;
     for rec in cr.publishes.iter_mut() {
         if rec.verified {
-            results.push(json!({ "env": rec.env, "ref": rec.git_ref, "verified": true }));
+            results.push(json!({ "env": rec.env, "ref": rec.git_ref, "image": rec.image.as_ref().map(|i| &i.digest), "verified": true }));
             continue;
+        }
+        let mut result = json!({ "env": rec.env });
+        let mut ok = true;
+        // イメージ: タグが記録した digest を指していること
+        if let Some(img) = &rec.image {
+            let (img_ok, tags) = crate::image::verify(ctx, &p, app, img)?;
+            ok &= img_ok;
+            result["image"] =
+                json!({ "repository": img.repository, "digest": img.digest, "tags": tags, "verified": img_ok });
         }
         if let Some(prr) = rec.pull_request.clone() {
             // PR 経由: PR がマージされたら反映済み
             let pr = fetch_pr(ctx, &p, &prr)?;
-            let ok = pr.state == dm_forge::api::PrState::Merged;
-            if ok {
-                rec.verified = true;
-                if let Some(r) = rec.pull_request.as_mut() {
-                    r.merge_commit = pr.merge_commit.clone();
-                }
-                changed = true;
+            let merged = pr.state == dm_forge::api::PrState::Merged;
+            ok &= merged;
+            if merged && let Some(r) = rec.pull_request.as_mut() {
+                r.merge_commit = pr.merge_commit.clone();
             }
-            results.push(json!({ "env": rec.env, "pull_request": prr.url, "state": pr.state, "merge_commit": pr.merge_commit, "verified": ok }));
-            continue;
+            result["pull_request"] = json!(prr.url);
+            result["state"] = to_value(&pr.state);
+            result["merge_commit"] = json!(pr.merge_commit);
+        } else if !rec.git_ref.is_empty() {
+            let tg = target_of(&p, app, &rec.repo, Some(&rec.remote))?;
+            let (git, config) = git_for(ctx, &p, &tg.forge);
+            let remote_commit = dm_git::ls_remote_with(&git, &tg.url, &rec.git_ref, &config)?;
+            ok &= remote_commit.as_deref() == Some(rec.commit.as_str());
+            result["ref"] = json!(rec.git_ref);
+            result["expected"] = json!(rec.commit);
+            result["remote"] = json!(remote_commit);
         }
-        let tg = target_of(&p, app, &rec.repo, Some(&rec.remote))?;
-        let (git, config) = git_for(ctx, &p, &tg.forge);
-        let remote_commit = dm_git::ls_remote_with(&git, &tg.url, &rec.git_ref, &config)?;
-        let ok = remote_commit.as_deref() == Some(rec.commit.as_str());
         if ok {
             rec.verified = true;
             changed = true;
         }
-        results.push(json!({ "env": rec.env, "ref": rec.git_ref, "expected": rec.commit, "remote": remote_commit, "verified": ok }));
+        result["verified"] = json!(ok);
+        results.push(result);
     }
     let all_envs = app.envs.iter().all(|e| cr.publishes.iter().any(|r| &r.env == e && r.verified));
     if all_envs && cr.state == State::Published {

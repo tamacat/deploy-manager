@@ -4,7 +4,7 @@
   import Loader from '../components/Loader.svelte';
   import Modal from '../components/Modal.svelte';
   import Tabs from '../components/Tabs.svelte';
-  import { actor, short, stateLabel, stateTone, time } from '../lib/format.js';
+  import { actor, bytes, severities, short, shortDigest, stateLabel, stateTone, time } from '../lib/format.js';
   import { act, call, go, ui } from '../lib/state.svelte.js';
 
   let { app, id } = $props();
@@ -58,7 +58,17 @@
   function openPublish(d, gate) {
     const env = d.envs.find((e) => e.id === gate.env) ?? { id: gate.env };
     const dep = d.appInfo.deployments.find((x) => x.env === gate.env);
-    publish = { env: gate.env, envInfo: env, target: dep?.target, gate, head: d.cr.head_commit };
+    const image = dep?.image ? d.appInfo.images.find((i) => i.id === dep.image.image) : null;
+    const built = image ? d.cr.validation?.images?.find((b) => b.image === image.id) : null;
+    const promoted = image ? d.cr.publishes.find((p) => p.image?.image === image.id) : null;
+    publish = {
+      env: gate.env,
+      envInfo: env,
+      target: dep?.target,
+      image: dep?.image ? { ...dep.image, def: image, digest: built?.digest, promoted } : null,
+      gate,
+      head: d.cr.head_commit,
+    };
     confirmText = '';
     publishOpen = true;
   }
@@ -149,6 +159,11 @@
                   <Badge tone={pub.verified ? 'ok' : 'accent'}>{pub.verified ? '確認済み' : '反映済み'}</Badge>
                 </div>
                 <div class="small mono ellipsis" title={pub.release ?? pub.git_ref}>{pub.release ?? pub.git_ref}</div>
+                {#if pub.image}
+                  <div class="small mono ellipsis" title="{pub.image.repository}@{pub.image.digest}">
+                    {pub.image.tags.join(', ')} @{shortDigest(pub.image.digest)}{pub.image.pushed ? '' : '（タグのみ）'}
+                  </div>
+                {/if}
                 <div class="small muted">{time(pub.at)} · {actor(pub.actor)}</div>
               {:else if g.ready}
                 <button class="primary small" disabled={!!busy} onclick={() => openPublish(d, g)}>{g.env} へ反映</button>
@@ -210,6 +225,35 @@
               {/if}
             </div>
           </section>
+          {#if v.images?.length}
+            <section class="card">
+              <header><h2>イメージ</h2><span class="muted small">検証でビルドし、この digest を全環境へ反映します</span></header>
+              <div class="flush">
+                <table>
+                  <thead><tr><th>イメージ</th><th>digest</th><th>大きさ</th><th>脆弱性（trivy）</th><th>判定</th></tr></thead>
+                  <tbody>
+                    {#each v.images as b (b.image)}
+                      <tr>
+                        <td class="mono">{b.image}</td>
+                        <td class="mono small selectable" title={b.digest}>{shortDigest(b.digest)}</td>
+                        <td class="small">{bytes(b.size)}</td>
+                        <td class="small">
+                          {#each severities.filter((s) => b.vulnerabilities?.[s]) as s (s)}
+                            <span class="sev-count">{s} {b.vulnerabilities[s]}</span>
+                          {:else}<span class="muted">なし</span>{/each}
+                        </td>
+                        <td>
+                          {#if b.blocking?.length}
+                            <Badge tone="bad" title={b.blocking.join('\n')}>修正版のある脆弱性 {b.blocking.length} 件</Badge>
+                          {:else}<Badge tone="ok">通過</Badge>{/if}
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          {/if}
         {/if}
         {#if cr.findings.length}
           <section class="card">
@@ -329,6 +373,17 @@
         <dl class="props">
           <dt>環境</dt><dd>{publish.envInfo.name ?? publish.env}（{publish.env}）{#if publish.envInfo.production} <Badge tone="warn">本番</Badge>{/if}</dd>
           <dt>コミット</dt><dd class="mono">{publish.head}</dd>
+          {#if publish.image}
+            <dt>イメージ</dt>
+            <dd>
+              <span class="mono">{publish.image.def?.repository ?? publish.image.image}</span>
+              <span class="mono small"> @{shortDigest(publish.image.digest)}</span>
+              <div class="small muted">
+                {publish.image.promoted ? `${publish.image.promoted.env} と同じ digest にタグを付けます` : 'レジストリへ送ります'}
+                （タグ: <span class="mono">{(publish.image.tags?.length ? publish.image.tags : ['{env}']).join(', ')}</span>）
+              </div>
+            </dd>
+          {/if}
           {#if publish.target}
             <dt>反映先</dt><dd>{publish.target.repo}{publish.target.remote ? `（${publish.target.remote}）` : ''}</dd>
             <dt>方式</dt>
@@ -340,7 +395,7 @@
           {/if}
           <dt>承認</dt><dd>{publish.gate.approvals} / {publish.gate.required_approvals}</dd>
         </dl>
-        <p class="m0 small warn-text">反映先リモートへ push します。push の後は CD が動きます。取り消すには別の変更が必要です。</p>
+        <p class="m0 small warn-text">反映先{publish.image ? '（レジストリ・リモート）' : 'リモート'}へ push します。push の後は CD が動きます。取り消すには別の変更が必要です。</p>
         {#if publish.envInfo.production}
           <label class="field">確認のため環境 ID「{publish.env}」を入力してください
             <input bind:value={confirmText} autocomplete="off" />
@@ -357,6 +412,11 @@
 </Loader>
 
 <style>
+  .sev-count {
+    display: inline-block;
+    margin-right: 8px;
+    white-space: nowrap;
+  }
   .crumbs {
     margin-bottom: -8px;
   }

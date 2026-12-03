@@ -110,6 +110,25 @@ pub struct CloudFile {
     pub settings: toml::Table,
 }
 
+/// `registries/<registry-id>.toml`（コンテナレジストリ。docs/adr/0011）
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct RegistryFile {
+    pub description: Option<String>,
+    /// `https://<host>`（例: `https://123456789012.dkr.ecr.ap-northeast-1.amazonaws.com`）
+    pub url: String,
+    /// トークンサービスがレジストリと別のホストにある場合に許可するホスト（Docker Hub の `auth.docker.io` など）
+    #[serde(default)]
+    pub token_hosts: Vec<String>,
+    /// 認証の設定。`method` は次のいずれか
+    /// - `ecr`（`cloud` = AWS のクラウド ID、`role`、`region`）: ECR の認可トークン
+    /// - `acr`（`cloud` = Azure のクラウド ID）: Entra ID のトークンを ACR のトークンに交換する
+    /// - `token`（`env` = トークンを入れた環境変数名、`user`）: PAT など（GHCR など）
+    /// - `none`: 認証なし
+    #[serde(default)]
+    pub auth: toml::Table,
+}
+
 /// リポジトリの役割（docs/design.md 5.2）。
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -200,6 +219,28 @@ pub struct AppFile {
     pub envs: Option<Vec<String>>,
     #[serde(rename = "repo", default)]
     pub repos: Vec<RepoDef>,
+    /// コンテナイメージ（docs/adr/0011）
+    #[serde(rename = "image", default)]
+    pub images: Vec<ImageDef>,
+}
+
+/// `apps/<app>/app.toml` の `[[image]]`。提案の検証でビルド・スキャンし、反映でレジストリへ送る。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ImageDef {
+    pub id: String,
+    /// ビルドするリポジトリ（同じ App の `[[repo]]` の id）
+    pub repo: String,
+    /// リポジトリからの相対パス（既定: `Dockerfile`）
+    pub dockerfile: Option<String>,
+    /// ビルドのコンテキスト（リポジトリからの相対パス。既定: `.`）
+    pub context: Option<String>,
+    /// 送り先のレジストリ（`registries/<id>.toml`）
+    pub registry: String,
+    /// レジストリ上のリポジトリ名（例: `billing/web-api`）
+    pub repository: String,
+    /// 修正版のある脆弱性がこの深刻度以上なら検証を失敗にする（既定: `critical`。`none` で失敗にしない）
+    pub fail_on: Option<String>,
 }
 
 /// publish の方式（docs/design.md 5.5）。
@@ -227,6 +268,17 @@ pub struct PublishTarget {
     pub tag_pattern: Option<String>,
 }
 
+/// Deployment のイメージの反映先（`[image]`）。digest は環境の間で変えない（タグだけを付ける）。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ImageTarget {
+    /// `[[image]]` の id
+    pub image: String,
+    /// 付けるタグの形（既定: `["{env}"]`）。`{env}` `{app}` `{cr}` `{date}` `{commit}`（先頭 12 文字）を使える
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
 /// `apps/<app>/deploy/<env>.toml`
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
@@ -234,7 +286,10 @@ pub struct DeployFile {
     pub description: Option<String>,
     /// 使う設定 overlay（`config/overlays/<name>`）。省略時は環境名
     pub overlay: Option<String>,
+    /// git の反映先
     pub target: Option<PublishTarget>,
+    /// イメージの反映先（`target` と両方あるときは、イメージを先に反映する）
+    pub image: Option<ImageTarget>,
 }
 
 /// 設定キーの属性（`apps/<app>/config.schema.toml` の `[keys."<pattern>"]`）。

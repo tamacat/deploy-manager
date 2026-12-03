@@ -99,6 +99,44 @@ pub struct Validation {
     pub introduced: Vec<String>,
     #[serde(default)]
     pub notes: Vec<String>,
+    /// ビルドしたイメージ（`[[image]]` があるとき）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageBuild>,
+}
+
+/// 検証でビルド・スキャンしたイメージ。
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ImageBuild {
+    /// `[[image]]` の id
+    pub image: String,
+    /// マニフェストの digest（反映ではこの digest をそのまま送り、環境の間で変えない）
+    pub digest: String,
+    /// 圧縮後の大きさ（バイト）
+    pub size: u64,
+    /// OCI のアーカイブ（ワークスペースの state 配下。手元の情報）
+    pub archive: String,
+    /// ビルドに使ったツール（`podman` / `docker`）
+    pub engine: String,
+    /// 深刻度 → 件数（trivy）
+    #[serde(default)]
+    pub vulnerabilities: std::collections::BTreeMap<String, u32>,
+    /// 検証を失敗にした脆弱性（修正版があり、`fail_on` 以上のもの）
+    #[serde(default)]
+    pub blocking: Vec<String>,
+}
+
+/// 反映したイメージ。
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ImageRecord {
+    pub image: String,
+    pub registry: String,
+    /// `<host>/<repository>`
+    pub repository: String,
+    pub digest: String,
+    pub tags: Vec<String>,
+    /// この反映で blob を送ったか（false = 既にあった digest にタグを付けただけ）
+    #[serde(default)]
+    pub pushed: bool,
 }
 
 /// 環境への publish 1 件。
@@ -107,13 +145,21 @@ pub struct PublishRecord {
     pub env: String,
     pub at: String,
     pub actor: Actor,
+    /// git の反映先（イメージだけの反映では空）
+    #[serde(default)]
     pub repo: String,
+    #[serde(default)]
     pub remote: String,
+    #[serde(default)]
     pub url: String,
     /// push した ref（`refs/heads/env/stage`、`refs/tags/...`）
+    #[serde(default)]
     pub git_ref: String,
     pub commit: String,
     pub release: String,
+    /// 反映したイメージ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageRecord>,
     #[serde(default)]
     pub verified: bool,
     /// `mode = "pull-request"` で作った PR

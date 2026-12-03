@@ -33,14 +33,22 @@ pub struct Reply {
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
+    pub headers: Vec<(String, String)>,
 }
 
 impl Reply {
     pub fn json(status: u16, v: &serde_json::Value) -> Reply {
-        Reply { status, content_type: "application/json".into(), body: serde_json::to_vec(v).unwrap_or_default() }
+        Reply::bytes(status, "application/json", serde_json::to_vec(v).unwrap_or_default())
     }
     pub fn text(status: u16, s: &str) -> Reply {
-        Reply { status, content_type: "text/plain".into(), body: s.as_bytes().to_vec() }
+        Reply::bytes(status, "text/plain", s.as_bytes().to_vec())
+    }
+    pub fn bytes(status: u16, content_type: &str, body: Vec<u8>) -> Reply {
+        Reply { status, content_type: content_type.into(), body, headers: Vec::new() }
+    }
+    pub fn header(mut self, name: &str, value: impl Into<String>) -> Reply {
+        self.headers.push((name.into(), value.into()));
+        self
     }
 }
 
@@ -105,6 +113,7 @@ fn serve(stream: TcpStream, handler: &Handler, rec: &Mutex<Vec<Received>>) -> st
         .unwrap_or(0);
     let mut body = vec![0; len];
     reader.read_exact(&mut body)?;
+    let head = method == "HEAD";
     let req = Received { method, path, headers, body };
     let reply = handler(&req);
     if let Ok(mut v) = rec.lock() {
@@ -113,11 +122,17 @@ fn serve(stream: TcpStream, handler: &Handler, rec: &Mutex<Vec<Received>>) -> st
     let mut out = stream;
     write!(
         out,
-        "HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
         reply.status,
         reply.content_type,
         reply.body.len()
     )?;
-    out.write_all(&reply.body)?;
+    for (n, v) in &reply.headers {
+        write!(out, "{n}: {v}\r\n")?;
+    }
+    write!(out, "\r\n")?;
+    if !head {
+        out.write_all(&reply.body)?;
+    }
     out.flush()
 }

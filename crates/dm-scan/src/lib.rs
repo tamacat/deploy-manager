@@ -4,6 +4,7 @@
 //! software-update-checker-cli を子プロセスで実行し、結果を Finding に変換して保存する。
 
 pub mod convert;
+pub mod trivy;
 
 use dm_core::finding::Finding;
 use dm_core::model::RepoDef;
