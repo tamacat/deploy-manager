@@ -7,6 +7,7 @@
 //!   forges/<forge-id>.toml
 //!   clouds/<cloud-id>.toml
 //!   registries/<registry-id>.toml
+//!   channels/<channel-id>.toml
 //!   roles.toml
 //!   apps/<app>/app.toml
 //!   apps/<app>/deploy/<env>.toml
@@ -63,11 +64,20 @@ pub struct App {
     pub schema: SchemaFile,
     /// この App が存在する環境（プロジェクトの環境の順序に並べたもの）
     pub envs: Vec<String>,
+    /// 系列。`[[line]]` が無ければ source リポジトリごとに 1 つ（ID はリポジトリ ID）
+    pub lines: Vec<LineDef>,
 }
 
 impl App {
     pub fn repo(&self, id: &str) -> Option<&RepoDef> {
         self.def.repos.iter().find(|r| r.id == id)
+    }
+    pub fn line(&self, id: &str) -> Option<&LineDef> {
+        self.lines.iter().find(|l| l.id == id)
+    }
+    /// 系列のブランチ（系列 → リポジトリの `branch` の順。どちらも無ければ None = リモートの既定ブランチ）
+    pub fn line_branch<'a>(&'a self, line: &'a LineDef) -> Option<&'a str> {
+        line.branch.as_deref().or_else(|| self.repo(&line.repo).and_then(|r| r.branch.as_deref()))
     }
     pub fn display_name(&self) -> &str {
         self.def.name.as_deref().unwrap_or(&self.id)
@@ -92,6 +102,7 @@ pub struct Project {
     pub forges: BTreeMap<String, ForgeFile>,
     pub clouds: BTreeMap<String, CloudFile>,
     pub registries: BTreeMap<String, RegistryFile>,
+    pub channels: BTreeMap<String, ChannelFile>,
     /// `roles.toml`（割り当てが無ければロールでの制限はしない）
     pub roles: RolesFile,
     /// ID の順
@@ -131,9 +142,6 @@ impl Project {
                 "project.toml",
                 format!("プロジェクト ID {:?} は使えません（英小文字・数字・-・_）", def.id),
             ));
-        }
-        if def.environments.is_empty() {
-            issues.push(Issue::error("project.toml", "environments に環境が 1 つもありません"));
         }
 
         // 環境
@@ -188,10 +196,7 @@ impl Project {
             if !is_valid_id(id) {
                 issues.push(Issue::error(&loc, format!("レジストリ ID {id:?} は使えません")));
             }
-            let rest = r.url.strip_prefix("https://").or_else(|| {
-                r.url.strip_prefix("http://").filter(|h| h.starts_with("127.0.0.1:") || h.starts_with("localhost:"))
-            });
-            if rest.is_none_or(|h| h.trim_end_matches('/').contains('/') || h.is_empty()) {
+            if url_host(&r.url).is_none_or(|h| h.trim_end_matches('/').contains('/')) {
                 issues
                     .push(Issue::error(&loc, "url は https://<ホスト> にしてください（http は手元のレジストリだけ）"));
             }
@@ -208,6 +213,19 @@ impl Project {
                 )),
             }
         }
+        let channels: BTreeMap<String, ChannelFile> = read_dir_tomls(&root, "channels")?;
+        for (id, c) in &channels {
+            let loc = format!("channels/{id}.toml");
+            if !is_valid_id(id) {
+                issues.push(Issue::error(&loc, format!("チャネル ID {id:?} は使えません")));
+            }
+            if c.kind != ArtifactKind::Maven {
+                issues.push(Issue::error(&loc, "kind は maven にしてください（イメージは registries/ に書きます）"));
+            }
+            if url_host(&c.url).is_none() {
+                issues.push(Issue::error(&loc, "url は https:// にしてください（http は手元だけ）"));
+            }
+        }
         let roles: RolesFile = read_optional_toml(&root, "roles.toml")?.unwrap_or_default();
 
         // App
@@ -217,22 +235,71 @@ impl Project {
             if !dir.join("app.toml").is_file() {
                 continue;
             }
-            apps.push(load_app(&root, &id, &dir, &env_ids, &forges, &registries, &mut issues)?);
+            let refs = Refs { env_ids: &env_ids, forges: &forges, registries: &registries, channels: &channels };
+            apps.push(load_app(&root, &id, &dir, &refs, &mut issues)?);
         }
 
-        Ok(Project { root, def, envs, forges, clouds, registries, roles, apps, issues })
+        Ok(Project { root, def, envs, forges, clouds, registries, channels, roles, apps, issues })
     }
 }
 
-fn load_app(
-    root: &Path,
-    id: &str,
-    dir: &Path,
-    env_ids: &[String],
-    forges: &BTreeMap<String, ForgeFile>,
-    registries: &BTreeMap<String, RegistryFile>,
-    issues: &mut Vec<Issue>,
-) -> Result<App> {
+/// App の検証で参照するプロジェクトの定義。
+struct Refs<'a> {
+    env_ids: &'a [String],
+    forges: &'a BTreeMap<String, ForgeFile>,
+    registries: &'a BTreeMap<String, RegistryFile>,
+    channels: &'a BTreeMap<String, ChannelFile>,
+}
+
+/// `https://<ホスト>[/…]` のホスト以降。http は手元（127.0.0.1 / localhost）だけ許す。
+fn url_host(url: &str) -> Option<&str> {
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://").filter(|h| h.starts_with("127.0.0.1:") || h.starts_with("localhost:")))
+        .filter(|h| !h.is_empty() && !h.starts_with('/'))
+}
+
+/// リポジトリ内の相対パスか。
+fn is_relative_inside(p: &str) -> bool {
+    !p.is_empty() && !Path::new(p).is_absolute() && !p.split(['/', '\\']).any(|x| x == "..")
+}
+
+/// 系列 ID（版の番号を使えるように `.` も許す）。
+fn is_valid_line_id(id: &str) -> bool {
+    let mut b = id.bytes();
+    b.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'_'))
+}
+
+/// レジストリ上のリポジトリ名（英小文字・数字・`._-`、`/` 区切り）。
+fn is_valid_repository(r: &str) -> bool {
+    r.split('/').all(|p| {
+        !p.is_empty()
+            && p.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-'))
+    })
+}
+
+/// 形（`{…}` の置き換えを含む文字列）の置き換えの名前を取り出す。括弧の対応が崩れていれば None。
+pub fn placeholders(pattern: &str) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+    let mut rest = pattern;
+    while let Some(i) = rest.find(['{', '}']) {
+        if rest.as_bytes()[i] == b'}' {
+            return None;
+        }
+        let after = &rest[i + 1..];
+        let j = after.find('}')?;
+        let name = &after[..j];
+        if name.is_empty() || name.contains('{') {
+            return None;
+        }
+        out.push(name);
+        rest = &after[j + 1..];
+    }
+    Some(out)
+}
+
+fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Issue>) -> Result<App> {
+    let Refs { env_ids, forges, registries, .. } = *refs;
     let rel = format!("apps/{id}");
     if !is_valid_id(id) {
         issues.push(Issue::error(&rel, format!("App ID {id:?} は使えません")));
@@ -288,7 +355,7 @@ fn load_app(
             ));
         }
         for s in &r.scan {
-            if Path::new(s).is_absolute() || s.split(['/', '\\']).any(|p| p == "..") {
+            if !is_relative_inside(s) {
                 issues.push(Issue::error(&loc, format!("scan のパス {s:?} はリポジトリ内の相対パスにしてください")));
             }
         }
@@ -310,11 +377,7 @@ fn load_app(
                 format!("レジストリ {} がありません（registries/{}.toml）", im.registry, im.registry),
             ));
         }
-        let repo_ok = im.repository.split('/').all(|p| {
-            !p.is_empty()
-                && p.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-'))
-        });
-        if !repo_ok {
+        if !is_valid_repository(&im.repository) {
             issues.push(Issue::error(
                 &loc,
                 format!("repository {:?} は使えません（英小文字・数字・._-、/ 区切り）", im.repository),
@@ -336,12 +399,25 @@ fn load_app(
         }
     }
 
+    // 系列
+    let lines = load_lines(&rel, &def, refs, issues);
+
     // Deployment
     let deploys: BTreeMap<String, DeployFile> = read_dir_tomls(dir, "deploy").map_err(|e| prefix_err(&rel, e))?;
     for (env, d) in &deploys {
         let loc = format!("{rel}/deploy/{env}.toml");
         if !envs.contains(env) {
             issues.push(Issue::error(&loc, format!("環境 {env} はこの App の envs にありません")));
+        }
+        match &d.line {
+            Some(l) if !lines.iter().any(|x| &x.id == l) => {
+                issues.push(Issue::error(&loc, format!("line {l} はこの App の系列にありません")))
+            }
+            None if lines.len() > 1 && (d.target.is_some() || d.image.is_some()) => issues.push(Issue::warning(
+                &loc,
+                "この App には系列が複数あります。どの系列を出すかを line に書いてください",
+            )),
+            _ => {}
         }
         if let Some(it) = &d.image {
             if !image_ids.contains(&it.image) {
@@ -405,7 +481,165 @@ fn load_app(
         }
     }
 
-    Ok(App { id: id.to_string(), dir: dir.to_path_buf(), def, deploys, schema, envs })
+    Ok(App { id: id.to_string(), dir: dir.to_path_buf(), def, deploys, schema, envs, lines })
+}
+
+/// 系列を検証し、`[[line]]` が無ければ source リポジトリごとの系列を作る。
+fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) -> Vec<LineDef> {
+    if def.lines.is_empty() {
+        return def
+            .repos
+            .iter()
+            .filter(|r| r.role == RepoRole::Source)
+            .map(|r| LineDef {
+                id: r.id.clone(),
+                name: None,
+                description: None,
+                repo: r.id.clone(),
+                branch: None,
+                status: LineStatus::Active,
+                versions: None,
+                release_tag: None,
+                updater: None,
+                update: None,
+                upstream: Vec::new(),
+                artifacts: Vec::new(),
+            })
+            .collect();
+    }
+    let mut ids = BTreeSet::new();
+    let mut refs_seen = BTreeSet::new();
+    for l in &def.lines {
+        let loc = format!("{rel}/app.toml#line.{}", l.id);
+        if !is_valid_line_id(&l.id) || !ids.insert(l.id.clone()) {
+            issues.push(Issue::error(
+                &loc,
+                format!("系列 ID {:?} が使えないか重複しています（英小文字・数字・.-_）", l.id),
+            ));
+        }
+        match def.repos.iter().find(|r| r.id == l.repo) {
+            None => issues.push(Issue::error(&loc, format!("repo {} はこの App にありません", l.repo))),
+            Some(r) => {
+                let branch = l.branch.as_deref().or(r.branch.as_deref()).unwrap_or("");
+                if !refs_seen.insert((l.repo.clone(), branch.to_string())) {
+                    issues.push(Issue::error(
+                        &loc,
+                        format!("リポジトリ {} のブランチ {:?} を使う系列が複数あります", l.repo, branch),
+                    ));
+                }
+            }
+        }
+        if let Some(v) = &l.versions
+            && (v.is_empty() || !v.chars().all(|c| c.is_ascii_alphanumeric() || "._-+*".contains(c)))
+        {
+            issues.push(Issue::error(&loc, format!("versions {v:?} は使えません（英数字・._-+ と *）")));
+        }
+        if let Some(t) = &l.release_tag {
+            let ok = placeholders(t).is_some_and(|p| p == ["version"])
+                && t.chars().all(|c| c.is_ascii_alphanumeric() || "._-/{}".contains(c));
+            if !ok {
+                issues.push(Issue::error(
+                    &loc,
+                    format!("release_tag {t:?} は {{version}} を 1 つだけ含む形にしてください"),
+                ));
+            }
+        }
+        let mut names = BTreeSet::new();
+        for u in &l.upstream {
+            if !is_valid_id(&u.name) || !names.insert(u.name.clone()) {
+                issues.push(Issue::error(&loc, format!("upstream の name {:?} が使えないか重複しています", u.name)));
+            }
+            match (&u.file, &u.key, &u.path) {
+                (Some(file), Some(key), None) => {
+                    if !is_relative_inside(file) {
+                        issues.push(Issue::error(
+                            &loc,
+                            format!("upstream の file {file:?} はリポジトリ内の相対パスにしてください"),
+                        ));
+                    }
+                    if key.trim().is_empty() {
+                        issues.push(Issue::error(&loc, "upstream の key が空です"));
+                    }
+                }
+                (None, None, Some(path)) => {
+                    if !is_relative_inside(path) || placeholders(path).is_none_or(|p| p != ["version"]) {
+                        issues.push(Issue::error(
+                            &loc,
+                            format!("upstream の path {path:?} は {{version}} を 1 つ含むリポジトリ内の相対パスにしてください"),
+                        ));
+                    }
+                }
+                _ => issues.push(Issue::error(
+                    &loc,
+                    format!("upstream {} には file と key、または path のどちらかを書いてください", u.name),
+                )),
+            }
+        }
+        let mut art_ids = BTreeSet::new();
+        for a in &l.artifacts {
+            let aloc = format!("{loc}.artifact.{}", a.id);
+            if !is_valid_id(&a.id) || !art_ids.insert(a.id.clone()) {
+                issues.push(Issue::error(&aloc, format!("成果物 ID {:?} が使えないか重複しています", a.id)));
+            }
+            match a.kind {
+                ArtifactKind::Maven => {
+                    if a.registry.is_some() || a.repository.is_some() || !a.tags.is_empty() {
+                        issues.push(Issue::error(&aloc, "maven には registry・repository・tags を書けません"));
+                    }
+                    match &a.channel {
+                        None => issues.push(Issue::error(&aloc, "maven には channel が必要です")),
+                        Some(c) if !refs.channels.contains_key(c) => {
+                            issues.push(Issue::error(&aloc, format!("チャネル {c} がありません（channels/{c}.toml）")))
+                        }
+                        _ => {}
+                    }
+                    let coords_ok = a.coordinates.as_deref().is_some_and(|c| {
+                        let parts: Vec<&str> = c.split(':').collect();
+                        parts.len() == 2
+                            && parts.iter().all(|p| {
+                                !p.is_empty() && p.chars().all(|ch| ch.is_ascii_alphanumeric() || "._-".contains(ch))
+                            })
+                    });
+                    if !coords_ok {
+                        issues.push(Issue::error(&aloc, "coordinates は groupId:artifactId の形にしてください"));
+                    }
+                }
+                ArtifactKind::Image => {
+                    if a.channel.is_some() || a.coordinates.is_some() {
+                        issues.push(Issue::error(&aloc, "image には channel・coordinates を書けません"));
+                    }
+                    match &a.registry {
+                        None => issues.push(Issue::error(&aloc, "image には registry が必要です")),
+                        Some(r) if !refs.registries.contains_key(r) => issues
+                            .push(Issue::error(&aloc, format!("レジストリ {r} がありません（registries/{r}.toml）"))),
+                        _ => {}
+                    }
+                    if !a.repository.as_deref().is_some_and(is_valid_repository) {
+                        issues.push(Issue::error(
+                            &aloc,
+                            "repository が無いか使えません（英小文字・数字・._-、/ 区切り）",
+                        ));
+                    }
+                    for t in &a.tags {
+                        let known = placeholders(t).is_some_and(|ps| {
+                            ps.iter().all(|p| {
+                                matches!(*p, "version" | "date")
+                                    || p.strip_prefix("upstream.").is_some_and(|n| names.contains(n))
+                            })
+                        });
+                        let chars = t.chars().all(|c| c.is_ascii_alphanumeric() || "._-{}".contains(c));
+                        if t.is_empty() || !known || !chars {
+                            issues.push(Issue::error(
+                                &aloc,
+                                format!("tags の {t:?} は使えません（{{version}} {{date}} {{upstream.<name>}} と英数字・._-）"),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    def.lines.clone()
 }
 
 fn prefix_err(prefix: &str, e: Error) -> Error {
@@ -530,5 +764,134 @@ remotes = [{ name = "origin", forge = "git", path = "api.git", primary = true },
         let err = Project::load(&root).unwrap_err();
         assert!(err.message.contains("project.toml"), "{err}");
         fs::remove_dir_all(&root).ok();
+    }
+
+    /// 環境の無いプロジェクトで、系列と成果物を読み、参照の誤りを集める。
+    #[test]
+    fn loads_lines_and_artifacts_without_environments() {
+        let root = temp_dir("lines");
+        write(&root, "project.toml", "id = \"oss\"\n");
+        write(&root, "forges/github.toml", "kind = \"github\"\n");
+        write(
+            &root,
+            "registries/dockerhub.toml",
+            "url = \"https://registry-1.docker.io\"\ntoken_hosts = [\"auth.docker.io\"]\n",
+        );
+        write(&root, "channels/mvn.toml", "kind = \"maven\"\nurl = \"https://repo.example.com/maven2/\"\n");
+        write(
+            &root,
+            "apps/httpd/app.toml",
+            r#"
+[[repo]]
+id = "httpd"
+remotes = [{ name = "origin", forge = "github", path = "o/httpd", primary = true }]
+
+[[line]]
+id = "1.7"
+repo = "httpd"
+branch = "v1.7"
+status = "maintained"
+versions = "1.7.*"
+release_tag = "v{version}"
+update = { jdk = 25 }
+
+[[line.artifact]]
+id = "jar"
+kind = "maven"
+channel = "mvn"
+coordinates = "org.example:httpd"
+
+[[line.artifact]]
+id = "image"
+kind = "image"
+registry = "dockerhub"
+repository = "o/httpd"
+tags = ["{version}", "1.7", "latest"]
+
+[[line]]
+id = "2.0"
+repo = "httpd"
+branch = "v2.0"
+status = "dev"
+"#,
+        );
+        write(
+            &root,
+            "apps/bad/app.toml",
+            r#"
+[[repo]]
+id = "src"
+
+[[line]]
+id = "Main"
+repo = "src"
+release_tag = "release"
+
+[[line]]
+id = "other"
+repo = "nope"
+
+[[line]]
+id = "x"
+repo = "src"
+upstream = [{ name = "zbx", file = "../.env", key = "V" }, { name = "php", path = "sources/php" }]
+
+[[line.artifact]]
+id = "img"
+kind = "image"
+registry = "quay"
+repository = "o/img"
+tags = ["{upstream.node}-{date}"]
+
+[[line.artifact]]
+id = "lib"
+kind = "maven"
+channel = "central"
+coordinates = "only-artifact"
+"#,
+        );
+        write(&root, "apps/plain/app.toml", "[[repo]]\nid = \"api\"\n[[repo]]\nid = \"delivery\"\nrole = \"deploy\"\n");
+
+        let p = Project::load(&root).unwrap();
+        assert!(p.envs.is_empty());
+        let httpd = p.app("httpd").unwrap();
+        assert_eq!(httpd.lines.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["1.7", "2.0"]);
+        let l17 = httpd.line("1.7").unwrap();
+        assert_eq!(httpd.line_branch(l17), Some("v1.7"));
+        assert_eq!(l17.status, LineStatus::Maintained);
+        assert_eq!(l17.update.as_ref().and_then(|u| u.jdk), Some(25));
+        assert_eq!(l17.artifacts.len(), 2);
+        assert!(!p.issues.iter().any(|i| i.location.starts_with("apps/httpd")), "{:?}", p.issues);
+        // [[line]] の無い App は source リポジトリごとに系列を持つ
+        let plain = p.app("plain").unwrap();
+        assert_eq!(plain.lines.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["api"]);
+
+        let msgs: Vec<&str> =
+            p.issues.iter().filter(|i| i.location.starts_with("apps/bad")).map(|i| i.message.as_str()).collect();
+        for want in [
+            "系列 ID \"Main\"",
+            "release_tag \"release\"",
+            "repo nope はこの App にありません",
+            "ブランチ \"\" を使う系列が複数あります",
+            "upstream の file \"../.env\"",
+            "upstream の path \"sources/php\"",
+            "レジストリ quay がありません",
+            "tags の \"{upstream.node}-{date}\"",
+            "チャネル central がありません",
+            "groupId:artifactId",
+        ] {
+            assert!(msgs.iter().any(|m| m.contains(want)), "{want}: {msgs:?}");
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn placeholder_names() {
+        assert_eq!(placeholders("v{version}"), Some(vec!["version"]));
+        assert_eq!(placeholders("{upstream.zabbix}-alpine-b{date}"), Some(vec!["upstream.zabbix", "date"]));
+        assert_eq!(placeholders("latest"), Some(vec![]));
+        assert_eq!(placeholders("{a"), None);
+        assert_eq!(placeholders("a}"), None);
+        assert_eq!(placeholders("{}"), None);
     }
 }

@@ -36,11 +36,11 @@ fn registry_is_consistent() {
 }
 
 #[test]
-fn lists_and_validates_both_projects() {
+fn lists_and_validates_all_projects() {
     let c = ctx("list", Channel::Cli);
     let list = run(&c, "project.list", json!({}));
     let ids: Vec<&str> = list.as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, ["billing", "portal"]);
+    assert_eq!(ids, ["billing", "portal", "tamacat"]);
     for p in list.as_array().unwrap() {
         assert!(p.get("load_error").is_none(), "{p}");
         let v = run(&c, "project.validate", json!({ "project": p["id"] }));
@@ -49,6 +49,35 @@ fn lists_and_validates_both_projects() {
     let show = run(&c, "project.show", json!({ "project": "billing" }));
     let kinds: Vec<&str> = show["forges"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["azure-devops", "codecommit"]);
+}
+
+/// 環境の無いプロジェクト（tamacat）の系列と成果物。系列を書かない App はリポジトリごとの系列を持つ。
+#[test]
+fn lists_lines_of_a_project_without_environments() {
+    let c = ctx("lines", Channel::Cli);
+    let show = run(&c, "project.show", json!({ "project": "tamacat" }));
+    assert_eq!(show["environments"], json!([]));
+    assert_eq!(show["channels"][0]["id"], "tamacat-mvn");
+
+    let lines = run(&c, "line.list", json!({ "project": "tamacat", "app": "httpd" }));
+    let ids: Vec<(&str, &str)> =
+        lines.as_array().unwrap().iter().map(|l| (l["id"].as_str().unwrap(), l["branch"].as_str().unwrap())).collect();
+    assert_eq!(ids, [("1.5", "master"), ("1.6", "v1.6"), ("1.7", "v1.7"), ("2.0", "v2.0")]);
+    let l17 = &lines[2];
+    assert_eq!(l17["status"], "active");
+    assert_eq!(l17["updater"], "maven");
+    assert_eq!(l17["artifacts"][1]["tags"], json!(["{version}", "1.7", "latest"]));
+
+    let all = run(&c, "line.list", json!({ "project": "tamacat" }));
+    let zabbix: Vec<&Value> = all.as_array().unwrap().iter().filter(|l| l["app"] == "zabbix").collect();
+    assert_eq!(zabbix.len(), 4);
+    assert!(zabbix.iter().all(|l| l["artifacts"].as_array().unwrap().len() == 4));
+    let monitor = all.as_array().unwrap().iter().find(|l| l["app"] == "monitor").unwrap();
+    assert_eq!((monitor["id"].as_str(), monitor["implicit"].as_bool()), (Some("monitor"), Some(true)));
+
+    let app = run(&c, "app.show", json!({ "project": "tamacat", "app": "zabbix" }));
+    assert_eq!(app["lines"].as_array().unwrap().len(), 4);
+    assert!(execute(&c, "line.list", &json!({ "project": "tamacat", "app": "nope" })).is_err());
 }
 
 #[test]

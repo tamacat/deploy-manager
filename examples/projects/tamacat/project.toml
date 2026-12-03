@@ -1,0 +1,7 @@
+# GitHub の tamacat の OSS をまとめる管理リポジトリ（サンプル。docs/adr/0012）。
+# 環境（dev → prod）へは反映しない。軸は系列（版ごとのブランチ / リポジトリ）で、
+# 成果物（Maven・Docker Hub）は各リポジトリの CI が作る。
+id = "tamacat"
+name = "tamacat（OSS）"
+description = "tamacat-httpd・zabbix カスタムビルド・ライブラリ"
+environments = []

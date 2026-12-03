@@ -15,7 +15,9 @@ pub struct ProjectFile {
     /// 表示名
     pub name: Option<String>,
     pub description: Option<String>,
-    /// 環境の並び。先頭から順に昇格する（例: dev → test → stage → prod）
+    /// 環境の並び。先頭から順に昇格する（例: dev → test → stage → prod）。
+    /// 環境へ反映しないプロジェクト（OSS の配布物など）では空でよい（docs/adr/0012）
+    #[serde(default)]
     pub environments: Vec<String>,
 }
 
@@ -222,6 +224,110 @@ pub struct AppFile {
     /// コンテナイメージ（docs/adr/0011）
     #[serde(rename = "image", default)]
     pub images: Vec<ImageDef>,
+    /// 系列（docs/adr/0012）。省略時は source リポジトリごとに 1 つの系列とみなす
+    #[serde(rename = "line", default)]
+    pub lines: Vec<LineDef>,
+}
+
+/// 系列の状態。
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LineStatus {
+    /// 主に開発・リリースしている系列
+    #[default]
+    Active,
+    /// 保守だけを行う系列（修正・依存の更新はする）
+    Maintained,
+    /// 開発中でまだリリースしていない系列
+    Dev,
+    /// 保守を終えた系列（更新の提案はしない）
+    Eol,
+}
+
+/// `apps/<app>/app.toml` の `[[line]]`。系列（バージョンの系統）= リポジトリ × ブランチ（docs/adr/0012）。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct LineDef {
+    /// 系列 ID（例: `1.7`、`main`）。英小文字・数字・`.`・`-`・`_`
+    pub id: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    /// リポジトリ（同じ App の `[[repo]]` の id）
+    pub repo: String,
+    /// ブランチ（省略時はリポジトリの `branch`、それも無ければリモートの既定ブランチ）
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub status: LineStatus,
+    /// この系列の版の形（`*` を使える。例: `1.7.*`）。成果物の版やタグを系列に振り分ける
+    pub versions: Option<String>,
+    /// リリースの git タグの形（`{version}` を 1 つ含む。例: `v{version}`）。タグを打たない系列では省略
+    pub release_tag: Option<String>,
+    /// 更新アダプタ（省略時はリポジトリの `updater`）
+    pub updater: Option<String>,
+    /// 更新アダプタの設定（あればリポジトリの `[repo.update]` の代わりに使う。系列ごとに JDK が違う場合など）
+    pub update: Option<UpdateSettings>,
+    /// 取り込んでいる上流の版（例: Zabbix 本体）。まずは新しい版の検出に使う
+    #[serde(default)]
+    pub upstream: Vec<UpstreamPin>,
+    /// この系列から出る成果物
+    #[serde(rename = "artifact", default)]
+    pub artifacts: Vec<ArtifactDef>,
+}
+
+/// 上流の版の固定値（`[[line.upstream]]`）。次のどちらかで読む。
+/// - `file` + `key`: リポジトリ内のファイルの `KEY=VALUE`（または `KEY: VALUE`）の行
+/// - `path`: リポジトリ内のパスの形（`{version}` を 1 つ含む。例: `sources/zabbix-{version}`）
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamPin {
+    /// 名前（タグの形の `{upstream.<name>}` で参照する）
+    pub name: String,
+    /// リポジトリからの相対パス
+    pub file: Option<String>,
+    pub key: Option<String>,
+    /// 版を名前に含むファイル・ディレクトリの形
+    pub path: Option<String>,
+}
+
+/// 成果物の種類。
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ArtifactKind {
+    /// Maven リポジトリの成果物（`channel` + `coordinates`）
+    Maven,
+    /// コンテナイメージ（`registry` + `repository` + `tags`）
+    Image,
+}
+
+/// `[[line.artifact]]`。系列から出る成果物。CI が作ったものを観測して、git のコミット・タグに紐づける。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactDef {
+    /// 系列内で一意な ID（例: `jar`、`image`、`server`）
+    pub id: String,
+    pub kind: ArtifactKind,
+    /// maven: 置き場（`channels/<id>.toml`）
+    pub channel: Option<String>,
+    /// maven: `groupId:artifactId`
+    pub coordinates: Option<String>,
+    /// image: レジストリ（`registries/<id>.toml`）
+    pub registry: Option<String>,
+    /// image: レジストリ上のリポジトリ名（例: `tamacat/tamacat-httpd`）
+    pub repository: Option<String>,
+    /// image: タグの形（既定: `["{version}"]`）。`{version}` `{date}` `{upstream.<name>}` を使える。
+    /// 置き換えを含まないタグ（`1.7`、`latest`）は動くタグとして扱う
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+/// `channels/<id>.toml`。レジストリ以外の成果物の置き場（docs/adr/0012）。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelFile {
+    pub kind: ArtifactKind,
+    pub description: Option<String>,
+    /// Maven リポジトリの URL（例: `https://repo1.maven.org/maven2/`）
+    pub url: String,
 }
 
 /// `apps/<app>/app.toml` の `[[image]]`。提案の検証でビルド・スキャンし、反映でレジストリへ送る。
@@ -284,6 +390,8 @@ pub struct ImageTarget {
 #[serde(deny_unknown_fields)]
 pub struct DeployFile {
     pub description: Option<String>,
+    /// この環境へ出す系列（`[[line]]` の id）。系列が 1 つなら省略できる
+    pub line: Option<String>,
     /// 使う設定 overlay（`config/overlays/<name>`）。省略時は環境名
     pub overlay: Option<String>,
     /// git の反映先

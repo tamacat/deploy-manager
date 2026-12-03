@@ -53,7 +53,11 @@ pub fn all() -> Vec<Op> {
                     string("id", "プロジェクト ID（英小文字・数字・-・_）", true),
                     string("path", "作成する場所（workspace.toml からの相対パスも可）", true),
                     string("name", "表示名", false),
-                    string("environments", "環境をカンマ区切りで（既定: dev,test,stage,prod）", false),
+                    string(
+                        "environments",
+                        "環境をカンマ区切りで（既定: dev,test,stage,prod。環境へ反映しないプロジェクトは none）",
+                        false,
+                    ),
                     boolean("no_register", "ワークスペースに登録しない"),
                 ])
             },
@@ -74,6 +78,14 @@ pub fn all() -> Vec<Op> {
             ai: true,
             input: || object(vec![schema::project(), string("app", "App ID", true)]),
             handler: app_show,
+        },
+        Op {
+            name: "line.list",
+            summary: "系列（バージョンの系統 = リポジトリ × ブランチ）の一覧と、系列から出る成果物",
+            access: Access::Read,
+            ai: true,
+            input: || object(vec![schema::project(), string("app", "App ID（省略時は全 App）", false)]),
+            handler: line_list,
         },
         Op {
             name: "env.list",
@@ -321,7 +333,10 @@ fn project_show(ctx: &Context, input: &Value) -> Result<Value> {
             "name": a.def.name,
             "envs": a.envs,
             "repos": a.def.repos.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
+            "lines": a.lines.iter().map(|l| l.id.clone()).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
+        "registries": p.registries.iter().map(|(id, r)| json!({ "id": id, "url": r.url, "description": r.description })).collect::<Vec<_>>(),
+        "channels": p.channels.iter().map(|(id, c)| json!({ "id": id, "kind": to_value(&c.kind), "url": c.url, "description": c.description })).collect::<Vec<_>>(),
         "issues": p.issues,
     }))
 }
@@ -356,7 +371,7 @@ fn project_init(ctx: &Context, input: &Value) -> Result<Value> {
         .unwrap_or("dev,test,stage,prod")
         .split(',')
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && s != "none")
         .collect();
     if let Some(bad) = envs.iter().find(|e| !dm_core::id::is_valid_id(e)) {
         return Err(Error::invalid(format!("環境 ID {bad:?} は使えません")));
@@ -375,7 +390,7 @@ fn project_init(ctx: &Context, input: &Value) -> Result<Value> {
         project.push_str(&format!("name = {}\n", toml_str(name)));
     }
     project.push_str(&format!(
-        "# 先頭から順に昇格する\nenvironments = [{}]\n",
+        "# 先頭から順に昇格する（環境へ反映しないプロジェクトは空）\nenvironments = [{}]\n",
         envs.iter().map(|e| toml_str(e)).collect::<Vec<_>>().join(", ")
     ));
     write("project.toml", project)?;
@@ -459,6 +474,7 @@ fn deploy_json(a: &App, env: &str) -> Value {
         Some(d) => json!({
             "env": env,
             "description": d.description,
+            "line": d.line,
             "target": d.target.as_ref().map(to_value),
             "image": d.image.as_ref().map(to_value),
             "overlay": d.overlay.clone().unwrap_or_else(|| env.to_string()),
@@ -478,10 +494,47 @@ fn app_show(ctx: &Context, input: &Value) -> Result<Value> {
         "envs": a.envs,
         "repos": to_value(&a.def.repos),
         "images": to_value(&a.def.images),
+        "lines": a.lines.iter().map(|l| line_json(a, l)).collect::<Vec<_>>(),
         "deployments": a.envs.iter().map(|e| deploy_json(a, e)).collect::<Vec<_>>(),
         "config_keys": to_value(&a.schema.keys),
         "issues": p.issues.iter().filter(|i| i.location.starts_with(&prefix)).collect::<Vec<_>>(),
     }))
+}
+
+fn line_json(a: &App, l: &dm_core::model::LineDef) -> Value {
+    json!({
+        "app": a.id,
+        "id": l.id,
+        "name": l.name,
+        "description": l.description,
+        "repo": l.repo,
+        "branch": a.line_branch(l),
+        "status": to_value(&l.status),
+        "versions": l.versions,
+        "release_tag": l.release_tag,
+        "updater": l.updater.as_ref().or_else(|| a.repo(&l.repo).and_then(|r| r.updater.as_ref())),
+        "upstream": to_value(&l.upstream),
+        "artifacts": to_value(&l.artifacts),
+        "envs": a.envs.iter().filter(|e| {
+            a.deploys.get(*e).is_some_and(|d| d.line.as_deref() == Some(l.id.as_str()) || (d.line.is_none() && a.lines.len() == 1))
+        }).collect::<Vec<_>>(),
+        "implicit": a.def.lines.is_empty(),
+    })
+}
+
+fn line_list(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let only = opt(input, "app");
+    if let Some(id) = only {
+        p.app(id)?;
+    }
+    Ok(Value::Array(
+        p.apps
+            .iter()
+            .filter(|a| only.is_none_or(|id| a.id == id))
+            .flat_map(|a| a.lines.iter().map(move |l| line_json(a, l)))
+            .collect(),
+    ))
 }
 
 fn env_list(ctx: &Context, input: &Value) -> Result<Value> {

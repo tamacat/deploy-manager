@@ -172,7 +172,7 @@ mod tests {
         let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/workspace.toml");
         let g = gui(examples);
         let projects = run_op(&g, "project.list", &json!({})).unwrap();
-        assert!(projects.as_array().is_some_and(|p| p.len() == 2), "{projects}");
+        assert!(projects.as_array().is_some_and(|p| p.len() == 3), "{projects}");
         let e = run_op(&g, "git.credential", &json!({ "project": "billing" })).unwrap_err();
         assert_eq!(e.kind, "denied");
         let e = run_op(&g, "nope.nope", &json!({})).unwrap_err();

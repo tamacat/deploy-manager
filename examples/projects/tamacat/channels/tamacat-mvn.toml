@@ -1,0 +1,3 @@
+kind = "maven"
+description = "tamacat の Maven リポジトリ（tamacat/tamacat.github.io の mvn-repo ブランチ）"
+url = "https://raw.githubusercontent.com/tamacat/tamacat.github.io/mvn-repo/"

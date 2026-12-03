@@ -189,6 +189,35 @@ pub fn render(op: &str, v: &Value) -> String {
                 .collect();
             table(&["ID", "名前", "環境", "リポジトリ"], rows)
         }
+        "line.list" => {
+            let rows = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|l| {
+                    let arts: Vec<String> = l["artifacts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|a| match a["kind"].as_str() {
+                            Some("maven") => format!("maven:{}", s(&a["coordinates"])),
+                            _ => format!("image:{}", s(&a["repository"])),
+                        })
+                        .collect();
+                    let branch = if l["branch"].is_null() { "(既定)".to_string() } else { s(&l["branch"]) };
+                    vec![
+                        s(&l["app"]),
+                        s(&l["id"]),
+                        s(&l["status"]),
+                        format!("{}@{branch}", s(&l["repo"])),
+                        s(&l["versions"]),
+                        s(&l["release_tag"]),
+                        arts.join(", "),
+                    ]
+                })
+                .collect();
+            table(&["App", "系列", "状態", "リポジトリ@ブランチ", "版", "リリースタグ", "成果物"], rows)
+        }
         "repo.list" => {
             let mut out = String::new();
             for r in v.as_array().into_iter().flatten() {

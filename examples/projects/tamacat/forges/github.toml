@@ -1,0 +1,3 @@
+kind = "github"
+# 読み取り（観測）は公開リポジトリなら認証なしでもよいが、API の回数制限があるので資格情報を使う
+auth = { method = "git-credential" }

@@ -1,6 +1,6 @@
 # deploy-manager 設計書
 
-- 状態: ドラフト（v0.7）
+- 状態: ドラフト（v0.8）
 - 作成日: 2026-12-03
 - 関連: [ADR 一覧](adr/)
 
@@ -15,6 +15,7 @@
 | v0.5 | 2026-12-03 | P2 の実装に合わせて追記（12.4）。GUI は別の Cargo workspace にした（[ADR-0009](adr/0009-gui.md)）。提案の差分の操作（`change.diff`）を追加。監査ログ・台帳の追記をファイルロックで排他（並行実行でチェーンが切れる不具合の修正）。Rust の最低版を 1.89 に上げた |
 | v0.6 | 2026-12-03 | 仕上げの作業を追記（12.5）。反映の可否に fast-forward の確認を追加。Entra ID のリフレッシュトークンを OS のキーストアに保存（[ADR-0010](adr/0010-os-keystore.md)）。2 つの workspace の依存の検査（`scripts/check-deps.sh`、`deny.toml`） |
 | v0.7 | 2026-12-03 | P3 の最初の区切りを追記（12.6）。コンテナイメージを検証でビルド・スキャンし、digest を変えずにレジストリの環境タグへ昇格する（[ADR-0011](adr/0011-container-images.md)）。`registries/<id>.toml`、`[[image]]`、`deploy/<env>.toml` の `[image]` を追加。クレート `dm-oci` を追加 |
+| v0.8 | 2026-12-03 | 実際のリポジトリ（GitHub の tamacat）に当てはめて構造を見直した（[構造の見直し](review/2026-12-03-structure-review.md)）。App の下に系列（`[[line]]`）と成果物（`[[line.artifact]]`）、成果物の置き場（`channels/`）を追加し、環境を任意にした（[ADR-0012](adr/0012-lines-and-observed-artifacts.md)）。ロードマップを、観測を中心にした M0〜M5 に組み直した（12.7） |
 
 ---
 
@@ -79,10 +80,13 @@ Workspace（ローカル / runner ごと。登録したプロジェクトの一�
     ├── Forge 接続（git ホスティング。複数可）
     ├── Cloud 接続（AWS アカウント / Azure テナント。複数可）
     ├── Policy / Playbook / Role 割り当て
-    └── App（アプリ / システム。複数）
-        ├── Repo（ソースリポジトリ。複数可。リモートを複数持てる）
-        ├── Artifact（成果物の定義）
-        └── Deployment（= App × Environment）
+    ├── Registry・Channel（成果物の置き場。コンテナレジストリ、Maven リポジトリ）
+    └── App（アプリ / システム。束ねる単位。複数）
+        ├── Repo（git リポジトリ。複数可。リモートを複数持てる）
+        ├── Line（系列 = Repo × ブランチ。版ごとのブランチ・版ごとのリポジトリ）
+        │   ├── Artifact（系列から出る成果物。CI が作ったものを観測する）
+        │   └── Release（観測から作る。git のタグ・コミット ↔ 成果物の版・digest）
+        └── Deployment（= Line × Environment。環境へ反映する場合だけ）
             ├── 反映先（push 先のリモート / ブランチ / タグ）
             ├── 設定 overlay
             └── 現在のリリース
@@ -92,11 +96,13 @@ Workspace（ローカル / runner ごと。登録したプロジェクトの一�
 |---|---|
 | Workspace | ツールを使う場所ごとの設定。登録したプロジェクトとそのローカル clone の場所、使う認証情報の参照を持つ。プロジェクトをまたぐ状態は持たない |
 | Project | 管理の単位であり、権限・認証情報・監査の境界。**1 プロジェクト = 1 管理リポジトリ**（[ADR-0007](adr/0007-project-hierarchy.md)）。プロジェクトごとに別の git ホスティング・別のクラウドアカウントを使ってよい |
-| Environment | プロジェクト共通の環境定義（名前、順序、承認ポリシー、使う Forge / Cloud 接続） |
+| Environment | プロジェクト共通の環境定義（名前、順序、承認ポリシー、使う Forge / Cloud 接続）。環境へ反映しないプロジェクト（OSS の配布物など）では無くてよい |
 | App | アプリ / システム。1 つ以上の Repo と成果物を持つ。どの環境に存在するかを選べる（全環境に存在する必要はない） |
-| Repo | ソースリポジトリ。役割（source / deploy）と、1 つ以上のリモート（Forge 接続 + パス）を持つ |
-| Deployment | App × Environment。反映先・設定 overlay・現在のリリースを持つ |
-| Release | 「Repo × コミット」「成果物（digest 等）」「SBOM」「設定ハッシュ」の組。不変 |
+| Repo | git リポジトリ。役割（source / deploy）と、1 つ以上のリモート（Forge 接続 + パス）を持つ |
+| Line | 系列（バージョンの系統）= Repo × ブランチ。状態（active / maintained / dev / eol）、版の形、リリースタグの形、更新の設定（JDK など）、上流の版、成果物を持つ。書かなければ source リポジトリごとに 1 つ（[ADR-0012](adr/0012-lines-and-observed-artifacts.md)） |
+| Artifact | 系列から出る成果物（Maven の座標、イメージのリポジトリとタグの形）。CI が作ったものを観測して git に紐づける |
+| Deployment | Line × Environment。反映先・設定 overlay・現在のリリースを持つ |
+| Release | 「Repo × コミット（git タグ）」「成果物（版・digest 等）」「SBOM」「設定ハッシュ」の組。不変。観測から作る |
 | Finding | 検出事項（脆弱性、更新候補、EOL、悪意あるパッケージ、シークレット漏えい、環境ドリフト） |
 | ChangeRequest | Finding に対する変更。状態遷移を持つ作業単位 |
 | Playbook | 手順の宣言的な定義（ステップ、ゲート、必要な権限） |
@@ -274,11 +280,13 @@ deploy-manager/
   project.toml                         プロジェクト定義（名前、環境の順序、既定ポリシー）
   forges/<forge-id>.toml               git ホスティングへの接続
   clouds/<cloud-id>.toml               クラウドへの接続（AWS アカウント / Azure テナント）
+  registries/<registry-id>.toml        コンテナレジストリ
+  channels/<channel-id>.toml           成果物の置き場（Maven リポジトリ）
   envs/<env>.toml                      環境定義（承認ポリシー、使う接続）
   roles.toml                           ロールの割り当て（プロジェクト内）
   playbooks/*.toml                     手順
   policies/*.toml                      ゲートの条件
-  apps/<app>/app.toml                  リポジトリ、成果物、存在する環境
+  apps/<app>/app.toml                  リポジトリ、系列と成果物、存在する環境
   apps/<app>/deploy/<env>.toml         Deployment（反映先、使う overlay）
   apps/<app>/config/base/              共通設定
   apps/<app>/config/overlays/<env>/    環境ごとの上書き
@@ -338,6 +346,40 @@ remotes = [
 ]
 ```
 
+系列（版ごとのブランチ）と、そこから出る成果物の例（[ADR-0012](adr/0012-lines-and-observed-artifacts.md)。全体は `examples/projects/tamacat`）:
+
+```toml
+# apps/httpd/app.toml
+[[repo]]
+id = "httpd"
+updater = "maven"
+remotes = [{ name = "origin", forge = "github", path = "tamacat/tamacat-httpd", primary = true }]
+
+[[line]]
+id = "1.7"
+repo = "httpd"
+branch = "v1.7"
+status = "active"                        # active | maintained | dev | eol
+versions = "1.7.*"                       # 成果物の版・タグをこの系列に振り分ける
+release_tag = "v{version}"
+update = { jdk = 25 }                    # 系列ごとの更新の設定
+
+[[line.artifact]]
+id = "jar"
+kind = "maven"
+channel = "tamacat-mvn"                  # channels/tamacat-mvn.toml
+coordinates = "org.tamacat:tamacat-httpd"
+
+[[line.artifact]]
+id = "image"
+kind = "image"
+registry = "dockerhub"
+repository = "tamacat/tamacat-httpd"
+tags = ["{version}", "1.7", "latest"]   # {version} {date} {upstream.<name>}。置き換えの無いタグは動くタグ
+```
+
+- 版ごとに別リポジトリの場合は、リポジトリごとに系列を書く。上流の版（取り込んでいる Zabbix など）は `upstream = [{ name = "zabbix", path = "sources/zabbix-{version}" }]`（または `file` + `key`）で読む。
+- 環境へ反映する App で系列が複数あるときは、`deploy/<env>.toml` の `line` でどの系列を出すかを選ぶ。
 - 1 つのリポジトリが複数のリモートを持てる（例: 開発は Azure Repos、CD 用に CodeCommit へミラー）。`primary` のリモートを正とし、他との差（未反映コミット）を検出する。
 - Repo の `role`:
   - `source`: 開発のリポジトリ。更新の提案（ブランチ、PR）はここに対して行う
@@ -603,6 +645,8 @@ apply    → ブランチ作成、コミット、（設定により）push と P
 | P3 | コンテナのビルド・イメージスキャン・シークレット検査、レジストリ / S3 への publish、GitLab / Bitbucket アダプタ | 成果物の publish 先が git 以外にも広がる |
 | P4 | dm-runner によるクラウド上の定期実行、CD 結果の取り込み、必要なら共有サーバ（通知・承認受付）、実行基盤への連携（決まった段階で） | 定期スキャンから PR 作成までが無人で回る |
 
+> 2026-12-03 に、実際のリポジトリ（GitHub の tamacat）に当てはめて構造を見直した。P3 の残りと P4 より先に、観測を中心にした M0〜M5 を行う（12.7、[構造の見直し](review/2026-12-03-structure-review.md)）。
+
 ### 12.1 P0 の実装状況（2026-12-03）
 
 完了の目安（2 プロジェクトで Finding と環境差分を CLI と MCP で取れる）は `examples/` で確認済み。
@@ -756,6 +800,32 @@ P3 で残っているもの:
 - GitLab / Bitbucket の API（PR の作成・承認の取得）
 - イメージ: 複数プラットフォーム（index）、分割アップロード、レジストリ間のマウント、イメージの SBOM、実際のレジストリでの確認
 
+### 12.7 見直し後の計画と M0 の実装状況（2026-12-03）
+
+第一段階の目的を「あちこちの git リポジトリの状態の把握・可視化」と「更新の AI・ツールによる自動化」とし、次の順に進める。各段階の完了条件は、tamacat の実リポジトリを読み取って確かめられること。GitHub・Docker Hub への書き込みは M5 まで行わない。
+
+| 段階 | 内容 | 状況 |
+|---|---|---|
+| M0 | 系列・成果物・置き場の形式と検証、環境を任意に、tamacat の管理リポジトリの例 | 完了 |
+| M1 | 観測の収集（git のブランチ・タグ・リモート間の差、GitHub の PR と CI の状態、レジストリのタグ・digest・ラベル、Maven のメタデータ）。スナップショットとして保存 | 未着手 |
+| M2 | リリースの紐づけと検査（タグはあるのに成果物が無い、動くタグが古い、放置されたブランチなど）。スナップショット間の差 | 未着手 |
+| M3 | GUI を観測を中心にした一覧（App / 系列 × 状態）と系列の詳細に作り直す | 未着手 |
+| M4 | 系列ごとの更新（ブランチと JDK）、既存の PR（dependabot・自動更新）の取り込み、上流の版の検出 | 未着手 |
+| M5 | リリースのタグの push → CI が作った成果物の観測 → `verified`。AWS（CodeCommit・PR マージ）を実環境で確認 | 未着手 |
+
+M0 で行ったこと（[ADR-0012](adr/0012-lines-and-observed-artifacts.md)）:
+
+- 形式: `app.toml` の `[[line]]`（`repo`、`branch`、`status`、`versions`、`release_tag`、`updater`、`update`、`upstream`）と `[[line.artifact]]`（`maven`: `channel`・`coordinates`、`image`: `registry`・`repository`・`tags`）、`channels/<id>.toml`、`deploy/<env>.toml` の `line`。`project.toml` の `environments` を任意にした（`project init --environments none`）
+- 検証: 参照（リポジトリ・置き場・レジストリ・上流の名前）、同じリポジトリ × ブランチの系列の重複、タグ・版の形
+- 操作: `line.list` を追加。`app.show` は `lines`、`project.show` は `registries`・`channels`・App ごとの系列を返す
+- 例: `examples/projects/tamacat`（httpd 4 系列、zabbix 4 系列 × 4 イメージ、ライブラリ 5 系列、monitor、blackhole-smtpd）。内容は 2026-12-03 時点の GitHub と Docker Hub を読み取って書いた
+
+M0 で分かったこと:
+
+- zabbix の上流の版の固定のしかたが系列で違う（`.env.example` の `ZABBIX_VERSION` が無い系列があり、どの系列も `sources/zabbix-<版>` のディレクトリ名に版がある）。このため `upstream` に `path` の形を加えた
+- Maven の置き場の `maven-metadata.xml` には全系列の版が混ざっている（`1.5`、`1.6.1-tc9.0.124`、`1.7.0-b20261121` …）。系列への振り分けには `versions` が要る
+- イメージのラベル: zabbix は `org.opencontainers.image.source` だけ、httpd はラベルが無い。コミットへの紐づけは、httpd はタグの形で行える。zabbix は CI でラベル（`revision`）を付けないと紐づかない
+
 ---
 
 ## 13. 未決事項
@@ -770,4 +840,6 @@ P3 で残っているもの:
 | 6 | ポリシーの記述形式 | TOML の宣言のみ（汎用のポリシー言語は入れない） | P1 |
 | 7 | ツール独自の承認記録の署名方式 | SSH 署名（git の `gpg.format=ssh`）を既定、GPG も可 | P1 |
 | 8 | 環境ブランチ方式とタグ方式のどちらを既定にするか | CD 側の作りに合わせて Deployment ごとに選択 | P1 |
-| 9 | プロジェクトの雛形 | `dm project init` で既定の Playbook / Policy / 環境（dev / test / stage / prod）を生成 | P0 |
+| 9 | プロジェクトの雛形 | `dm project init` で既定の Playbook / Policy / 環境（dev / test / stage / prod）を生成。環境の無いプロジェクトは `--environments none` | P0 |
+| 10 | zabbix のイメージとコミットの紐づけ | CI でイメージに `org.opencontainers.image.revision` と `version` のラベルを付ける（各リポジトリのワークフローの変更） | M2 まで |
+| 11 | tamacat の管理リポジトリの置き場所 | M4 までは手元（`examples/projects/tamacat` を元にする） | M5 まで |

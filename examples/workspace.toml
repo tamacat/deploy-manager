@@ -32,3 +32,8 @@ id = "portal"
 path = "projects/portal"
 [project.local_repos]
 "portal-web/web" = "sources/portal-web"
+
+# GitHub の tamacat の OSS（環境なし。系列と成果物の例。docs/adr/0012）
+[[project]]
+id = "tamacat"
+path = "projects/tamacat"

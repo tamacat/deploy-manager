@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(call["result"]["structuredContent"]["from"], "stage");
 
         let listed = handle(&c, &json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "project_list", "arguments": {} } })).unwrap();
-        assert_eq!(listed["result"]["structuredContent"]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(listed["result"]["structuredContent"]["items"].as_array().unwrap().len(), 3);
 
         let bad = handle(&c, &json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "app_show", "arguments": { "project": "billing" } } })).unwrap();
         assert_eq!(bad["result"]["isError"], true);

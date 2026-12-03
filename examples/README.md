@@ -1,12 +1,13 @@
 # examples
 
-deploy-manager の動作確認用のサンプルです。2 つのプロジェクト（`billing`・`portal`）を登録したワークスペースです。
+deploy-manager の動作確認用のサンプルです。3 つのプロジェクト（`billing`・`portal`・`tamacat`）を登録したワークスペースです。
 
 ```
 examples/
   workspace.toml          ワークスペース（相対パスはこのディレクトリから解決）
   projects/billing/       管理リポジトリの例（Azure DevOps で開発、CodeCommit へ反映）
   projects/portal/        管理リポジトリの例（GitHub）
+  projects/tamacat/       管理リポジトリの例（GitHub の tamacat の OSS。環境なし、系列と成果物）
   sources/                App のソースの代わり（local_repos で作業コピーとして指定）
   state/                  実行すると作られる（clone、スキャン結果、監査ログ）。git では管理しない
 ```
@@ -39,4 +40,15 @@ cargo run -p dm-cli -- -p billing finding list
 
 ```powershell
 cargo run -p dm-cli -- -p billing auth status
+```
+
+## 系列と成果物（tamacat）
+
+`projects/tamacat` は、GitHub の tamacat の実際のリポジトリ（2026-12-03 時点）を書いた例です。環境は無く、版ごとのブランチ（httpd）や版ごとのリポジトリ（zabbix）を系列として書き、系列から出る成果物（Maven、Docker Hub のイメージ）を並べています（[ADR-0012](../docs/adr/0012-lines-and-observed-artifacts.md)）。
+
+```powershell
+$env:DM_WORKSPACE = "examples/workspace.toml"
+cargo run -p dm-cli -- -p tamacat project validate
+cargo run -p dm-cli -- -p tamacat line list
+cargo run -p dm-cli -- -p tamacat app show --app zabbix
 ```

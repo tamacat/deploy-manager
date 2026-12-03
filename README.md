@@ -17,6 +17,10 @@ AIエージェントと人間が協力して、アプリの更新作業とセキ
 - GUI（`dm-gui`）で、Finding・差分・検証結果を確認し、承認と環境ごとの反映を行う
 - git ホスティングの PR を承認の根拠にしたり、PR 経由で反映したりする。push の認証は `dm` が短期の資格情報を作って git に渡す（AWS IAM Identity Center / Entra ID / トークン）
 
+2026-12-03 に、実際のリポジトリ（GitHub の tamacat）に当てはめて構造を見直しました（[構造の見直し](docs/review/2026-12-03-structure-review.md)）。
+いまは、リポジトリの状態を把握できるようにする段階（M0〜M5。[設計書 12.7](docs/design.md)）を進めています。
+M0 では、App の下に系列（版ごとのブランチ・版ごとのリポジトリ）とそこから出る成果物を書けるようにし、環境を任意にしました（[ADR-0012](docs/adr/0012-lines-and-observed-artifacts.md)）。
+
 ## ビルド
 
 Rust 1.89 以降が必要です。
@@ -31,11 +35,12 @@ GUI（`dm-gui`）は依存が大きいので別の Cargo workspace です（[GUI
 
 ## 使い方
 
-サンプルのワークスペース（2 プロジェクト）で試せます。詳しくは [examples/README.md](examples/README.md) を見てください。
+サンプルのワークスペース（3 プロジェクト）で試せます。詳しくは [examples/README.md](examples/README.md) を見てください。
 
 ```powershell
 $env:DM_WORKSPACE = "examples/workspace.toml"
 dm project list
+dm -p tamacat line list
 dm -p billing diff env --app web-api --from stage --to prod
 dm -p billing scan run
 dm -p billing finding list --min-severity high
@@ -52,6 +57,13 @@ dm project init --id myproj --path C:/work/dm/myproj-mgmt --name "マイプロ�
 ```
 
 管理リポジトリの雛形を作り、ワークスペースに登録します。できたディレクトリを git で管理してください。
+環境（dev → prod）へ反映しないプロジェクト（OSS の配布物など）は `--environments none` で作ります。
+
+### 系列と成果物
+
+版ごとのブランチ（または版ごとのリポジトリ）を系列として書き、系列から出る成果物（Maven、コンテナイメージ）を並べます。
+成果物は各リポジトリの CI が作ったものを観測して、git のタグ・コミットに紐づけます（観測は M1 以降）。
+書き方は [examples/projects/tamacat](examples/projects/tamacat) と [ADR-0012](docs/adr/0012-lines-and-observed-artifacts.md) を見てください。
 
 ### MCP サーバ
 

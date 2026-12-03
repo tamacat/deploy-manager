@@ -1,0 +1,6 @@
+description = "Docker Hub（tamacat/*）"
+url = "https://registry-1.docker.io"
+# トークンサービスがレジストリと別ホスト
+token_hosts = ["auth.docker.io"]
+# 公開イメージの観測は匿名で足りる
+auth = { method = "none" }

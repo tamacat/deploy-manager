@@ -1,0 +1,80 @@
+# tamacat-httpd: 1 つのリポジトリで、版ごとにブランチを分ける。
+# 系列のブランチに v<版> のタグを push すると、CI（release.yml）が Maven と Docker Hub へ出す。
+name = "tamacat-httpd"
+
+[[repo]]
+id = "httpd"
+updater = "maven"
+remotes = [{ name = "origin", forge = "github", path = "tamacat/tamacat-httpd", primary = true }]
+
+# 1.5 系（master。v1.5.2-develop をマージしてタグを打つ）。イメージは出さない
+[[line]]
+id = "1.5"
+repo = "httpd"
+branch = "master"
+status = "maintained"
+versions = "1.5*"
+release_tag = "v{version}"
+update = { jdk = 8 }
+
+[[line.artifact]]
+id = "jar"
+kind = "maven"
+channel = "tamacat-mvn"
+coordinates = "org.tamacat:tamacat-httpd"
+
+# 1.6 系（JDK 8、Tomcat 9）
+[[line]]
+id = "1.6"
+repo = "httpd"
+branch = "v1.6"
+status = "maintained"
+versions = "1.6.*"
+release_tag = "v{version}"
+update = { jdk = 8 }
+
+[[line.artifact]]
+id = "jar"
+kind = "maven"
+channel = "tamacat-mvn"
+coordinates = "org.tamacat:tamacat-httpd"
+
+[[line.artifact]]
+id = "image"
+kind = "image"
+registry = "dockerhub"
+repository = "tamacat/tamacat-httpd"
+tags = ["{version}", "1.6"]
+
+# 1.7 系（JDK 25、Tomcat 11）。latest はこの系列
+[[line]]
+id = "1.7"
+repo = "httpd"
+branch = "v1.7"
+status = "active"
+versions = "1.7.*"
+release_tag = "v{version}"
+update = { jdk = 25 }
+
+[[line.artifact]]
+id = "jar"
+kind = "maven"
+channel = "tamacat-mvn"
+coordinates = "org.tamacat:tamacat-httpd"
+
+[[line.artifact]]
+id = "image"
+kind = "image"
+registry = "dockerhub"
+repository = "tamacat/tamacat-httpd"
+tags = ["{version}", "1.7", "latest"]
+
+# 2.0 系（開発中。release.yml はまだ無い）
+[[line]]
+id = "2.0"
+repo = "httpd"
+branch = "v2.0"
+status = "dev"
+versions = "2.0.*"
+release_tag = "v{version}"
+update = { jdk = 25 }
