@@ -1,0 +1,347 @@
+<script>
+  // 系列の詳細: HEAD・リリース・成果物（紐づけ・動くタグ）・PR・指摘・前回からの変化
+  import Badge from '../components/Badge.svelte';
+  import Loader from '../components/Loader.svelte';
+  import Tabs from '../components/Tabs.svelte';
+  import { shortDigest, time } from '../lib/format.js';
+  import {
+    ciLabel,
+    ciTone,
+    changeKindLabel,
+    changeKindTone,
+    day,
+    lineStatusLabel,
+    lineStatusTone,
+    severityText,
+    severityTone,
+  } from '../lib/inventory.js';
+  import { act, call, go, ui } from '../lib/state.svelte.js';
+
+  let { app, line } = $props();
+  let tab = $state('overview');
+  let collecting = $state(false);
+
+  async function load() {
+    const [inv, check, diff] = await Promise.all([
+      call('inventory.show', { app, line }),
+      call('inventory.check', { app, line }).catch(() => null),
+      call('inventory.diff', { app, line }).catch(() => null),
+    ]);
+    const l = inv.lines[0];
+    const repo = (inv.repos ?? []).find((r) => r.repo === l.repo);
+    const findings = (check?.findings ?? []).filter((f) => f.line === line);
+    const link = (check?.links ?? []).find((x) => x.line === line);
+    const changes = (diff?.changes ?? []).filter((c) => c.line === line || (c.line == null && c.repo === l.repo));
+    return { inv, l, repo, findings, link, diff, changes };
+  }
+
+  async function collect() {
+    collecting = true;
+    try {
+      await act(`${app}/${line} の収集`, 'inventory.collect', { app, line });
+    } catch {
+      /* 通知済み */
+    } finally {
+      collecting = false;
+    }
+  }
+
+  const basisText = { release_tag: 'git のリリースタグ', label: 'イメージのラベル（revision）', time: 'イメージの作成日時', version: '版' };
+  const linkFor = (link, id) => link?.artifacts?.find((a) => a.id === id);
+</script>
+
+<div class="stack">
+  <Loader {load} deps={[app, line, ui.tick]}>
+    {#snippet children(d)}
+      {@const l = d.l}
+      <header class="row spread wrap">
+        <div class="row wrap">
+          <button class="ghost" onclick={() => go('inventory')} aria-label="状態に戻る">←</button>
+          <h1>{app} / {line}</h1>
+          <Badge tone={lineStatusTone[l.status]}>{lineStatusLabel[l.status] ?? l.status}</Badge>
+          <span class="mono small muted">{l.repo}@{l.branch ?? '—'}</span>
+        </div>
+        <div class="row">
+          <span class="muted small">{time(d.inv.collected_at)} に収集</span>
+          <button disabled={collecting} onclick={collect}>{collecting ? '収集中…' : 'この系列を収集'}</button>
+        </div>
+      </header>
+
+      {#if l.errors?.length}
+        <div class="card errbox"><div class="body">{#each l.errors as e, n (n)}<div class="selectable">{e}</div>{/each}</div></div>
+      {/if}
+
+      <Tabs
+        tabs={[
+          { id: 'overview', label: '概要' },
+          { id: 'artifacts', label: '成果物', count: l.artifacts?.length ?? 0 },
+          { id: 'prs', label: 'PR', count: l.pull_requests?.length ?? 0 },
+          { id: 'findings', label: '指摘', count: d.findings.length },
+          { id: 'changes', label: '前回からの変化', count: d.changes.length },
+        ]}
+        bind:active={tab} />
+
+      {#if tab === 'overview'}
+        <div class="grid2">
+          <section class="card">
+            <header><h2>HEAD</h2>{#if l.ci}<Badge tone={ciTone[l.ci.state]}>CI {ciLabel[l.ci.state] ?? l.ci.state}</Badge>{/if}</header>
+            <div class="body">
+              {#if l.head}
+                <dl class="props">
+                  <dt>コミット</dt><dd class="mono selectable">{l.head.commit}</dd>
+                  <dt>日時</dt><dd>{time(l.head.date)}</dd>
+                  <dt>件名</dt><dd class="selectable">{l.head.subject}</dd>
+                  {#if l.ci?.failed?.length}<dt>失敗した CI</dt><dd class="bad-text">{l.ci.failed.join(', ')}</dd>{/if}
+                  {#if l.ci?.pending?.length}<dt>実行中の CI</dt><dd>{l.ci.pending.join(', ')}</dd>{/if}
+                  {#each l.remotes ?? [] as r (r.remote)}
+                    <dt>{r.remote}</dt>
+                    <dd>
+                      {#if r.exists === false}<Badge tone="warn">ブランチなし</Badge>
+                      {:else if r.missing || r.extra}<Badge tone="warn">未反映 {r.missing} / 独自 {r.extra}</Badge> <span class="mono small">{r.commit?.slice(0, 10)}</span>
+                      {:else}<Badge tone="ok">同じ</Badge>{/if}
+                    </dd>
+                  {/each}
+                  {#each l.upstream ?? [] as u (u.name)}
+                    <dt>上流 {u.name}</dt><dd class="mono">{u.value ?? ''}{#if u.error}<span class="bad-text">{u.error}</span>{/if}</dd>
+                  {/each}
+                </dl>
+              {:else}
+                <div class="muted">—</div>
+              {/if}
+            </div>
+          </section>
+
+          <section class="card">
+            <header><h2>リリース</h2>{#if l.release?.commits_since > 0}<Badge tone="warn">未リリース {l.release.commits_since}</Badge>{/if}</header>
+            <div class="body stack">
+              {#if l.release}
+                <dl class="props">
+                  <dt>タグ</dt><dd class="mono selectable">{l.release.tag}</dd>
+                  <dt>版</dt><dd class="mono">{l.release.version}</dd>
+                  <dt>コミット</dt><dd class="mono selectable">{l.release.commit}</dd>
+                  <dt>日時</dt><dd>{time(l.release.date)}</dd>
+                </dl>
+                {#if l.release.unreleased?.length}
+                  <div>
+                    <h3>リリース後のコミット</h3>
+                    <ul class="commits">
+                      {#each l.release.unreleased as c (c.commit)}
+                        <li><span class="mono small">{c.commit.slice(0, 8)}</span> <span class="muted small">{day(c.date)}</span> {c.subject}</li>
+                      {/each}
+                    </ul>
+                  </div>
+                {/if}
+              {:else if 'release' in l}
+                <div class="muted">リリースのタグ（release_tag と versions に合うもの）がありません</div>
+              {:else}
+                <div class="muted small">この系列は release_tag を持たず、ブランチから成果物を作ります。成果物とコミットはラベルか作成日時で紐づけます。</div>
+              {/if}
+              {#if l.releases?.length > 1}
+                <div>
+                  <h3>これまでのリリース</h3>
+                  <table class="compact">
+                    <tbody>
+                      {#each l.releases as r (r.tag)}
+                        <tr><td class="mono small">{r.tag}</td><td class="mono small muted">{r.commit.slice(0, 8)}</td><td class="small muted">{day(r.date)}</td></tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+            </div>
+          </section>
+        </div>
+      {:else if tab === 'artifacts'}
+        {#each l.artifacts ?? [] as a (a.id)}
+          {@const lk = linkFor(d.link, a.id)}
+          {@const fs = d.findings.filter((f) => f.artifact === a.id)}
+          <section class="card">
+            <header>
+              <div class="row wrap">
+                <h2>{a.id}</h2>
+                <Badge tone="muted">{a.kind === 'maven' ? 'Maven' : 'イメージ'}</Badge>
+                <span class="mono small muted selectable">{a.coordinates ?? `${a.registry}/${a.repository}`}</span>
+              </div>
+              {#if lk?.basis}<span class="small muted">紐づけ: {basisText[lk.basis] ?? lk.basis}</span>{/if}
+            </header>
+            <div class="body stack">
+              {#each fs as f, n (n)}<div><Badge tone={severityTone[f.severity]}>{severityText[f.severity]}</Badge> {f.message}</div>{/each}
+              {#if a.note === 'no_network'}
+                <div class="muted">ネットワークに問い合わせずに収集したため、成果物は読み取っていません</div>
+              {:else if a.errors?.length}
+                {#each a.errors as e, n (n)}<div class="bad-text selectable">{e}</div>{/each}
+              {:else if a.kind === 'maven'}
+                <dl class="props">
+                  <dt>最新</dt><dd class="mono">{a.latest ?? '—'}</dd>
+                  {#if l.release}<dt>リリース {l.release.version}</dt><dd>{#if a.has_release}<Badge tone="ok">配置済み</Badge>{:else}<Badge tone="bad">無い</Badge>{/if}</dd>{/if}
+                  <dt>metadata の release</dt><dd class="mono">{a.metadata_release ?? '—'}</dd>
+                  <dt>更新</dt><dd class="mono small">{a.last_updated ?? '—'}</dd>
+                  <dt>系列の版（{a.versions_total}）</dt><dd class="mono small">{a.versions?.join(', ')}</dd>
+                </dl>
+              {:else}
+                <dl class="props">
+                  {#if a.current}
+                    <dt>期待するタグ</dt>
+                    <dd>
+                      <span class="mono small">{Object.entries(a.current.expected).map(([k, v]) => `${k}=${v}`).join(', ')}</span> →
+                      {#if a.current.tag}<span class="mono">{a.current.tag}</span> <span class="mono small muted">{shortDigest(lk?.digest)}</span>{:else}<Badge tone="bad">無い</Badge>{/if}
+                    </dd>
+                  {/if}
+                  {#if a.latest}
+                    <dt>最新のイメージ</dt>
+                    <dd><span class="mono">{a.latest.tag}</span> <span class="muted small">{time(a.latest.created)}</span>
+                      {#if lk?.at_head === false}<Badge tone="warn">HEAD より前</Badge>{:else if lk?.at_head}<Badge tone="ok">HEAD 以降</Badge>{/if}</dd>
+                    <dt>ラベル</dt>
+                    <dd class="mono small selectable">
+                      {#each Object.entries(a.latest.labels ?? {}) as [k, v] (k)}<div>{k}={v}</div>{:else}<span class="muted">なし</span>{/each}
+                    </dd>
+                  {/if}
+                  <dt>タグ</dt><dd>{a.tags_total} 件（版のタグ {a.version_tags_total}）</dd>
+                </dl>
+                {#if a.moving_tags?.length}
+                  <div>
+                    <h3>動くタグ</h3>
+                    <table class="compact">
+                      <thead><tr><th>タグ</th><th>digest</th><th>指している版のタグ</th></tr></thead>
+                      <tbody>
+                        {#each a.moving_tags as m (m.tag)}
+                          {@const stale = a.version_tags?.[0] && m.exists && !m.points_to?.includes(a.version_tags[0].tag)}
+                          <tr>
+                            <td class="mono">{m.tag}</td>
+                            <td class="mono small">{m.exists ? shortDigest(m.digest) : '—'}</td>
+                            <td>
+                              {#if !m.exists}<Badge tone="warn">タグが無い</Badge>
+                              {:else if m.points_to?.length}<span class="mono small">{m.points_to.join(', ')}</span>{#if stale} <Badge tone="warn">最新ではない</Badge>{/if}
+                              {:else}<Badge tone="warn">新しい版のタグに無い</Badge>{/if}
+                            </td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  </div>
+                {/if}
+                {#if a.version_tags?.length}
+                  <div>
+                    <h3>新しい版のタグ</h3>
+                    <table class="compact">
+                      <thead><tr><th>タグ</th><th>置き換え</th><th>digest</th></tr></thead>
+                      <tbody>
+                        {#each a.version_tags as t (t.tag)}
+                          <tr>
+                            <td class="mono">{t.tag}</td>
+                            <td class="mono small muted">{Object.entries(t.vars ?? {}).map(([k, v]) => `${k}=${v}`).join(' ')}</td>
+                            <td class="mono small">{shortDigest(t.digest)}</td>
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  </div>
+                {/if}
+              {/if}
+            </div>
+          </section>
+        {:else}
+          <div class="card"><div class="empty">この系列には成果物の定義がありません</div></div>
+        {/each}
+      {:else if tab === 'prs'}
+        <section class="card">
+          <div class="flush">
+            {#if l.pull_requests?.length}
+              <table>
+                <thead><tr><th>#</th><th>題名</th><th>作成者</th><th>ブランチ</th><th>CI</th><th>更新</th></tr></thead>
+                <tbody>
+                  {#each l.pull_requests as p (p.id)}
+                    <tr>
+                      <td class="mono">{p.id}</td>
+                      <td>{p.title} {#if p.bot}<Badge tone="accent">ボット</Badge>{/if}{#if p.draft}<Badge>下書き</Badge>{/if}
+                        <div class="mono small muted selectable" title="外部のページは開きません">{p.url}</div></td>
+                      <td class="small">{p.author ?? '—'}</td>
+                      <td class="mono small">{p.source_branch} → {p.target_branch}</td>
+                      <td>{#if p.ci}<Badge tone={ciTone[p.ci.state]} title={p.ci.failed?.join(', ')}>{ciLabel[p.ci.state] ?? p.ci.state}</Badge>{:else}—{/if}</td>
+                      <td class="small muted">{time(p.updated_at)}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <div class="empty">{'pull_requests' in l ? 'この系列への開いている PR はありません' : 'PR は読み取っていません'}</div>
+            {/if}
+          </div>
+        </section>
+      {:else if tab === 'findings'}
+        <section class="card">
+          <div class="flush">
+            {#if d.findings.length}
+              <table>
+                <tbody>
+                  {#each d.findings as f, n (n)}
+                    <tr><td class="nowrap"><Badge tone={severityTone[f.severity]}>{severityText[f.severity]}</Badge></td><td class="small muted">{f.artifact ?? ''}</td><td>{f.message}</td></tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <div class="empty">指摘はありません</div>
+            {/if}
+          </div>
+        </section>
+      {:else if tab === 'changes'}
+        <section class="card">
+          <header>
+            <h2>前回からの変化</h2>
+            {#if d.diff}<span class="small muted">{time(d.diff.from.collected_at)} → {time(d.diff.to.collected_at)}</span>{/if}
+          </header>
+          <div class="flush">
+            {#if !d.diff}
+              <div class="empty">比べるスナップショットがまだありません（2 回以上集めると出ます）</div>
+            {:else if d.changes.length}
+              <table>
+                <tbody>
+                  {#each d.changes as c, n (n)}
+                    <tr><td class="nowrap"><Badge tone={changeKindTone[c.kind] ?? 'muted'}>{changeKindLabel[c.kind] ?? c.kind}</Badge></td><td>{c.message}</td></tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <div class="empty">前回から変化はありません</div>
+            {/if}
+          </div>
+        </section>
+      {/if}
+    {/snippet}
+  </Loader>
+</div>
+
+<style>
+  .grid2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+  h3 {
+    margin-bottom: 6px;
+    font-size: 13px;
+    color: var(--fg-2);
+  }
+  .commits {
+    margin: 0;
+    padding-left: 18px;
+  }
+  .commits li {
+    margin: 2px 0;
+  }
+  table.compact td,
+  table.compact th {
+    padding: 4px 8px;
+  }
+  .bad-text {
+    color: var(--bad);
+  }
+  .errbox {
+    border-left: 4px solid var(--bad);
+    color: var(--bad);
+  }
+  .nowrap {
+    white-space: nowrap;
+  }
+</style>

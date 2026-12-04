@@ -9,14 +9,37 @@
   import EnvDiff from './views/EnvDiff.svelte';
   import History from './views/History.svelte';
   import Auth from './views/Auth.svelte';
+  import Inventory from './views/Inventory.svelte';
+  import LineDetail from './views/LineDetail.svelte';
+  import Checks from './views/Checks.svelte';
+  import Timeline from './views/Timeline.svelte';
 
+  // 観測（状態の把握）を先に、更新（スキャン・変更・反映）を後に並べる
   const NAV = [
-    { id: 'overview', label: '概要', icon: 'M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z' },
-    { id: 'findings', label: 'Finding', icon: 'M12 3l9 16H3zM12 10v4M12 17h.01' },
-    { id: 'changes', label: '変更', icon: 'M6 3v12M18 9v12M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM6 9c0 4 12 2 12 6' },
-    { id: 'diff', label: '環境差分', icon: 'M4 6h7M4 12h7M4 18h7M15 6h5M15 12h5M15 18h5' },
-    { id: 'history', label: '履歴', icon: 'M12 7v5l3 2M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5' },
-    { id: 'auth', label: '認証', icon: 'M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5z' },
+    {
+      group: '観測',
+      items: [
+        { id: 'inventory', label: '状態', icon: 'M3 5h18M3 12h18M3 19h18M7 3v4M7 10v4M7 17v4', also: ['line'] },
+        { id: 'checks', label: '検査', icon: 'M9 12l2 2 4-4M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z' },
+        { id: 'timeline', label: '変化', icon: 'M3 12h4l3-8 4 16 3-8h4' },
+      ],
+    },
+    {
+      group: '更新',
+      items: [
+        { id: 'overview', label: 'スキャン', icon: 'M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z' },
+        { id: 'findings', label: 'Finding', icon: 'M12 3l9 16H3zM12 10v4M12 17h.01' },
+        { id: 'changes', label: '変更', icon: 'M6 3v12M18 9v12M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM6 9c0 4 12 2 12 6', also: ['change'] },
+        { id: 'diff', label: '環境差分', icon: 'M4 6h7M4 12h7M4 18h7M15 6h5M15 12h5M15 18h5' },
+      ],
+    },
+    {
+      group: 'その他',
+      items: [
+        { id: 'history', label: 'git と監査', icon: 'M12 7v5l3 2M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5' },
+        { id: 'auth', label: '認証', icon: 'M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5z' },
+      ],
+    },
   ];
 
   let startError = $state(null);
@@ -48,7 +71,7 @@
 
     <label class="project">
       <span>プロジェクト</span>
-      <select bind:value={ui.project} onchange={() => go('overview')} disabled={!ui.projects.length}>
+      <select bind:value={ui.project} onchange={() => go('inventory')} disabled={!ui.projects.length}>
         {#each ui.projects as p (p.id)}
           <option value={p.id}>{p.name}（{p.id}）</option>
         {/each}
@@ -56,15 +79,18 @@
     </label>
 
     <nav>
-      {#each NAV as n (n.id)}
-        <button
-          type="button"
-          class:active={ui.view === n.id || (n.id === 'changes' && ui.view === 'change')}
-          aria-current={ui.view === n.id ? 'page' : undefined}
-          onclick={() => go(n.id)}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d={n.icon} /></svg>
-          {n.label}
-        </button>
+      {#each NAV as g (g.group)}
+        <div class="group">{g.group}</div>
+        {#each g.items as n (n.id)}
+          <button
+            type="button"
+            class:active={ui.view === n.id || n.also?.includes(ui.view)}
+            aria-current={ui.view === n.id ? 'page' : undefined}
+            onclick={() => go(n.id)}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={n.icon} /></svg>
+            {n.label}
+          </button>
+        {/each}
       {/each}
     </nav>
 
@@ -96,7 +122,11 @@
     {:else if ui.project}
       {#key ui.project}
         <div class="page">
-          {#if ui.view === 'overview'}<Overview project={current} />
+          {#if ui.view === 'inventory'}<Inventory />
+          {:else if ui.view === 'line'}<LineDetail app={ui.line.app} line={ui.line.line} />
+          {:else if ui.view === 'checks'}<Checks />
+          {:else if ui.view === 'timeline'}<Timeline />
+          {:else if ui.view === 'overview'}<Overview project={current} />
           {:else if ui.view === 'findings'}<Findings />
           {:else if ui.view === 'changes'}<Changes />
           {:else if ui.view === 'change'}<ChangeDetail app={ui.change.app} id={ui.change.change} />
@@ -188,6 +218,15 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+  }
+  nav .group {
+    margin: 10px 10px 4px;
+    font-size: 11px;
+    letter-spacing: 0.05em;
+    color: color-mix(in srgb, var(--sidebar-fg) 60%, transparent);
+  }
+  nav .group:first-child {
+    margin-top: 0;
   }
   nav button {
     display: flex;

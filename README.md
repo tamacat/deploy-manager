@@ -14,7 +14,7 @@ AIエージェントと人間が協力して、アプリの更新作業とセキ
 - git ホスティング（GitHub / GitLab / Azure DevOps / CodeCommit / Bitbucket / 汎用 git）のリモートを扱う（PR の作成・承認の取得は GitHub / Azure DevOps / CodeCommit）
 - 同じ操作を CLI（`dm`）と MCP サーバ（`dm-mcp`）から使う。すべての操作を監査ログに残す
 - Maven の依存更新を提案・検証し（[dependency-auto-update-tool](https://github.com/tamacat/dependency-auto-update-tool)）、人の署名付き承認を経て、環境ごとの反映先リポジトリへ push する。経緯は管理リポジトリの台帳・SBOM・VEX に残す
-- GUI（`dm-gui`）で、Finding・差分・検証結果を確認し、承認と環境ごとの反映を行う
+- GUI（`dm-gui`）で、App・系列ごとのリポジトリと成果物の状態・検査・変化を見る。Finding・差分・検証結果を確認し、承認と環境ごとの反映を行う
 - git ホスティングの PR を承認の根拠にしたり、PR 経由で反映したりする。push の認証は `dm` が短期の資格情報を作って git に渡す（AWS IAM Identity Center / Entra ID / トークン）
 
 2026-12-03 に、実際のリポジトリ（GitHub の tamacat）に当てはめて構造を見直しました（[構造の見直し](docs/review/2026-12-03-structure-review.md)）。
@@ -22,6 +22,7 @@ AIエージェントと人間が協力して、アプリの更新作業とセキ
 M0 では、App の下に系列（版ごとのブランチ・版ごとのリポジトリ）とそこから出る成果物を書けるようにし、環境を任意にしました（[ADR-0012](docs/adr/0012-lines-and-observed-artifacts.md)）。
 M1 では、リポジトリ・系列・成果物の実際の状態を集めて保存できるようにしました（`inventory collect` / `inventory show`）。
 M2 では、集めた状態の検査（リリースと成果物の紐づけ、注意すべき状態）と、スナップショット間の差（更新の履歴）を加えました（`inventory check` / `inventory diff` / `inventory history`）。
+M3 では、GUI を観測を中心に組み直しました（状態・系列の詳細・検査・変化の画面）。
 
 ## ビルド
 
@@ -160,6 +161,12 @@ cd ..
 cargo build --release
 ./target/release/dm-gui --workspace C:/path/to/workspace.toml
 ```
+
+画面は「観測」（状態・検査・変化）、「更新」（スキャン・Finding・変更・環境差分）、「その他」（git と監査・認証）に分かれています。
+
+- 状態: App × 系列ごとに、指摘、HEAD、最新のリリースと未リリースのコミット、CI、PR、成果物を一覧します。行を選ぶと系列の詳細（HEAD とミラーとの差・リリース・成果物の動くタグと版のタグ・PR・指摘・前回からの変化）を開きます。「収集」で `inventory collect` を実行します（App で絞るとその App だけ）
+- 検査: 指摘を重さごとに並べ、リリース・コミットと成果物の紐づけを示します
+- 変化: 保存したスナップショットを 2 つ選んで、その間の変化を並べます
 
 画面からの操作は CLI・MCP と同じ操作定義を通り、監査ログに `gui` として残ります。操作主体の ID は CLI と同じ（`DM_ACTOR_ID` またはログオン名）です。
 本番への反映は、確認のため環境 ID の入力が必要です。

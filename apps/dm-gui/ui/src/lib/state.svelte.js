@@ -5,10 +5,12 @@ export const ui = $state({
   session: null,
   projects: [],
   project: null,
-  /** overview | findings | changes | diff | history | auth */
-  view: 'overview',
+  /** inventory | line | checks | timeline | overview | findings | changes | change | diff | history | auth */
+  view: 'inventory',
   /** 開いている ChangeRequest（{ app, change }） */
   change: null,
+  /** 開いている系列（{ app, line }） */
+  line: null,
   notices: [],
   /** 操作からの通知（デバイス認可のコードなど） */
   messages: [],
@@ -30,9 +32,11 @@ export function dismiss(id) {
   if (i >= 0) ui.notices.splice(i, 1);
 }
 
-export function go(view, change = null) {
+/** 画面を切り替える。arg は change（{ app, change }）か line（{ app, line }）の画面で使う */
+export function go(view, arg = null) {
   ui.view = view;
-  ui.change = change;
+  ui.change = view === 'change' ? arg : null;
+  ui.line = view === 'line' ? arg : null;
 }
 
 export function refresh() {
