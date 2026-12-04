@@ -2,8 +2,9 @@
   // 系列の詳細: HEAD・リリース・成果物（紐づけ・動くタグ）・PR・指摘・前回からの変化
   import Badge from '../components/Badge.svelte';
   import Loader from '../components/Loader.svelte';
+  import Modal from '../components/Modal.svelte';
   import Tabs from '../components/Tabs.svelte';
-  import { shortDigest, time } from '../lib/format.js';
+  import { actor, shortDigest, stateLabel, stateTone, time } from '../lib/format.js';
   import {
     ciLabel,
     ciTone,
@@ -15,24 +16,29 @@
     severityText,
     severityTone,
   } from '../lib/inventory.js';
-  import { act, call, go, ui } from '../lib/state.svelte.js';
+  import { act, call, go, notice, ui } from '../lib/state.svelte.js';
 
   let { app, line } = $props();
   let tab = $state('overview');
   let collecting = $state(false);
+  let proposing = $state(false);
+  let adopting = $state(null);
 
   async function load() {
-    const [inv, check, diff] = await Promise.all([
+    const [inv, check, diff, crs] = await Promise.all([
       call('inventory.show', { app, line }),
       call('inventory.check', { app, line }).catch(() => null),
       call('inventory.diff', { app, line }).catch(() => null),
+      call('change.list', { app, line }).catch(() => []),
     ]);
     const l = inv.lines[0];
     const repo = (inv.repos ?? []).find((r) => r.repo === l.repo);
     const findings = (check?.findings ?? []).filter((f) => f.line === line);
     const link = (check?.links ?? []).find((x) => x.line === line);
     const changes = (diff?.changes ?? []).filter((c) => c.line === line || (c.line == null && c.repo === l.repo));
-    return { inv, l, repo, findings, link, diff, changes };
+    // 取り込み済みの PR（進行中の ChangeRequest）
+    const adopted = new Map(crs.filter((c) => c.adopted && !TERMINAL.includes(c.state)).map((c) => [c.adopted.id, c.change]));
+    return { inv, l, repo, findings, link, diff, changes, crs, adopted };
   }
 
   async function collect() {
@@ -43,6 +49,28 @@
       /* 通知済み */
     } finally {
       collecting = false;
+    }
+  }
+
+  const TERMINAL = ['verified', 'rejected', 'closed'];
+
+  function opened(v) {
+    if (v?.change) go('change', { app, change: v.change });
+    if (v?.message && !v.created) notice('info', v.message, 0);
+  }
+
+  async function doPropose() {
+    opened(await act(`${app}/${line} の更新の提案`, 'change.propose', { app, line }, { inDialog: true }));
+  }
+
+  async function adopt(pr) {
+    adopting = pr;
+    try {
+      opened(await act(`PR #${pr} の取り込み`, 'change.adopt', { app, line, pr }));
+    } catch {
+      /* 通知済み */
+    } finally {
+      adopting = null;
     }
   }
 
@@ -64,6 +92,7 @@
         <div class="row">
           <span class="muted small">{time(d.inv.collected_at)} に収集</span>
           <button disabled={collecting} onclick={collect}>{collecting ? '収集中…' : 'この系列を収集'}</button>
+          <button class="primary" onclick={() => (proposing = true)}>更新を提案</button>
         </div>
       </header>
 
@@ -77,6 +106,7 @@
           { id: 'artifacts', label: '成果物', count: l.artifacts?.length ?? 0 },
           { id: 'prs', label: 'PR', count: l.pull_requests?.length ?? 0 },
           { id: 'findings', label: '指摘', count: d.findings.length },
+          { id: 'crs', label: '変更', count: d.crs.length },
           { id: 'changes', label: '前回からの変化', count: d.changes.length },
         ]}
         bind:active={tab} />
@@ -102,7 +132,13 @@
                     </dd>
                   {/each}
                   {#each l.upstream ?? [] as u (u.name)}
-                    <dt>上流 {u.name}</dt><dd class="mono">{u.value ?? ''}{#if u.error}<span class="bad-text">{u.error}</span>{/if}</dd>
+                    <dt>上流 {u.name}</dt>
+                    <dd>
+                      <span class="mono">{u.value ?? ''}</span>{#if u.error}<span class="bad-text">{u.error}</span>{/if}
+                      {#if u.outdated}<Badge tone="warn">新しい版 {u.latest}</Badge>{:else if u.latest}<Badge tone="ok">最新</Badge>{/if}
+                      {#if u.track}<span class="small muted">（追う範囲 {u.track}）</span>{/if}
+                      {#if u.source_error}<div class="bad-text small selectable">{u.source_error}</div>{/if}
+                    </dd>
                   {/each}
                 </dl>
               {:else}
@@ -248,7 +284,7 @@
           <div class="flush">
             {#if l.pull_requests?.length}
               <table>
-                <thead><tr><th>#</th><th>題名</th><th>作成者</th><th>ブランチ</th><th>CI</th><th>更新</th></tr></thead>
+                <thead><tr><th>#</th><th>題名</th><th>作成者</th><th>ブランチ</th><th>CI</th><th>更新</th><th></th></tr></thead>
                 <tbody>
                   {#each l.pull_requests as p (p.id)}
                     <tr>
@@ -259,6 +295,15 @@
                       <td class="mono small">{p.source_branch} → {p.target_branch}</td>
                       <td>{#if p.ci}<Badge tone={ciTone[p.ci.state]} title={p.ci.failed?.join(', ')}>{ciLabel[p.ci.state] ?? p.ci.state}</Badge>{:else}—{/if}</td>
                       <td class="small muted">{time(p.updated_at)}</td>
+                      <td class="nowrap">
+                        {#if d.adopted.has(p.id)}
+                          <button class="ghost" onclick={() => go('change', { app, change: d.adopted.get(p.id) })}>{d.adopted.get(p.id)}</button>
+                        {:else}
+                          <button disabled={adopting != null} title="PR の head を取得して ChangeRequest にします（GitHub には書き込みません）" onclick={() => adopt(p.id)}>
+                            {adopting === p.id ? '取り込み中…' : '取り込む'}
+                          </button>
+                        {/if}
+                      </td>
                     </tr>
                   {/each}
                 </tbody>
@@ -281,6 +326,30 @@
               </table>
             {:else}
               <div class="empty">指摘はありません</div>
+            {/if}
+          </div>
+        </section>
+      {:else if tab === 'crs'}
+        <section class="card">
+          <div class="flush">
+            {#if d.crs.length}
+              <table>
+                <thead><tr><th>ChangeRequest</th><th>題名</th><th>状態</th><th>反映済みの環境</th><th>提案者</th><th>作成</th></tr></thead>
+                <tbody>
+                  {#each d.crs as c (c.change)}
+                    <tr class="clickable" onclick={() => go('change', { app, change: c.change })}>
+                      <td class="mono">{c.change}</td>
+                      <td>{c.title}{#if c.adopted} <Badge tone="accent">PR #{c.adopted.id}</Badge>{/if}</td>
+                      <td><Badge tone={stateTone[c.state]}>{stateLabel[c.state] ?? c.state}</Badge></td>
+                      <td class="small">{c.published.join(' → ') || '—'}</td>
+                      <td class="small">{actor(c.proposer)}</td>
+                      <td class="small muted">{time(c.created_at)}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <div class="empty">この系列の ChangeRequest はありません</div>
             {/if}
           </div>
         </section>
@@ -310,6 +379,13 @@
     {/snippet}
   </Loader>
 </div>
+
+<Modal bind:open={proposing} title={`${app} / ${line} の更新を提案する`} confirmLabel="提案する" canConfirm={true} onconfirm={doPropose}>
+  <p class="muted small" style="margin:0">
+    系列のブランチを別の場所に clone し、系列の updater と設定（JDK など）で更新ツールを実行します。候補ごとにビルドとテストを行い、
+    通った更新だけをコミットします。数分かかることがあります。元の作業コピーには書き込みません。
+  </p>
+</Modal>
 
 <style>
   .grid2 {

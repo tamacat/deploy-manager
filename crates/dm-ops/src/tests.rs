@@ -713,7 +713,7 @@ fn inventory_collects_lines_and_artifacts() {
             Reply::json(
                 200,
                 &json!([
-                    { "number": 5, "html_url": "u5", "title": "Bump lib", "user": { "login": "dependabot[bot]", "type": "Bot" },
+                    { "number": 5, "html_url": "u5", "title": "Bump org.ex:lib from 1.0.0 to 1.1.0", "user": { "login": "dependabot[bot]", "type": "Bot" },
                       "head": { "ref": "dependabot/maven/lib", "sha": "ab12" }, "base": { "ref": "v1.7" } },
                     { "number": 6, "html_url": "u6", "title": "docs", "user": { "login": "alice", "type": "User" },
                       "head": { "ref": "docs", "sha": "cd34" }, "base": { "ref": "main" } }
@@ -925,5 +925,61 @@ branch = "v2.0"
     let whole = run(&c, "inventory.diff", json!({ "project": "oss", "from": first }));
     assert!(whole["changes"].as_array().unwrap().iter().any(|x| x["kind"] == "head"), "{whole}");
     assert!(execute(&c, "inventory.diff", &json!({ "project": "oss", "from": "nope" })).is_err());
+
+    // PR の取り込み（M4）: dependabot の PR #5 を系列 1.7 の ChangeRequest にする
+    git(&src, &["checkout", "-q", "-b", "dependabot/maven/lib", "v1.7"]);
+    std::fs::write(src.join("pom.xml"), "<lib>1.1.0</lib>").unwrap();
+    git(&src, &["add", "."]);
+    git(&src, &["commit", "-q", "-m", "Bump org.ex:lib from 1.0.0 to 1.1.0"]);
+    let pr_head = git(&src, &["rev-parse", "HEAD"]);
+    git(&src, &["checkout", "-q", "main"]);
+    git(
+        &root,
+        &[
+            "--git-dir",
+            origin.to_str().unwrap(),
+            "fetch",
+            "-q",
+            src.to_str().unwrap(),
+            "+refs/heads/dependabot/maven/lib:refs/pull/5/head",
+        ],
+    );
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "ops@example.invalid"],
+        &["config", "user.name", "ops"],
+        &["config", "commit.gpgsign", "false"],
+        &["add", "."],
+        &["commit", "-q", "-m", "init"],
+    ] {
+        git(&mgmt, args);
+    }
+    let a = run(&c, "change.adopt", json!({ "project": "oss", "app": "app", "pr": "#5" }));
+    assert_eq!((a["created"].as_bool(), a["line"].as_str()), (Some(true), Some("1.7")), "{a}");
+    assert_eq!(a["head_commit"], pr_head.as_str());
+    assert_eq!(a["commits"].as_array().unwrap().len(), 1, "{a}");
+    assert!(
+        a["warnings"].to_string().contains("ab12") || a["warnings"].to_string().contains("head"),
+        "モックの head と違う: {a}"
+    );
+    let cr_id = a["change"].as_str().unwrap().to_string();
+    let cr = run(&c, "change.show", json!({ "project": "oss", "app": "app", "change": cr_id }));
+    assert_eq!(cr["adopted"]["id"], "5", "{cr}");
+    assert_eq!((cr["base_branch"].as_str(), cr["updater"].as_str()), (Some("v1.7"), Some("pull-request")));
+    assert_eq!(cr["updates"][0]["target"], "org.ex:lib");
+    assert_eq!(cr["updates"][0]["classification"], "MINOR");
+    // 同じ PR は 2 度取り込まない
+    let again = run(&c, "change.adopt", json!({ "project": "oss", "app": "app", "pr": "5" }));
+    assert_eq!((again["created"].as_bool(), again["change"].as_str()), (Some(false), Some(cr_id.as_str())), "{again}");
+    // 系列で絞った一覧
+    let listed = run(&c, "change.list", json!({ "project": "oss", "app": "app", "line": "1.7" }));
+    let listed = listed.as_array().unwrap();
+    assert_eq!((listed.len(), listed[0]["adopted"]["id"].as_str()), (1, Some("5")), "{listed:?}");
+    let none = run(&c, "change.list", json!({ "project": "oss", "app": "app", "line": "next" }));
+    assert_eq!(none.as_array().unwrap().len(), 0);
+    // 宛先が系列のブランチと違う・番号が無い・番号が不正
+    assert!(execute(&c, "change.adopt", &json!({ "project": "oss", "app": "app", "pr": "6", "line": "1.7" })).is_err());
+    assert!(execute(&c, "change.adopt", &json!({ "project": "oss", "app": "app", "pr": "99" })).is_err());
+    assert!(execute(&c, "change.adopt", &json!({ "project": "oss", "app": "app", "pr": "5;x" })).is_err());
     std::fs::remove_dir_all(&root).ok();
 }

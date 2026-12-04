@@ -26,7 +26,7 @@ repo = "zabbix50"
 branch = "main"
 status = "maintained"
 versions = "5.0.*"
-upstream = [{ name = "zabbix", path = "sources/zabbix-{version}" }]
+upstream = [{ name = "zabbix", path = "sources/zabbix-{version}", source = "https://github.com/zabbix/zabbix.git" }]
 
 [[line.artifact]]
 id = "server"
@@ -63,7 +63,7 @@ repo = "zabbix60"
 branch = "main"
 status = "maintained"
 versions = "6.0.*"
-upstream = [{ name = "zabbix", path = "sources/zabbix-{version}" }]
+upstream = [{ name = "zabbix", path = "sources/zabbix-{version}", source = "https://github.com/zabbix/zabbix.git" }]
 
 [[line.artifact]]
 id = "server"
@@ -100,7 +100,7 @@ repo = "zabbix70"
 branch = "main"
 status = "active"
 versions = "7.0.*"
-upstream = [{ name = "zabbix", path = "sources/zabbix-{version}" }]
+upstream = [{ name = "zabbix", path = "sources/zabbix-{version}", source = "https://github.com/zabbix/zabbix.git" }]
 
 [[line.artifact]]
 id = "server"
@@ -137,7 +137,7 @@ repo = "zabbix80"
 branch = "main"
 status = "active"
 versions = "8.0.*"
-upstream = [{ name = "zabbix", path = "sources/zabbix-{version}" }]
+upstream = [{ name = "zabbix", path = "sources/zabbix-{version}", source = "https://github.com/zabbix/zabbix.git" }]
 
 [[line.artifact]]
 id = "server"

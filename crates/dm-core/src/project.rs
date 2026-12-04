@@ -574,6 +574,29 @@ fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) ->
                     format!("upstream {} には file と key、または path のどちらかを書いてください", u.name),
                 )),
             }
+            // 新しい版を探す上流のリポジトリ（https / ssh / file の git の URL）
+            if let Some(src) = &u.source
+                && !(src.starts_with("https://") || src.starts_with("ssh://") || src.starts_with("file://"))
+            {
+                issues.push(Issue::error(
+                    &loc,
+                    format!("upstream の source {src:?} は https:// / ssh:// / file:// の URL にしてください"),
+                ));
+            }
+            if let Some(t) = &u.source_tag
+                && placeholders(t).is_none_or(|p| p != ["version"])
+            {
+                issues.push(Issue::error(
+                    &loc,
+                    format!("upstream の source_tag {t:?} は {{version}} を 1 つ含めてください"),
+                ));
+            }
+            if (u.source_tag.is_some() || u.track.is_some()) && u.source.is_none() {
+                issues.push(Issue::warning(
+                    &loc,
+                    format!("upstream {} の source_tag・track は source が無いと使いません", u.name),
+                ));
+            }
         }
         let mut art_ids = BTreeSet::new();
         for a in &l.artifacts {
@@ -834,7 +857,7 @@ repo = "nope"
 [[line]]
 id = "x"
 repo = "src"
-upstream = [{ name = "zbx", file = "../.env", key = "V" }, { name = "php", path = "sources/php" }]
+upstream = [{ name = "zbx", file = "../.env", key = "V", source = "git@example:z.git" }, { name = "php", path = "sources/php", source_tag = "php-" }]
 
 [[line.artifact]]
 id = "img"
@@ -875,6 +898,9 @@ coordinates = "only-artifact"
             "ブランチ \"\" を使う系列が複数あります",
             "upstream の file \"../.env\"",
             "upstream の path \"sources/php\"",
+            "upstream の source \"git@example:z.git\"",
+            "upstream の source_tag \"php-\"",
+            "source が無いと使いません",
             "レジストリ quay がありません",
             "tags の \"{upstream.node}-{date}\"",
             "チャネル central がありません",

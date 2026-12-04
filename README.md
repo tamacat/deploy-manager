@@ -23,6 +23,7 @@ M0 では、App の下に系列（版ごとのブランチ・版ごとのリポ�
 M1 では、リポジトリ・系列・成果物の実際の状態を集めて保存できるようにしました（`inventory collect` / `inventory show`）。
 M2 では、集めた状態の検査（リリースと成果物の紐づけ、注意すべき状態）と、スナップショット間の差（更新の履歴）を加えました（`inventory check` / `inventory diff` / `inventory history`）。
 M3 では、GUI を観測を中心に組み直しました（状態・系列の詳細・検査・変化の画面）。
+M4 では、系列ごとの更新（系列のブランチと JDK）、既存の PR（dependabot など）の ChangeRequest への取り込み、上流の新しい版の検出を加えました（`change propose --line` / `change adopt`）。
 
 ## ビルド
 
@@ -112,6 +113,25 @@ dm -p tamacat inventory diff --from 20261203T142322Z --app httpd
 紐づけは、系列ごとに「どのコミット・版がどの成果物になったか」を、根拠（git のリリースタグ / イメージのラベル / 作成日時）と一緒に出します。
 `inventory collect` は毎回、その時点の全体の状態を日時ごとのファイルに保存します（範囲を絞った収集も前回の状態に重ねます）。`inventory diff` はその間の HEAD・リリース・CI・PR・上流の版・成果物・動くタグ・ブランチの変化を並べます。
 
+### 系列ごとの更新と PR の取り込み（M4）
+
+```powershell
+dm -p tamacat change propose --app httpd --line 1.6     # v1.6 を JDK 8 で更新・検証
+dm -p tamacat change propose --app httpd --line 1.7     # v1.7 を JDK 25 で
+dm -p tamacat change adopt --app libs --line dao-1.x --pr 6   # 開いている PR を ChangeRequest に
+dm -p tamacat change list --app libs --line dao-1.x
+```
+
+`change propose --line` は系列のブランチを元に、系列の `updater` と `update`（`jdk` など）で提案します。
+`change adopt` は GitHub の開いている PR の head を手元に取得し、PR の宛先のブランチの系列の ChangeRequest にします（GitHub には書き込みません）。dependabot・Snyk の題名から更新の内容を読みます。取り込んだ後は、ほかの提案と同じく検証・承認・反映に進めます。
+
+上流の新しい版は、`upstream` に上流の git リポジトリを書くと、収集のときにタグから調べます（検査の `upstream_outdated`）。
+
+```toml
+upstream = [{ name = "zabbix", path = "sources/zabbix-{version}", source = "https://github.com/zabbix/zabbix.git" }]
+# source_tag = "v{version}"（タグの形。既定は "{version}"）、track = "7.0.*"（追う範囲。既定は今の版の先頭 2 つ）
+```
+
 ### MCP サーバ
 
 ```json
@@ -167,6 +187,7 @@ cargo build --release
 - 状態: App × 系列ごとに、指摘、HEAD、最新のリリースと未リリースのコミット、CI、PR、成果物を一覧します。行を選ぶと系列の詳細（HEAD とミラーとの差・リリース・成果物の動くタグと版のタグ・PR・指摘・前回からの変化）を開きます。「収集」で `inventory collect` を実行します（App で絞るとその App だけ）
 - 検査: 指摘を重さごとに並べ、リリース・コミットと成果物の紐づけを示します
 - 変化: 保存したスナップショットを 2 つ選んで、その間の変化を並べます
+- 系列の詳細からは、その系列の更新の提案（「更新を提案」）と、PR の取り込み（PR のタブの「取り込む」）ができます。系列の ChangeRequest は「変更」のタブに出ます
 
 画面からの操作は CLI・MCP と同じ操作定義を通り、監査ログに `gui` として残ります。操作主体の ID は CLI と同じ（`DM_ACTOR_ID` またはログオン名）です。
 本番への反映は、確認のため環境 ID の入力が必要です。

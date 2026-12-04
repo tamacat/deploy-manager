@@ -138,6 +138,8 @@ struct Session<'a> {
     digests: RefCell<BTreeMap<TagKey, Option<String>>>,
     images: RefCell<BTreeMap<TagKey, Cached<Option<dm_oci::ImageInfo>>>>,
     maven: RefCell<BTreeMap<RepoKey, Cached<MavenMeta>>>,
+    /// 上流のリポジトリの URL → タグの名前
+    upstream_tags: RefCell<BTreeMap<String, Cached<Vec<String>>>>,
 }
 
 type Cached<T> = std::result::Result<T, String>;
@@ -230,6 +232,15 @@ impl<'a> Session<'a> {
         i
     }
 
+    fn upstream_tags(&self, url: &str) -> Cached<Vec<String>> {
+        if let Some(t) = self.upstream_tags.borrow().get(url) {
+            return t.clone();
+        }
+        let t = dm_git::ls_remote_tags(&git_tool(self.ctx), url).map_err(|e| e.message);
+        self.upstream_tags.borrow_mut().insert(url.to_string(), t.clone());
+        t
+    }
+
     fn maven(&self, channel: &str, coordinates: &str) -> Cached<MavenMeta> {
         let key = (channel.to_string(), coordinates.to_string());
         if let Some(m) = self.maven.borrow().get(&key) {
@@ -270,6 +281,7 @@ fn collect(ctx: &Context, input: &Value) -> Result<Value> {
         digests: RefCell::default(),
         images: RefCell::default(),
         maven: RefCell::default(),
+        upstream_tags: RefCell::default(),
     };
 
     let mut repos = Vec::new();
@@ -719,10 +731,38 @@ fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bo
             if let Ok(val) = &value {
                 upstream_vals.insert(u.name.clone(), val.clone());
             }
-            ups.push(match value {
+            let mut e = match &value {
                 Ok(val) => json!({ "name": u.name, "value": val }),
                 Err(e) => json!({ "name": u.name, "error": e }),
-            });
+            };
+            // 上流の新しい版（上流のリポジトリのタグ）
+            if let Some(src) = &u.source
+                && s.network
+            {
+                let track = u.track.clone().or_else(|| value.as_ref().ok().map(|v| default_track(v)));
+                e["source"] = json!(src);
+                e["track"] = json!(track);
+                match s.upstream_tags(src) {
+                    Ok(tags) => {
+                        let pattern = u.source_tag.as_deref().unwrap_or("{version}");
+                        if let Some((ver, tag)) = latest_upstream(&tags, pattern, track.as_deref()) {
+                            e["latest"] = json!(ver);
+                            e["latest_tag"] = json!(tag);
+                            if let Ok(cur) = &value {
+                                e["outdated"] = json!(compare_versions(&ver, cur) == Ordering::Greater);
+                            }
+                        } else {
+                            e["source_error"] = json!(format!(
+                                "上流のタグ（{} 件）に、追う範囲 {} の {pattern} の形の正式版がありません",
+                                tags.len(),
+                                track.as_deref().unwrap_or("*")
+                            ));
+                        }
+                    }
+                    Err(err) => e["source_error"] = json!(err),
+                }
+            }
+            ups.push(e);
         }
         v["upstream"] = json!(ups);
 
@@ -790,6 +830,26 @@ fn read_upstream(
         return found.into_iter().next().ok_or_else(|| format!("{pattern} に一致するものがありません"));
     }
     Err("upstream の定義がありません".into())
+}
+
+/// 追う版の範囲の既定: 今の版の先頭 2 つの数字（`7.0.32` → `7.0.*`）。
+fn default_track(current: &str) -> String {
+    let parts: Vec<&str> = current.split('.').take(2).collect();
+    format!("{}.*", parts.join("."))
+}
+
+/// 上流のタグから、追う範囲の最新の版（正式版だけ。数字と `.` の版）。戻り値は (版, タグ)。
+fn latest_upstream(tags: &[String], pattern: &str, track: Option<&str>) -> Option<(String, String)> {
+    let mut found: Vec<(String, String)> = tags
+        .iter()
+        .filter_map(|t| {
+            let ver = match_pattern(pattern, t)?.get("version")?.clone();
+            let release = !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.');
+            (release && track.is_none_or(|g| glob_match(g, &ver))).then(|| (ver, t.clone()))
+        })
+        .collect();
+    found.sort_by(|a, b| compare_versions(&b.0, &a.0));
+    found.into_iter().next()
 }
 
 // ---------------------------------------------------------------- 成果物
@@ -1004,6 +1064,19 @@ mod tests {
         assert_eq!(m.versions, ["1.5", "1.7.0"]);
         assert_eq!(m.release.as_deref(), Some("1.7.0"));
         assert_eq!(m.last_updated.as_deref(), Some("20261121"));
+    }
+
+    #[test]
+    fn upstream_latest() {
+        let tags: Vec<String> = ["7.0.31", "7.0.32", "7.0.33rc1", "7.0.4", "7.2.0", "6.0.49", "zabbix-7.0.40"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(default_track("7.0.32"), "7.0.*");
+        // rc は除き、7.0.4 より 7.0.32 が新しい
+        assert_eq!(latest_upstream(&tags, "{version}", Some("7.0.*")), Some(("7.0.32".into(), "7.0.32".into())));
+        assert_eq!(latest_upstream(&tags, "zabbix-{version}", None), Some(("7.0.40".into(), "zabbix-7.0.40".into())));
+        assert_eq!(latest_upstream(&tags, "{version}", Some("9.*")), None);
     }
 
     #[test]

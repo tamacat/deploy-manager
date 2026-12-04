@@ -64,7 +64,7 @@
                 {#each list as c (c.change)}
                   <tr class="clickable" onclick={() => go('change', { app: c.app, change: c.change })}>
                     <td class="mono">{c.change}</td>
-                    <td class="small">{c.app} / {c.repo}</td>
+                    <td class="small">{c.app} / {c.repo}{#if c.line} <Badge tone="muted">系列 {c.line}</Badge>{/if}{#if c.adopted} <Badge tone="accent">PR #{c.adopted.id}</Badge>{/if}</td>
                     <td>{c.title}</td>
                     <td><Badge tone={stateTone[c.state]}>{stateLabel[c.state] ?? c.state}</Badge></td>
                     <td class="small">{c.published.join(' → ') || '—'}</td>

@@ -17,6 +17,7 @@ export const changeKindLabel = {
   pr_opened: 'PR',
   pr_closed: 'PR',
   upstream: '上流',
+  upstream_release: '上流の新版',
   artifact: '成果物',
   moving_tag: '動くタグ',
   line_added: '系列',
@@ -32,6 +33,7 @@ export const changeKindTone = {
   ci: 'info',
   head: 'info',
   upstream: 'accent',
+  upstream_release: 'warn',
 };
 
 export const key = (app, line) => `${app}/${line}`;

@@ -96,9 +96,12 @@
           </div>
           <h1>{cr.title}</h1>
           <div class="muted small">
-            {cr.app} / {cr.repo} · 提案 {actor(cr.proposer)} · {time(cr.created_at)} ·
+            {cr.app} / {cr.repo}{#if cr.line}{` · 系列 ${cr.line}`}{/if} · 提案 {actor(cr.proposer)} · {time(cr.created_at)} ·
             <span class="mono">{cr.base_branch ?? ''}@{short(cr.base_commit)} → {cr.branch}@{short(cr.head_commit)}</span>
           </div>
+          {#if cr.adopted}
+            <div class="small">取り込んだ PR #{cr.adopted.id}（{cr.adopted.source_branch} → {cr.adopted.target_branch}）: <span class="mono selectable">{cr.adopted.url}</span></div>
+          {/if}
           {#if cr.review}
             <div class="small">レビュー用 PR: <span class="mono selectable">{cr.review.url}</span></div>
           {/if}
@@ -109,7 +112,7 @@
               {busy === 'change.validate' ? '検証中…' : '検証する'}
             </button>
           {/if}
-          {#if !cr.review && ['proposed', 'validated', 'approved'].includes(cr.state)}
+          {#if !cr.review && !cr.adopted && ['proposed', 'validated', 'approved'].includes(cr.state)}
             <button disabled={!!busy} onclick={() => simple('レビュー用 PR', 'change.review')} title="提案のブランチを source リポジトリへ push し、PR を作る">
               {busy === 'change.review' ? 'PR を作成中…' : 'レビュー用 PR を作る'}
             </button>

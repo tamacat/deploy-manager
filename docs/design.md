@@ -1,6 +1,6 @@
 # deploy-manager 設計書
 
-- 状態: ドラフト（v0.11）
+- 状態: ドラフト（v0.12）
 - 作成日: 2026-12-03
 - 関連: [ADR 一覧](adr/)
 
@@ -19,6 +19,7 @@
 | v0.9 | 2026-12-03 | M1（観測の収集）を実装し、tamacat の実リポジトリで確かめた結果を追記（12.7）。`inventory.collect` / `inventory.show`、レジストリの `blob_hosts`、Windows での長いパス |
 | v0.10 | 2026-12-04 | M2（検査と更新の履歴）を実装し、結果を追記（12.7）。`inventory.check` / `inventory.diff` / `inventory.history`。日時ごとのスナップショットを全体の状態として保存する |
 | v0.11 | 2026-12-05 | M3（観測を中心にした GUI）を実装し、結果を追記（12.7）。状態・系列の詳細・検査・変化の画面。ナビゲーションを観測・更新・その他に分けた |
+| v0.12 | 2026-12-05 | M4（系列ごとの更新、既存の PR の取り込み、上流の版の検出）を実装し、結果を追記（12.7）。`change.propose` の `line`、`change.adopt`、`upstream` の `source`・`source_tag`・`track` |
 
 ---
 
@@ -803,7 +804,7 @@ P3 で残っているもの:
 - GitLab / Bitbucket の API（PR の作成・承認の取得）
 - イメージ: 複数プラットフォーム（index）、分割アップロード、レジストリ間のマウント、イメージの SBOM、実際のレジストリでの確認
 
-### 12.7 見直し後の計画と M0〜M3 の実装状況（2026-12-05）
+### 12.7 見直し後の計画と M0〜M4 の実装状況（2026-12-05）
 
 第一段階の目的を「あちこちの git リポジトリの状態の把握・可視化」と「更新の AI・ツールによる自動化」とし、次の順に進める。各段階の完了条件は、tamacat の実リポジトリを読み取って確かめられること。GitHub・Docker Hub への書き込みは M5 まで行わない。
 
@@ -813,7 +814,7 @@ P3 で残っているもの:
 | M1 | 観測の収集（git のブランチ・タグ・リモート間の差、GitHub の PR と CI の状態、レジストリのタグ・digest・ラベル、Maven のメタデータ）。スナップショットとして保存 | 完了 |
 | M2 | リリースの紐づけと検査（タグはあるのに成果物が無い、動くタグが古い、放置されたブランチなど）。スナップショット間の差 | 完了 |
 | M3 | GUI を観測を中心にした一覧（App / 系列 × 状態）と系列の詳細に作り直す | 完了 |
-| M4 | 系列ごとの更新（ブランチと JDK）、既存の PR（dependabot・自動更新）の取り込み、上流の版の検出 | 未着手 |
+| M4 | 系列ごとの更新（ブランチと JDK）、既存の PR（dependabot・自動更新）の取り込み、上流の版の検出 | 完了 |
 | M5 | リリースのタグの push → CI が作った成果物の観測 → `verified`。AWS（CodeCommit・PR マージ）を実環境で確認 | 未着手 |
 
 M0 で行ったこと（[ADR-0012](adr/0012-lines-and-observed-artifacts.md)）:
@@ -872,6 +873,19 @@ M3 で分かったこと（tamacat の実データを開発用ブリッジで表
 - 系列ごとの表の幅は、成果物の数と値の長さで決まる（zabbix は 1 系列に 4 イメージ）。同じ値をまとめ、指摘の列を系列の隣に置くと、既定の窓（1320 × 860）に収まった
 - 指摘は系列の行に重さごとの件数で出し、内容はツールチップと検査の画面で読む形が、15 系列の一覧では見やすかった
 
+M4 で行ったこと:
+
+- 系列ごとの更新: `change.propose` に `line` を加えた。系列のブランチ（ツールが管理する clone では fetch したリモートのブランチ）を元に、系列の `updater` と `update`（JDK など）で更新ツールを動かす。ChangeRequest に `line` を記録し、`change.list` を系列で絞れる
+- 既存の PR の取り込み（`change.adopt`、手元への書き込み、AI も可）: GitHub の開いている PR の head（`refs/pull/<番号>/head`）と宛先のブランチを、手元の clone の専用の ref（`refs/dm/pull/…`）に取得し、宛先との merge-base を元にした ChangeRequest（`updater = "pull-request"`、`adopted` に元の PR）にする。系列は PR の宛先のブランチから決める。dependabot・Snyk の題名（`Bump <依存> from <版> to <版>`、`Upgrade …`）から更新の内容を読む。同じ PR を 2 度は取り込まない（PR の head が変わっていれば知らせる）。GitHub には書き込まない。取り込んだ提案は新しいレビュー用の PR を作らず、`change.review` は元の PR の状態を返す
+- 上流の版の検出: `upstream` に `source`（上流の git リポジトリ）、`source_tag`（タグの形。既定は `{version}`）、`track`（追う版の範囲。既定は今の版の先頭 2 つの数字、`7.0.32` → `7.0.*`）を加えた。収集のときに `git ls-remote --tags` で正式版（数字と `.` だけ）の最新を求め、検査は新しい版があれば `upstream_outdated`（警告）、確かめられなければ情報を出す。差には `upstream_release` が出る
+- GUI: 系列の詳細に「更新を提案」、PR ごとの「取り込む」（取り込み済みなら ChangeRequest へ）、系列の ChangeRequest のタブ、上流の最新の版を加えた。変更の一覧と ChangeRequest の画面に系列と元の PR を出す
+
+M4 で分かったこと（tamacat の実データ、管理リポジトリは手元の写し）:
+
+- 取り込み: dao の dependabot の PR #5・#6、core の Snyk の PR #40 を、それぞれの系列（`dao-1.x`・`core-1.x`）の ChangeRequest にできた（CLI と画面）。閉じた PR（#43）は「開いている PR はありません」で止まる。ライブラリのように App に source リポジトリが複数あるときは `line` か `repo` の指定が要る
+- 系列ごとの更新: httpd 1.6（JDK 8、`v1.6`）と 1.7（JDK 25、`v1.7`）で別々に更新ツールが動いた（元のコミット・検出した依存の数が系列ごとに違う。1.6 は 11、1.7 は 6）。どちらも、いまは適用できる更新が無かった。1.6 は logback-core に脆弱性があるが、1.3 系の範囲に修正版が無い（ツールの判定は `NO_UPDATE_AVAILABLE`）
+- 上流: zabbix の 6.0・7.0・8.0 は GitHub の `zabbix/zabbix` のタグで最新と確かめられた（6.0.49・7.0.32・8.0.0）。5.0 のタグは GitHub に無く、「確かめられない」の情報になる。古い版を追うには、`source` に別のミラーを指定する
+
 ---
 
 ## 13. 未決事項
@@ -888,4 +902,4 @@ M3 で分かったこと（tamacat の実データを開発用ブリッジで表
 | 8 | 環境ブランチ方式とタグ方式のどちらを既定にするか | CD 側の作りに合わせて Deployment ごとに選択 | P1 |
 | 9 | プロジェクトの雛形 | `dm project init` で既定の Playbook / Policy / 環境（dev / test / stage / prod）を生成。環境の無いプロジェクトは `--environments none` | P0 |
 | 10 | zabbix のイメージとコミットの紐づけ | CI でイメージに `org.opencontainers.image.revision` と `version` のラベルを付ける（各リポジトリのワークフローの変更） | M2 まで |
-| 11 | tamacat の管理リポジトリの置き場所 | M4 までは手元（`examples/projects/tamacat` を元にする） | M5 まで |
+| 11 | tamacat の管理リポジトリの置き場所 | M4 までは手元（`examples/projects/tamacat` を元にする）。M4 の取り込みは手元の写しで確かめた | M5 まで |

@@ -290,6 +290,12 @@ pub struct UpstreamPin {
     pub key: Option<String>,
     /// 版を名前に含むファイル・ディレクトリの形
     pub path: Option<String>,
+    /// 上流の git リポジトリ（新しい版をタグから探す。`git ls-remote` で読むだけ）
+    pub source: Option<String>,
+    /// 上流のタグの形（既定 `{version}`）
+    pub source_tag: Option<String>,
+    /// 追う版の範囲（glob。既定は今の版の先頭 2 つの数字、例: `7.0.32` → `7.0.*`）
+    pub track: Option<String>,
 }
 
 /// 成果物の種類。

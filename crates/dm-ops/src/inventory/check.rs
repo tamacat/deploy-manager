@@ -178,6 +178,34 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
         );
     }
 
+    // 上流の新しい版
+    for u in l["upstream"].as_array().into_iter().flatten() {
+        if u["outdated"] == true {
+            f.push(
+                weigh(status, "warning"),
+                "upstream_outdated",
+                &at,
+                None,
+                format!(
+                    "上流 {} の新しい版 {} があります（いまは {}、追う範囲 {}）",
+                    str_of(&u["name"]),
+                    str_of(&u["latest"]),
+                    str_of(&u["value"]),
+                    str_of(&u["track"])
+                ),
+            );
+        }
+        if let Some(e) = u["source_error"].as_str() {
+            f.push(
+                "info",
+                "upstream_error",
+                &at,
+                None,
+                format!("上流 {} の新しい版を確かめられません: {}", str_of(&u["name"]), first_line(e)),
+            );
+        }
+    }
+
     // 他のリモート（ミラーなど）
     for r in l["remotes"].as_array().into_iter().flatten() {
         let name = str_of(&r["remote"]);
@@ -479,7 +507,7 @@ mod tests {
                 "release": { "tag": "v1.7.1", "version": "1.7.1", "commit": "cccc", "commits_since": 3 },
                 "remotes": [{ "remote": "mirror", "exists": true, "missing": 1, "extra": 0 }],
                 "pull_requests": [{ "id": "5", "title": "bump", "bot": true, "ci": { "state": "failure" } }],
-                "upstream": [],
+                "upstream": [{ "name": "tomcat", "value": "11.0.27", "latest": "11.0.30", "track": "11.0.*", "outdated": true }],
                 "artifacts": [
                     { "id": "jar", "kind": "maven", "coordinates": "o:a", "latest": "1.7.0", "has_release": false },
                     { "id": "image", "kind": "image", "repository": "o/a",
@@ -507,6 +535,7 @@ mod tests {
             ("warning", "moving_tag_stale"),
             ("warning", "moving_tag_missing"),
             ("info", "stale_branches"),
+            ("warning", "upstream_outdated"),
         ] {
             assert!(c.contains(&(want.0.to_string(), want.1.to_string())), "{want:?} が無い: {c:?}");
         }

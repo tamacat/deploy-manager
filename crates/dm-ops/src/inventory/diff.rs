@@ -152,6 +152,28 @@ fn diff_line(a: &Value, b: &Value, out: &mut Vec<Value>) {
             push("upstream", format!("上流 {name} が {} → {}", str_of(va), str_of(vb)), va.clone(), vb.clone());
         }
     }
+    // 上流で出た新しい版
+    let latest = |v: &Value| -> BTreeMap<String, Value> {
+        v["upstream"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|u| Some((u["name"].as_str()?.to_string(), u.get("latest")?.clone())))
+            .collect()
+    };
+    let (xa, xb) = (latest(a), latest(b));
+    for (name, vb) in &xb {
+        if let Some(va) = xa.get(name)
+            && va != vb
+        {
+            push(
+                "upstream_release",
+                format!("上流 {name} の新しい版 {}（前回 {}）", str_of(vb), str_of(va)),
+                va.clone(),
+                vb.clone(),
+            );
+        }
+    }
 
     // 成果物
     let arts = |v: &Value| -> BTreeMap<String, Value> {
@@ -264,7 +286,7 @@ mod tests {
             "lines": [
                 { "app": "h", "line": "1.7", "head": { "commit": "aaaaaaaa1" }, "release": { "tag": "v1.7.0" },
                   "ci": { "state": "success" }, "pull_requests": [{ "id": "5", "title": "bump" }],
-                  "upstream": [{ "name": "z", "value": "7.0.31" }],
+                  "upstream": [{ "name": "z", "value": "7.0.31", "latest": "7.0.31" }],
                   "artifacts": [
                     { "id": "jar", "kind": "maven", "latest": "1.7.0" },
                     { "id": "img", "kind": "image", "version_tags": [{ "tag": "1.7.0" }],
@@ -278,7 +300,7 @@ mod tests {
             "lines": [
                 { "app": "h", "line": "1.7", "head": { "commit": "bbbbbbbb2", "subject": "fix" }, "release": { "tag": "v1.7.1" },
                   "ci": { "state": "failure" }, "pull_requests": [{ "id": "6", "title": "docs" }],
-                  "upstream": [{ "name": "z", "value": "7.0.32" }],
+                  "upstream": [{ "name": "z", "value": "7.0.32", "latest": "7.0.33" }],
                   "artifacts": [
                     { "id": "jar", "kind": "maven", "latest": "1.7.1" },
                     { "id": "img", "kind": "image", "version_tags": [{ "tag": "1.7.1" }],
@@ -297,6 +319,7 @@ mod tests {
             "pr_opened",
             "pr_closed",
             "upstream",
+            "upstream_release",
             "artifact",
             "moving_tag",
             "line_added",

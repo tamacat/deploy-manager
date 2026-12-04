@@ -21,7 +21,7 @@ use dm_core::change::{
 };
 use dm_core::finding::{FindingKind, Severity};
 use dm_core::ledger::{self, LedgerEntry};
-use dm_core::model::{PublishMode, RepoDef};
+use dm_core::model::{LineDef, PublishMode, RepoDef, UpdateSettings};
 use dm_core::project::{App, Project};
 use dm_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -46,10 +46,27 @@ pub fn all() -> Vec<Op> {
                     schema::project(),
                     string("app", "App ID", true),
                     string("repo", "リポジトリ ID（省略時は updater のある source リポジトリ）", false),
+                    string("line", "系列 ID（系列のブランチと、系列の updater・update（JDK など）で提案する）", false),
                     string("title", "題名", false),
                 ])
             },
             handler: change_propose,
+        },
+        Op {
+            name: "change.adopt",
+            summary: "既存の PR（dependabot・自動更新ツールなど）を ChangeRequest として取り込む（PR の head を手元に取得するだけで、リモートには書き込まない）",
+            access: Access::LocalWrite,
+            ai: true,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("app", "App ID", true),
+                    string("pr", "PR の番号", true),
+                    string("line", "系列 ID（省略時は PR の宛先のブランチから決める）", false),
+                    string("repo", "リポジトリ ID（line を指定しないとき。省略時は App の source リポジトリ）", false),
+                ])
+            },
+            handler: change_adopt,
         },
         Op {
             name: "change.validate",
@@ -68,6 +85,7 @@ pub fn all() -> Vec<Op> {
                 object(vec![
                     schema::project(),
                     string("app", "App ID（省略時は全 App）", false),
+                    string("line", "系列 ID（app と一緒に指定）", false),
                     enumeration(
                         "state",
                         "状態",
@@ -315,6 +333,87 @@ fn source_repo<'a>(app: &'a App, input: &Value) -> Result<&'a RepoDef> {
     }
 }
 
+/// 提案の対象（リポジトリ・系列・元のブランチ・更新アダプタと設定）。
+struct ProposeTarget<'a> {
+    repo: &'a RepoDef,
+    line: Option<&'a LineDef>,
+    /// 元のブランチ（None は作業コピーの HEAD）
+    branch: Option<String>,
+    updater: String,
+    settings: UpdateSettings,
+}
+
+/// 系列を指定したら、系列のブランチ・updater・update（JDK など）を使う。無ければリポジトリの設定。
+fn propose_target<'a>(app: &'a App, input: &Value) -> Result<ProposeTarget<'a>> {
+    let Some(lid) = opt(input, "line") else {
+        let repo = source_repo(app, input)?;
+        return Ok(ProposeTarget {
+            repo,
+            line: None,
+            branch: repo.branch.clone(),
+            updater: repo.updater.clone().unwrap_or_default(),
+            settings: repo.update.clone(),
+        });
+    };
+    let l = app.line(lid).ok_or_else(|| Error::not_found(format!("App {} に系列 {lid} はありません", app.id)))?;
+    if let Some(r) = opt(input, "repo")
+        && r != l.repo
+    {
+        return Err(Error::invalid(format!("系列 {lid} のリポジトリは {} です（repo {r} と違います）", l.repo)));
+    }
+    let repo = app.repo(&l.repo).ok_or_else(|| Error::not_found(format!("リポジトリ {} がありません", l.repo)))?;
+    let updater =
+        l.updater.clone().or_else(|| repo.updater.clone()).ok_or_else(|| {
+            Error::invalid(format!("系列 {lid} にもリポジトリ {} にも updater がありません", repo.id))
+        })?;
+    Ok(ProposeTarget {
+        repo,
+        line: Some(l),
+        branch: app.line_branch(l).map(str::to_string),
+        updater,
+        settings: l.update.clone().unwrap_or_else(|| repo.update.clone()),
+    })
+}
+
+/// 提案の元にする rev。ツールが管理する clone はリモートのブランチ（fetch した最新）を、
+/// 手元の作業コピーは手元のブランチを先に見る。
+fn base_rev(
+    tool: &dm_exec::Tool,
+    checkout: &dm_core::workspace::Checkout,
+    repo: &RepoDef,
+    branch: Option<&str>,
+) -> String {
+    let Some(b) = branch else { return "HEAD".into() };
+    let primary = repo.remotes.iter().find(|r| r.primary).or(repo.remotes.first());
+    let remote = primary.map(|r| format!("refs/remotes/{}/{b}", r.name));
+    let local = format!("refs/heads/{b}");
+    let order: Vec<String> = if checkout.managed {
+        remote.into_iter().chain([local]).collect()
+    } else {
+        [local].into_iter().chain(remote).collect()
+    };
+    order.into_iter().find(|r| dm_git::rev_parse(tool, &checkout.path, r).is_ok()).unwrap_or_else(|| b.to_string())
+}
+
+/// 直近のスキャン結果のうち、このリポジトリのセキュリティ上の検出事項（提案・取り込みの対象）。
+fn security_findings(ctx: &Context, p: &Project, app: &App, repo: &str) -> Result<Vec<FindingRef>> {
+    Ok(dm_scan::load_app_scan(&ctx.ws, p.id(), &app.id)?
+        .map(|s| s.findings)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| f.repo == repo && is_security(f.kind))
+        .map(|f| FindingRef {
+            id: f.id.clone(),
+            title: f.title.clone(),
+            vulnerability: f.vulnerability.as_ref().map(|v| v.cve().unwrap_or(&v.id).to_string()),
+            component: match &f.component.version {
+                Some(v) => format!("{} {v}", f.component.display_name()),
+                None => f.component.display_name(),
+            },
+        })
+        .collect())
+}
+
 fn workdir_head(tool: &dm_exec::Tool, cr: &ChangeRequest) -> Result<String> {
     let dir = Path::new(&cr.workdir);
     if !dm_git::is_work_tree(tool, dir) {
@@ -340,12 +439,13 @@ fn is_security(kind: FindingKind) -> bool {
 fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let app = p.app(req(input, "app")?)?;
-    let repo = source_repo(app, input)?;
-    let updater = repo.updater.clone().unwrap_or_default();
+    let target = propose_target(app, input)?;
+    let repo = target.repo;
+    let updater = target.updater.clone();
     if updater != "maven" {
         return Err(Error::invalid(format!(
-            "リポジトリ {} の updater {updater:?} には対応していません（P1 は maven のみ）",
-            repo.id
+            "{} の updater {updater:?} には対応していません（maven のみ。ボットの PR は change.adopt で取り込めます）",
+            target.line.map(|l| format!("系列 {}", l.id)).unwrap_or_else(|| format!("リポジトリ {}", repo.id))
         )));
     }
     let tool = ensure_mgmt_repo(ctx, &p)?;
@@ -358,30 +458,16 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
     }
 
     // 提案の対象（直近のスキャン結果のうち、このリポジトリのセキュリティ上の検出事項）
-    let findings: Vec<FindingRef> = dm_scan::load_app_scan(&ctx.ws, p.id(), &app.id)?
-        .map(|s| s.findings)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|f| f.repo == repo.id && is_security(f.kind))
-        .map(|f| FindingRef {
-            id: f.id.clone(),
-            title: f.title.clone(),
-            vulnerability: f.vulnerability.as_ref().map(|v| v.cve().unwrap_or(&v.id).to_string()),
-            component: match &f.component.version {
-                Some(v) => format!("{} {v}", f.component.display_name()),
-                None => f.component.display_name(),
-            },
-        })
-        .collect();
+    let findings = security_findings(ctx, &p, app, &repo.id)?;
 
     let id = change::new_id(p.id(), &app.id);
     let branch = format!("dm/{id}");
     let root = work_root(ctx, &p, &id);
     let workdir = root.join(&repo.id);
-    let base = repo.branch.clone().unwrap_or_else(|| "HEAD".into());
+    let base = base_rev(&tool, &checkout, repo, target.branch.as_deref());
     let run = || -> Result<(String, dm_update::Outcome)> {
         let base_commit = dm_git::prepare_workdir(&tool, &checkout.path, &workdir, &base, &branch)?;
-        let outcome = dm_update::run_maven(&ctx.ws, &workdir, &branch, &repo.update, &root.join("updater"))?;
+        let outcome = dm_update::run_maven(&ctx.ws, &workdir, &branch, &target.settings, &root.join("updater"))?;
         Ok((base_commit, outcome))
     };
     let (base_commit, outcome) = match run() {
@@ -408,6 +494,10 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
         return Ok(json!({
             "created": false,
             "message": "適用できる更新はありませんでした（候補が無いか、ビルド確認に通りませんでした）",
+            "repo": target.repo.id,
+            "line": target.line.map(|l| l.id.clone()),
+            "base_branch": target.branch,
+            "jdk": target.settings.jdk,
             "base_commit": base_commit,
             "updater": summary,
         }));
@@ -419,7 +509,7 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
     let title = opt(input, "title").map(str::to_string).unwrap_or_else(|| {
         format!(
             "{} の依存を更新（{applied} 件{}）",
-            repo.id,
+            target.line.map(|l| format!("{} 系列 {}", repo.id, l.id)).unwrap_or_else(|| repo.id.clone()),
             if fixes.is_empty() { String::new() } else { format!("、脆弱性 {} 件を修正", fixes.len()) }
         )
     });
@@ -429,12 +519,13 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
         project: p.id().into(),
         app: app.id.clone(),
         repo: repo.id.clone(),
+        line: target.line.map(|l| l.id.clone()),
         title,
         state: State::Proposed,
         proposer: ctx.actor.clone(),
         proposer_email: dm_git::config_get(&tool, &p.root, "user.email"),
         created_at: now.clone(),
-        base_branch: repo.branch.clone(),
+        base_branch: target.branch.clone(),
         base_commit: base_commit.clone(),
         branch,
         head_commit: Some(head.clone()),
@@ -443,6 +534,7 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
         findings,
         updates: outcome.updates.clone(),
         validation: None,
+        adopted: None,
         review: None,
         publishes: Vec::new(),
         history: vec![HistoryEntry { at: now, actor: ctx.actor.clone(), from: None, to: State::Proposed, note: None }],
@@ -457,7 +549,7 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
             env: None,
             op: "change.propose",
             result: "proposed",
-            evidence: json!({ "base_commit": base_commit, "head_commit": head, "commits": commits.len(), "fixes": fixes, "tool": outcome.tool }),
+            evidence: json!({ "base_commit": base_commit, "head_commit": head, "commits": commits.len(), "fixes": fixes, "tool": outcome.tool, "line": cr.line, "jdk": target.settings.jdk }),
         },
         &[],
         false,
@@ -467,6 +559,8 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
         "change": cr.id,
         "state": cr.state,
         "title": cr.title,
+        "line": cr.line,
+        "jdk": target.settings.jdk,
         "branch": cr.branch,
         "workdir": cr.workdir,
         "base_commit": cr.base_commit,
@@ -475,6 +569,266 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
         "updates": to_value(&cr.updates),
         "fixes": fixes,
         "targets": cr.findings.len(),
+        "management_commit": commit,
+        "next": format!("change.validate で検証してください（change = {}）", cr.id),
+    }))
+}
+
+// ---------------------------------------------------------------- adopt
+
+/// PR の題名から依存の更新を読む（dependabot の `Bump <依存> from <版> to <版>`、Snyk の `Upgrade …` の形）。
+fn parse_bump(title: &str) -> Option<(String, String, String)> {
+    let lower = title.to_ascii_lowercase();
+    let i = ["bump ", "upgrade "].iter().find_map(|w| lower.find(w).map(|i| i + w.len()))?;
+    let rest = &title[i..];
+    let (target, rest) = rest.split_once(" from ")?;
+    let (from, rest) = rest.split_once(" to ")?;
+    let to = rest.split_whitespace().next()?;
+    let target = target.trim();
+    (!target.is_empty() && !target.contains(' ') && !from.contains(' '))
+        .then(|| (target.to_string(), from.trim().to_string(), to.to_string()))
+}
+
+/// 版の差の大きさ（数字の版だけ。読めなければ空）。
+fn classify(from: &str, to: &str) -> String {
+    let nums = |v: &str| -> Option<Vec<u64>> {
+        v.trim_start_matches('v').split(['.', '-']).take(3).map(|x| x.parse().ok()).collect()
+    };
+    match (nums(from), nums(to)) {
+        (Some(a), Some(b)) if a.first() != b.first() => "MAJOR".into(),
+        (Some(a), Some(b)) if a.get(1) != b.get(1) => "MINOR".into(),
+        (Some(_), Some(_)) => "PATCH".into(),
+        _ => String::new(),
+    }
+}
+
+fn change_adopt(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let app = p.app(req(input, "app")?)?;
+    let pr_id = req(input, "pr")?.trim_start_matches('#').to_string();
+    if pr_id.is_empty() || !pr_id.chars().all(|c| c.is_ascii_digit()) {
+        return Err(Error::invalid(format!("PR の番号 {pr_id:?} が不正です")));
+    }
+    // リポジトリ（系列を指定したら系列のもの）
+    let line_in = match opt(input, "line") {
+        Some(id) => {
+            Some(app.line(id).ok_or_else(|| Error::not_found(format!("App {} に系列 {id} はありません", app.id)))?)
+        }
+        None => None,
+    };
+    let repo = match (line_in, opt(input, "repo")) {
+        (Some(l), _) => {
+            app.repo(&l.repo).ok_or_else(|| Error::not_found(format!("リポジトリ {} がありません", l.repo)))?
+        }
+        (None, Some(id)) => {
+            app.repo(id).ok_or_else(|| Error::not_found(format!("App {} にリポジトリ {id} はありません", app.id)))?
+        }
+        (None, None) => {
+            let srcs: Vec<&RepoDef> =
+                app.def.repos.iter().filter(|r| r.role == dm_core::model::RepoRole::Source).collect();
+            if srcs.len() != 1 {
+                return Err(Error::invalid("source リポジトリが複数あります。line か repo を指定してください"));
+            }
+            srcs[0]
+        }
+    };
+    let rm = repo
+        .remotes
+        .iter()
+        .find(|r| r.primary)
+        .or(repo.remotes.first())
+        .ok_or_else(|| Error::invalid(format!("リポジトリ {} にリモートがありません", repo.id)))?;
+    let f = p.forges.get(&rm.forge).ok_or_else(|| Error::not_found(format!("Forge 接続 {} がありません", rm.forge)))?;
+    if !dm_forge::api::supports_observation(f.kind) {
+        return Err(Error::invalid(format!("{} の PR の取り込みには未対応です（GitHub のみ）", f.kind.as_str())));
+    }
+
+    // PR（開いているもの）
+    let mut warnings = Vec::new();
+    let cred = if matches!(crate::auth::method(f).as_str(), "none" | "") {
+        None
+    } else {
+        match crate::auth::forge_credential(ctx, &p, &rm.forge) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                warnings.push(format!("資格情報を使えないため認証なしで読みます（{}）", e.message));
+                None
+            }
+        }
+    };
+    let prs =
+        dm_forge::api::list_open_pull_requests(&crate::auth::forge_client(&p, &rm.forge)?, f, &rm.path, cred.as_ref())?;
+    let pr = prs
+        .into_iter()
+        .find(|x| x.id == pr_id)
+        .ok_or_else(|| Error::not_found(format!("{} に開いている PR #{pr_id} はありません", rm.path)))?;
+    // 系列（指定が無ければ PR の宛先のブランチ）
+    let line = match line_in {
+        Some(l) => {
+            let b = app.line_branch(l);
+            if b.is_some_and(|b| b != pr.target_branch) {
+                return Err(Error::invalid(format!(
+                    "PR #{pr_id} の宛先 {} は系列 {} のブランチ {} と違います",
+                    pr.target_branch,
+                    l.id,
+                    b.unwrap_or("")
+                )));
+            }
+            Some(l)
+        }
+        None => app.lines.iter().find(|l| l.repo == repo.id && app.line_branch(l) == Some(pr.target_branch.as_str())),
+    };
+
+    // 同じ PR を取り込んだ進行中の ChangeRequest があれば、それを返す
+    let dir = app.dir.join("changes");
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let id = e.path().file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            if let Ok(cr) = load_cr(app, &id)
+                && !cr.state.is_terminal()
+                && cr.repo == repo.id
+                && cr.adopted.as_ref().is_some_and(|a| a.id == pr_id)
+            {
+                let same = cr.head_commit == pr.head_commit;
+                return Ok(json!({
+                    "created": false,
+                    "change": cr.id,
+                    "state": cr.state,
+                    "message": if same {
+                        format!("PR #{pr_id} は {} として取り込み済みです", cr.id)
+                    } else {
+                        format!("PR #{pr_id} は {} として取り込み済みですが、PR の head が変わっています。{} を閉じて取り込み直してください", cr.id, cr.id)
+                    },
+                    "head_changed": !same,
+                }));
+            }
+        }
+    }
+
+    let tool = ensure_mgmt_repo(ctx, &p)?;
+    let checkout = ctx.ws.checkout(p.id(), &app.id, &repo.id)?;
+    if !dm_git::is_work_tree(&tool, &checkout.path) {
+        return Err(Error::not_found(format!(
+            "{} は git の作業コピーではありません（`dm repo sync` か `dm inventory collect` を実行してください）",
+            checkout.path.display()
+        )));
+    }
+    // PR の head と宛先のブランチを手元の専用の ref に取得する（リモートには書き込まない）
+    let spec = crate::ops::remote_specs(&p, repo)?
+        .into_iter()
+        .find(|s| s.name == rm.name)
+        .ok_or_else(|| Error::invalid("リモートの URL が分かりません"))?;
+    let (gtool, config) = git_for(ctx, &p, &rm.forge);
+    let pr_ref = format!("refs/dm/pull/{pr_id}");
+    let target_ref = format!("refs/dm/pull/{pr_id}-base");
+    dm_git::fetch_into(&gtool, &checkout.path, &spec.url, &format!("refs/pull/{pr_id}/head"), &pr_ref, &config)?;
+    dm_git::fetch_into(
+        &gtool,
+        &checkout.path,
+        &spec.url,
+        &format!("refs/heads/{}", pr.target_branch),
+        &target_ref,
+        &config,
+    )?;
+    let fetched = dm_git::rev_parse(&tool, &checkout.path, &pr_ref)?;
+    if pr.head_commit.as_deref().is_some_and(|h| h != fetched) {
+        warnings.push(format!(
+            "取得した head {fetched} が PR の head と違います（取り込みの間に PR が更新された可能性があります）"
+        ));
+    }
+    let base_commit = dm_git::merge_base(&tool, &checkout.path, &target_ref, &pr_ref)?;
+
+    let id = change::new_id(p.id(), &app.id);
+    let branch = format!("dm/{id}");
+    let root = work_root(ctx, &p, &id);
+    let workdir = root.join(&repo.id);
+    let head = match dm_git::prepare_workdir(&tool, &checkout.path, &workdir, &pr_ref, &branch) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&root);
+            return Err(e);
+        }
+    };
+    let commits = dm_git::commits_between(&tool, &workdir, &base_commit, &head)?;
+    let updates: Vec<change::UpdateEntry> = parse_bump(&pr.title)
+        .map(|(target, current, candidate)| change::UpdateEntry {
+            classification: classify(&current, &candidate),
+            target,
+            current,
+            candidate,
+            fixes: Vec::new(),
+            validation: "PR".into(),
+            diagnostic: None,
+            commit: Some(head.clone()),
+        })
+        .into_iter()
+        .collect();
+    let now = dm_core::time::now_utc();
+    let cr = ChangeRequest {
+        id: id.clone(),
+        project: p.id().into(),
+        app: app.id.clone(),
+        repo: repo.id.clone(),
+        line: line.map(|l| l.id.clone()),
+        title: format!("PR #{pr_id}: {}", pr.title),
+        state: State::Proposed,
+        proposer: ctx.actor.clone(),
+        proposer_email: dm_git::config_get(&tool, &p.root, "user.email"),
+        created_at: now.clone(),
+        base_branch: Some(pr.target_branch.clone()),
+        base_commit: base_commit.clone(),
+        branch,
+        head_commit: Some(head.clone()),
+        workdir: workdir.to_string_lossy().to_string(),
+        updater: "pull-request".into(),
+        findings: security_findings(ctx, &p, app, &repo.id)?,
+        updates,
+        validation: None,
+        adopted: Some(PullRequestRef {
+            forge: format!("{}:{}", rm.forge, rm.path),
+            id: pr_id.clone(),
+            url: pr.url.clone(),
+            source_branch: pr.source_branch.clone(),
+            target_branch: pr.target_branch.clone(),
+            merge_commit: None,
+        }),
+        review: None,
+        publishes: Vec::new(),
+        history: vec![HistoryEntry {
+            at: now,
+            actor: ctx.actor.clone(),
+            from: None,
+            to: State::Proposed,
+            note: Some(format!("PR #{pr_id}（{}）を取り込み", pr.author.as_deref().unwrap_or("-"))),
+        }],
+    };
+    let commit = save_and_commit(
+        ctx,
+        &tool,
+        &p,
+        app,
+        &cr,
+        Record {
+            env: None,
+            op: "change.adopt",
+            result: "proposed",
+            evidence: json!({ "pr": pr_id, "url": pr.url, "author": pr.author, "bot": pr.bot, "base_commit": base_commit, "head_commit": head, "commits": commits.len(), "line": cr.line }),
+        },
+        &[],
+        false,
+    )?;
+    Ok(json!({
+        "created": true,
+        "change": cr.id,
+        "state": cr.state,
+        "title": cr.title,
+        "line": cr.line,
+        "pr": { "id": pr_id, "url": pr.url, "author": pr.author, "bot": pr.bot, "source_branch": pr.source_branch, "target_branch": pr.target_branch },
+        "base_commit": base_commit,
+        "head_commit": head,
+        "commits": to_value(&commits),
+        "updates": to_value(&cr.updates),
+        "warnings": warnings,
         "management_commit": commit,
         "next": format!("change.validate で検証してください（change = {}）", cr.id),
     }))
@@ -607,6 +961,10 @@ fn change_list(ctx: &Context, input: &Value) -> Result<Value> {
         None => p.apps.iter().collect(),
     };
     let state = opt(input, "state");
+    let line = opt(input, "line");
+    if line.is_some() && opt(input, "app").is_none() {
+        return Err(Error::invalid("line を指定するときは app も指定してください"));
+    }
     let mut out = Vec::new();
     for app in apps {
         let dir = app.dir.join("changes");
@@ -617,16 +975,23 @@ fn change_list(ctx: &Context, input: &Value) -> Result<Value> {
         for f in files.iter().rev() {
             let id = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             match load_cr(app, &id) {
-                Ok(cr) if state.is_none_or(|s| s == cr.state.as_str()) => out.push(json!({
-                    "app": app.id,
-                    "change": cr.id,
-                    "state": cr.state,
-                    "title": cr.title,
-                    "repo": cr.repo,
-                    "proposer": cr.proposer,
-                    "created_at": cr.created_at,
-                    "published": cr.published_envs(),
-                })),
+                Ok(cr)
+                    if state.is_none_or(|s| s == cr.state.as_str())
+                        && line.is_none_or(|l| cr.line.as_deref() == Some(l)) =>
+                {
+                    out.push(json!({
+                        "app": app.id,
+                        "change": cr.id,
+                        "state": cr.state,
+                        "title": cr.title,
+                        "repo": cr.repo,
+                        "line": cr.line,
+                        "adopted": cr.adopted.as_ref().map(|r| json!({ "id": r.id, "url": r.url })),
+                        "proposer": cr.proposer,
+                        "created_at": cr.created_at,
+                        "published": cr.published_envs(),
+                    }))
+                }
                 Ok(_) => {}
                 Err(e) => out.push(json!({ "app": app.id, "change": id, "error": e.message })),
             }
@@ -1548,7 +1913,8 @@ fn change_review(ctx: &Context, input: &Value) -> Result<Value> {
         )));
     }
     let tool = ensure_mgmt_repo(ctx, &p)?;
-    if let Some(r) = cr.review.clone() {
+    // 既存の PR から取り込んだ提案は、新しい PR を作らずに元の PR の状態を返す
+    if let Some(r) = cr.review.clone().or_else(|| cr.adopted.clone()) {
         let pr = fetch_pr(ctx, &p, &r)?;
         return Ok(
             json!({ "change": cr.id, "created": false, "pull_request": r, "state": pr.state, "approvals": pr.approvals }),
@@ -1695,6 +2061,45 @@ fn vex_add(ctx: &Context, input: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn propose_targets_follow_the_line() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/projects/tamacat");
+        let p = Project::load(&root).unwrap();
+        let app = p.app("httpd").unwrap();
+        let t = |line: &str| propose_target(app, &json!({ "line": line })).unwrap();
+        let (a, b) = (t("1.6"), t("1.7"));
+        assert_eq!((a.branch.as_deref(), a.settings.jdk), (Some("v1.6"), Some(8)));
+        assert_eq!((b.branch.as_deref(), b.settings.jdk), (Some("v1.7"), Some(25)));
+        assert_eq!((a.updater.as_str(), a.line.map(|l| l.id.as_str())), ("maven", Some("1.6")));
+        assert!(propose_target(app, &json!({ "line": "9.9" })).is_err());
+        assert!(propose_target(app, &json!({ "line": "1.7", "repo": "other" })).is_err());
+        // 系列を指定しなければリポジトリの設定
+        let r = propose_target(app, &json!({})).unwrap();
+        assert!(r.line.is_none() && r.updater == "maven");
+    }
+
+    #[test]
+    fn reads_dependabot_titles() {
+        assert_eq!(
+            parse_bump("Bump org.postgresql:postgresql from 42.7.3 to 42.7.4 in /dao"),
+            Some(("org.postgresql:postgresql".into(), "42.7.3".into(), "42.7.4".into()))
+        );
+        assert_eq!(
+            parse_bump("chore(deps): bump actions/checkout from 4 to 5").map(|x| x.0),
+            Some("actions/checkout".into())
+        );
+        assert_eq!(
+            parse_bump("[Snyk] Upgrade org.slf4j:slf4j-api from 2.0.11 to 2.0.12"),
+            Some(("org.slf4j:slf4j-api".into(), "2.0.11".into(), "2.0.12".into()))
+        );
+        assert_eq!(parse_bump("Update docs"), None);
+        assert_eq!(parse_bump("Bump the maven group with 3 updates"), None);
+        assert_eq!(classify("4", "5"), "MAJOR");
+        assert_eq!(classify("1.2.3", "1.3.0"), "MINOR");
+        assert_eq!(classify("v1.2.3", "1.2.4"), "PATCH");
+        assert_eq!(classify("abc", "1.0"), "");
+    }
 
     #[test]
     fn names_and_tags() {

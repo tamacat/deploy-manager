@@ -205,6 +205,9 @@ pub struct ChangeRequest {
     pub project: String,
     pub app: String,
     pub repo: String,
+    /// 系列（`[[line]]` の id。系列を指定して提案・取り込みしたとき）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
     pub title: String,
     pub state: State,
     pub proposer: Actor,
@@ -226,6 +229,9 @@ pub struct ChangeRequest {
     #[serde(default)]
     pub updates: Vec<UpdateEntry>,
     pub validation: Option<Validation>,
+    /// 取り込んだ既存の PR（`change.adopt`。ボット・自動更新が作ったものなど）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted: Option<PullRequestRef>,
     /// レビュー用に source リポジトリへ作った PR（`change.review`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<PullRequestRef>,
@@ -282,6 +288,7 @@ mod tests {
             project: "p".into(),
             app: "a".into(),
             repo: "r".into(),
+            line: None,
             title: "t".into(),
             state: State::Proposed,
             proposer: Actor { kind: ActorKind::Agent, id: "ai".into() },
@@ -296,6 +303,7 @@ mod tests {
             findings: vec![],
             updates: vec![],
             validation: None,
+            adopted: None,
             review: None,
             publishes: vec![],
             history: vec![],

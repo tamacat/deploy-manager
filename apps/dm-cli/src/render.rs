@@ -790,6 +790,7 @@ pub fn render(op: &str, v: &Value) -> String {
                     vec![
                         s(&c["change"]),
                         s(&c["app"]),
+                        s(&c["line"]),
                         s(&c["state"]),
                         s(&c["published"]),
                         s(&c["created_at"]),
@@ -800,7 +801,31 @@ pub fn render(op: &str, v: &Value) -> String {
             if rows.is_empty() {
                 return "ChangeRequest はありません\n".into();
             }
-            table(&["CHANGE", "APP", "STATE", "PUBLISHED", "CREATED", "TITLE"], rows)
+            table(&["CHANGE", "APP", "LINE", "STATE", "PUBLISHED", "CREATED", "TITLE"], rows)
+        }
+        "change.adopt" => {
+            let pr = &v["pr"];
+            let mut out = if v["created"].as_bool() == Some(true) {
+                format!(
+                    "PR #{} を {} として取り込みました（系列 {}、{} → {}、コミット {} 件）\n  {}\n",
+                    s(&pr["id"]),
+                    s(&v["change"]),
+                    s(&v["line"]),
+                    s(&pr["source_branch"]),
+                    s(&pr["target_branch"]),
+                    v["commits"].as_array().map_or(0, Vec::len),
+                    s(&v["title"]),
+                )
+            } else {
+                format!("{}\n", s(&v["message"]))
+            };
+            for w in v["warnings"].as_array().into_iter().flatten() {
+                let _ = writeln!(out, "  注意: {}", s(w));
+            }
+            if let Some(n) = v["next"].as_str() {
+                let _ = writeln!(out, "次: {n}");
+            }
+            out
         }
         "ledger.verify" => {
             let rows: Vec<Vec<String>> = v

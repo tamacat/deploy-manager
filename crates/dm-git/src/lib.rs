@@ -445,6 +445,39 @@ pub fn fetch_ref_with(tool: &Tool, repo: &Path, url: &str, git_ref: &str, config
     git_with(tool, Some(repo), config, &["fetch", "-q", "--no-tags", "--", url, git_ref]).map(|_| ())
 }
 
+/// リモート（名前か URL）の `src` を手元の `dst` に取得する（`dst` は強制的に更新する。手元専用の ref に使う）。
+pub fn fetch_into(tool: &Tool, repo: &Path, remote: &str, src: &str, dst: &str, config: &[String]) -> Result<()> {
+    for x in [remote, src, dst] {
+        if x.starts_with('-') || x.contains(':') && x != remote || x.is_empty() {
+            return Err(Error::invalid(format!("ref {x:?} は使えません")));
+        }
+    }
+    let spec = format!("+{src}:{dst}");
+    git_with(tool, Some(repo), config, &["fetch", "-q", "--no-tags", "--", remote, &spec]).map(|_| ())
+}
+
+/// 2 つの rev の共通の祖先。
+pub fn merge_base(tool: &Tool, repo: &Path, a: &str, b: &str) -> Result<String> {
+    if a.starts_with('-') || b.starts_with('-') {
+        return Err(Error::invalid("rev が不正です"));
+    }
+    Ok(git(tool, Some(repo), &["merge-base", a, b])?.trim().to_string())
+}
+
+/// リモートのタグの名前の一覧（`refs/tags/` を除いた名前。注釈付きタグの `^{}` は除く）。
+pub fn ls_remote_tags(tool: &Tool, url: &str) -> Result<Vec<String>> {
+    if url.starts_with('-') {
+        return Err(Error::invalid(format!("URL {url:?} は使えません")));
+    }
+    let out = git(tool, None, &["ls-remote", "--tags", "--refs", "--", url])?;
+    Ok(out
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .filter_map(|n| n.strip_prefix("refs/tags/"))
+        .map(str::to_string)
+        .collect())
+}
+
 // ---------------------------------------------------------------- 観測（読み取りのみ）
 
 /// ref 1 つ（ブランチ・タグ）。
