@@ -9,10 +9,14 @@
 //! | Maven リポジトリ | `maven-metadata.xml` の版 |
 //!
 //! 外部への問い合わせは読み取りだけ。失敗はその項目の `errors` に記録して続ける。
-//! 保存先: `state/projects/<project>/inventory/<日時>.json` と `latest.json`。
+//! 保存先: `state/projects/<project>/inventory/<日時>.json`（その時点の全体の状態。範囲を絞った収集は前回に重ねる）と
+//! `latest.json`（最新と同じ）。日時ごとのファイルが更新の履歴になる（M2: [`check`]・[`diff`]）。
+
+mod check;
+mod diff;
 
 use crate::ops::{git_tool, load, opt, remote_specs};
-use crate::schema::{boolean, object, string};
+use crate::schema::{boolean, integer, object, string};
 use crate::{Access, Context, Op, auth, schema};
 use dm_core::model::{ArtifactDef, ArtifactKind, ForgeFile, LineDef, RepoDef};
 use dm_core::pattern::{compare_versions, glob_match, is_literal, match_pattern};
@@ -74,6 +78,45 @@ pub fn all() -> Vec<Op> {
                 ])
             },
             handler: show,
+        },
+        Op {
+            name: "inventory.check",
+            summary: "集めた状態を検査する（リリースと成果物の紐づけ、成果物の無いリリース・古い動くタグ・CI の失敗・放置されたブランチなど）",
+            access: Access::Read,
+            ai: true,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("app", "App ID", false),
+                    string("line", "系列 ID（app と一緒に指定）", false),
+                    string("snapshot", "スナップショット（inventory.history の snapshot。省略時は最新）", false),
+                ])
+            },
+            handler: check_op,
+        },
+        Op {
+            name: "inventory.diff",
+            summary: "2 つのスナップショットの差（HEAD・リリース・CI・PR・上流の版・成果物・ブランチの変化）",
+            access: Access::Read,
+            ai: true,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("from", "比べる元のスナップショット（省略時は to の 1 つ前）", false),
+                    string("to", "比べる先のスナップショット（省略時は最新）", false),
+                    string("app", "App ID", false),
+                    string("line", "系列 ID（app と一緒に指定）", false),
+                ])
+            },
+            handler: diff_op,
+        },
+        Op {
+            name: "inventory.history",
+            summary: "保存したスナップショットの一覧（新しい順）",
+            access: Access::Read,
+            ai: true,
+            input: || object(vec![schema::project(), integer("limit", "件数（既定 20）", 1, 1000)]),
+            handler: history,
         },
     ]
 }
@@ -254,39 +297,70 @@ fn collect(ctx: &Context, input: &Value) -> Result<Value> {
         "warnings": s.warnings.borrow().clone(),
     });
 
-    // 保存（範囲を絞った場合は前回の結果に重ねる）
+    // 保存（範囲を絞った場合は前回の結果に重ねる。日時ごとのファイルも全体の状態にして、履歴として比べられるようにする）
     let dir = inventory_dir(ctx, &p);
     fs::create_dir_all(&dir).map_err(|e| Error::io_at(&dir, e))?;
-    let stamp = collected_at.replace([':', '-'], "");
+    let base = collected_at.replace([':', '-'], "");
+    let mut stamp = base.clone();
+    let mut n = 1;
+    while dir.join(format!("{stamp}.json")).exists() {
+        n += 1;
+        stamp = format!("{base}-{n}");
+    }
     let file = dir.join(format!("{stamp}.json"));
-    write_json(&file, &snapshot)?;
-    let merged = match (only_app, read_latest(&dir)) {
+    let mut merged = match (only_app, read_latest(&dir)) {
         (Some(app), Some(prev)) => merge(prev, &snapshot, app, only_line),
         _ => snapshot.clone(),
     };
+    merged["scope"] = snapshot["scope"].clone();
+    write_json(&file, &merged)?;
     write_json(&dir.join("latest.json"), &merged)?;
 
     let mut out = snapshot;
     out["file"] = json!(file.display().to_string());
+    out["snapshot"] = json!(stamp);
+    // 集めた範囲の検査の結果
+    out["check"] = check::check(&out);
     Ok(out)
 }
 
-fn show(ctx: &Context, input: &Value) -> Result<Value> {
-    let p = load(ctx, input)?;
-    let (only_app, only_line) = (opt(input, "app"), opt(input, "line"));
-    if only_line.is_some() && only_app.is_none() {
-        return Err(Error::invalid("line を指定するときは app も指定してください"));
+/// 保存したスナップショットの名前（古い順）。
+fn snapshots(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_string))
+        .filter(|n| n != "latest" && !n.ends_with(".json"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn not_collected(p: &Project) -> Error {
+    Error::not_found(format!(
+        "プロジェクト {} の状態はまだ集めていません（inventory collect を実行してください）",
+        p.id()
+    ))
+}
+
+/// スナップショットを読む（名前の省略時は最新）。
+fn read_snapshot(dir: &Path, p: &Project, name: Option<&str>) -> Result<Value> {
+    match name {
+        None => read_latest(dir).ok_or_else(|| not_collected(p)),
+        Some(n) => {
+            if !snapshots(dir).iter().any(|x| x == n) {
+                return Err(Error::not_found(format!("スナップショット {n} はありません（inventory history で一覧）")));
+            }
+            let path = dir.join(format!("{n}.json"));
+            let text = fs::read_to_string(&path).map_err(|e| Error::io_at(&path, e))?;
+            serde_json::from_str(&text).map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
+        }
     }
-    if let Some(a) = only_app {
-        p.app(a)?;
-    }
-    let dir = inventory_dir(ctx, &p);
-    let mut v = read_latest(&dir).ok_or_else(|| {
-        Error::not_found(format!(
-            "プロジェクト {} の状態はまだ集めていません（inventory collect を実行してください）",
-            p.id()
-        ))
-    })?;
+}
+
+/// App・系列で絞る。
+fn filter(mut v: Value, only_app: Option<&str>, only_line: Option<&str>) -> Result<Value> {
     let keep = |e: &Value| {
         only_app.is_none_or(|a| e["app"] == a) && only_line.is_none_or(|l| e.get("line").is_none_or(|x| x == l))
     };
@@ -311,6 +385,83 @@ fn show(ctx: &Context, input: &Value) -> Result<Value> {
         }
     }
     Ok(v)
+}
+
+/// app・line の指定を確かめる。
+fn scope_input<'a>(p: &Project, input: &'a Value) -> Result<(Option<&'a str>, Option<&'a str>)> {
+    let (only_app, only_line) = (opt(input, "app"), opt(input, "line"));
+    if only_line.is_some() && only_app.is_none() {
+        return Err(Error::invalid("line を指定するときは app も指定してください"));
+    }
+    if let Some(a) = only_app {
+        p.app(a)?;
+    }
+    Ok((only_app, only_line))
+}
+
+fn check_op(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let (only_app, only_line) = scope_input(&p, input)?;
+    let snap = read_snapshot(&inventory_dir(ctx, &p), &p, opt(input, "snapshot"))?;
+    let v = filter(snap, only_app, only_line)?;
+    let mut out = check::check(&v);
+    out["project"] = json!(p.id());
+    out["collected_at"] = v["collected_at"].clone();
+    Ok(out)
+}
+
+fn diff_op(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let (only_app, only_line) = scope_input(&p, input)?;
+    let dir = inventory_dir(ctx, &p);
+    let all = snapshots(&dir);
+    let to = match opt(input, "to") {
+        Some(t) => t.to_string(),
+        None => all.last().cloned().ok_or_else(|| not_collected(&p))?,
+    };
+    let from = match opt(input, "from") {
+        Some(f) => f.to_string(),
+        None => all.iter().rev().find(|x| x.as_str() < to.as_str()).cloned().ok_or_else(|| {
+            Error::not_found(format!("{to} より前のスナップショットがありません（比べるには 2 回以上集めてください）"))
+        })?,
+    };
+    let a = filter(read_snapshot(&dir, &p, Some(&from))?, only_app, only_line)?;
+    let b = filter(read_snapshot(&dir, &p, Some(&to))?, only_app, only_line)?;
+    Ok(json!({
+        "project": p.id(),
+        "from": { "snapshot": from, "collected_at": a["collected_at"] },
+        "to": { "snapshot": to, "collected_at": b["collected_at"] },
+        "changes": diff::diff(&a, &b),
+    }))
+}
+
+fn history(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let limit = input.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+    let dir = inventory_dir(ctx, &p);
+    let list: Vec<Value> = snapshots(&dir)
+        .iter()
+        .rev()
+        .take(limit)
+        .map(|n| match read_snapshot(&dir, &p, Some(n)) {
+            Ok(v) => json!({
+                "snapshot": n,
+                "collected_at": v["collected_at"],
+                "scope": v["scope"],
+                "lines": v["lines"].as_array().map_or(0, Vec::len),
+                "repos": v["repos"].as_array().map_or(0, Vec::len),
+            }),
+            Err(e) => json!({ "snapshot": n, "error": e.message }),
+        })
+        .collect();
+    Ok(json!(list))
+}
+
+fn show(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let (only_app, only_line) = scope_input(&p, input)?;
+    let v = read_snapshot(&inventory_dir(ctx, &p), &p, None)?;
+    filter(v, only_app, only_line)
 }
 
 fn write_json(path: &Path, v: &Value) -> Result<()> {
@@ -471,12 +622,14 @@ fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bo
         v
     };
     let line_branch_set: Vec<&String> = line_branches.iter().collect();
-    repo_v["pull_requests"] = json!(
-        prs.iter()
-            .filter(|pr| !line_branch_set.iter().any(|b| **b == pr.target_branch))
-            .map(|pr| pr_json(pr, false))
-            .collect::<Vec<_>>()
-    );
+    if s.network {
+        repo_v["pull_requests"] = json!(
+            prs.iter()
+                .filter(|pr| !line_branch_set.iter().any(|b| **b == pr.target_branch))
+                .map(|pr| pr_json(pr, false))
+                .collect::<Vec<_>>()
+        );
+    }
     repo_v["pull_requests_note"] = json!(pr_note);
 
     // 系列
@@ -528,6 +681,7 @@ fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bo
 
         // リリース（git のタグ）
         let mut release_version: Option<String> = None;
+        let mut release_times: BTreeMap<String, i64> = BTreeMap::new();
         if let Some(pattern) = &l.release_tag {
             let merged = dm_git::list_refs(&tool, path, "refs/tags/", Some(&full)).unwrap_or_default();
             let mut rel: Vec<(String, &dm_git::RefInfo)> = merged
@@ -539,6 +693,7 @@ fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bo
                 })
                 .collect();
             rel.sort_by(|x, y| y.1.created_time.cmp(&x.1.created_time).then_with(|| compare_versions(&y.0, &x.0)));
+            release_times = rel.iter().map(|(ver, t)| (ver.clone(), t.created_time)).collect();
             v["releases"] = json!(rel.iter().take(LIST_LIMIT).map(|(ver, t)| json!({
                 "tag": t.name, "version": ver, "commit": t.commit, "date": dm_core::time::format_utc(t.created_time),
             })).collect::<Vec<_>>());
@@ -575,11 +730,15 @@ fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bo
         if s.network {
             v["ci"] = ci_of(&head.commit);
         }
-        v["pull_requests"] =
-            json!(prs.iter().filter(|pr| pr.target_branch == branch).map(|pr| pr_json(pr, true)).collect::<Vec<_>>());
+        // 問い合わせていないときは PR を書かない（差で「閉じた」と誤らないため）
+        if s.network {
+            v["pull_requests"] = json!(
+                prs.iter().filter(|pr| pr.target_branch == branch).map(|pr| pr_json(pr, true)).collect::<Vec<_>>()
+            );
+        }
 
         // 成果物
-        let current = CurrentVersions { release: release_version, upstream: upstream_vals };
+        let current = CurrentVersions { release: release_version, release_times, upstream: upstream_vals };
         v["artifacts"] = json!(l.artifacts.iter().map(|art| observe_artifact(s, l, art, &current)).collect::<Vec<_>>());
         if !lerr.is_empty() {
             v["errors"] = json!(lerr);
@@ -638,6 +797,8 @@ fn read_upstream(
 struct CurrentVersions {
     /// 最新のリリースの版（git のタグから）
     release: Option<String>,
+    /// リリースの版ごとのタグの作成日時（イメージのタグを新しい順に並べるため）
+    release_times: BTreeMap<String, i64>,
     /// 上流の版
     upstream: BTreeMap<String, String>,
 }
@@ -717,10 +878,21 @@ fn observe_artifact(s: &Session, l: &LineDef, art: &ArtifactDef, cur: &CurrentVe
                     .cloned()
                     .unwrap_or_default()
             };
+            // 新しい順: タグの日付（{date}）→ git のリリースのタグの作成日時 → 版の比較。
+            // 版の文字列だけでは 1.7.0-tc11.0.27 と 1.7.0-b20261121 のような形の違う版を並べられないため
+            let when = |m: &BTreeMap<String, String>| -> Option<i64> {
+                m.get("version").and_then(|v| cur.release_times.get(v).copied())
+            };
             versioned.sort_by(|(ta, a), (tb, b)| {
                 let by_date = b.get("date").cmp(&a.get("date"));
                 if a.contains_key("date") && b.contains_key("date") && by_date != Ordering::Equal {
                     return by_date;
+                }
+                match (when(a), when(b)) {
+                    (Some(x), Some(y)) if x != y => return y.cmp(&x),
+                    (Some(_), None) => return Ordering::Less,
+                    (None, Some(_)) => return Ordering::Greater,
+                    _ => {}
                 }
                 compare_versions(&key(b), &key(a)).then_with(|| tb.cmp(ta))
             });

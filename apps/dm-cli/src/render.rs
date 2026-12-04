@@ -231,6 +231,134 @@ fn inventory(v: &Value) -> String {
         out.push_str(&details.join("\n"));
         out.push('\n');
     }
+    // 収集の直後は検査の件数だけ
+    if v["check"].is_object() {
+        let sm = &v["check"]["summary"];
+        let _ = writeln!(
+            out,
+            "\n検査: エラー {} / 警告 {} / 情報 {}（詳しくは inventory check）",
+            s(&sm["error"]),
+            s(&sm["warning"]),
+            s(&sm["info"])
+        );
+    }
+    out
+}
+
+/// 場所（App/系列 または App/リポジトリ）と成果物。
+fn place(f: &Value) -> String {
+    let mut p = s(&f["app"]);
+    if let Some(l) = f["line"].as_str() {
+        p.push('/');
+        p.push_str(l);
+    } else if let Some(r) = f["repo"].as_str() {
+        p.push_str(&format!("（{r}）"));
+    }
+    if let Some(a) = f["artifact"].as_str() {
+        p.push(' ');
+        p.push_str(a);
+    }
+    p
+}
+
+/// 検査の結果（指摘と、リリースと成果物の紐づけ）。
+fn inventory_check(v: &Value) -> String {
+    let sm = &v["summary"];
+    let mut out = format!(
+        "{} の検査（{} に集めた状態）: エラー {} / 警告 {} / 情報 {}\n",
+        s(&v["project"]),
+        s(&v["collected_at"]),
+        s(&sm["error"]),
+        s(&sm["warning"]),
+        s(&sm["info"])
+    );
+    let label = |x: &str| match x {
+        "error" => "エラー",
+        "warning" => "警告",
+        _ => "情報",
+    };
+    let rows: Vec<Vec<String>> = v["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| vec![label(f["severity"].as_str().unwrap_or("")).to_string(), place(f), s(&f["message"])])
+        .collect();
+    if !rows.is_empty() {
+        out.push('\n');
+        out.push_str(&table(&["重さ", "場所", "内容"], rows));
+    }
+    let rows: Vec<Vec<String>> = v["links"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|l| l["artifacts"].as_array().is_some_and(|a| !a.is_empty()))
+        .map(|l| {
+            let basis = if l["release"].is_object() {
+                format!("{}（{}）", s(&l["release"]["tag"]), short(&l["release"]["commit"], 8))
+            } else {
+                let ups: Vec<String> = l["upstream"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|u| format!("{}={}", s(&u["name"]), s(&u["value"])))
+                    .collect();
+                format!(
+                    "HEAD {}{}",
+                    short(&l["head"], 8),
+                    if ups.is_empty() { String::new() } else { format!(" {}", ups.join(" ")) }
+                )
+            };
+            let arts: Vec<String> = l["artifacts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|a| {
+                    let id = s(&a["id"]);
+                    match a["kind"].as_str() {
+                        Some("maven") => match a["state"].as_str() {
+                            Some("missing") => format!("{id}:無い"),
+                            _ => format!("{id}:{}", s(&a["latest"])),
+                        },
+                        _ => {
+                            let tag = if a.get("tag").is_some() { &a["tag"] } else { &a["newest"] };
+                            let tag = if tag.is_null() { "無い".to_string() } else { s(tag) };
+                            let mark = match (a["basis"].as_str(), a["at_head"].as_bool()) {
+                                (Some("time" | "label"), Some(false)) => "（HEAD より前）",
+                                _ => "",
+                            };
+                            format!("{id}:{tag}{mark}")
+                        }
+                    }
+                })
+                .collect();
+            vec![s(&l["app"]), s(&l["line"]), basis, arts.join(", ")]
+        })
+        .collect();
+    if !rows.is_empty() {
+        out.push_str("\n紐づけ:\n");
+        out.push_str(&table(&["App", "系列", "リリース / 元", "成果物"], rows));
+    }
+    out
+}
+
+/// スナップショット間の差。
+fn inventory_diff(v: &Value) -> String {
+    let mut out = format!(
+        "{} の変化: {}（{}）→ {}（{}）\n",
+        s(&v["project"]),
+        s(&v["from"]["snapshot"]),
+        s(&v["from"]["collected_at"]),
+        s(&v["to"]["snapshot"]),
+        s(&v["to"]["collected_at"])
+    );
+    let rows: Vec<Vec<String>> =
+        v["changes"].as_array().into_iter().flatten().map(|c| vec![place(c), s(&c["message"])]).collect();
+    if rows.is_empty() {
+        out.push_str("\n変化はありません\n");
+    } else {
+        out.push('\n');
+        out.push_str(&table(&["場所", "変化"], rows));
+    }
     out
 }
 
@@ -341,6 +469,28 @@ pub fn render(op: &str, v: &Value) -> String {
             table(&["ID", "名前", "環境", "リポジトリ"], rows)
         }
         "inventory.collect" | "inventory.show" => inventory(v),
+        "inventory.check" => inventory_check(v),
+        "inventory.diff" => inventory_diff(v),
+        "inventory.history" => {
+            let rows = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|h| {
+                    let sc = &h["scope"];
+                    let mut scope = match (sc["app"].as_str(), sc["line"].as_str()) {
+                        (Some(a), Some(l)) => format!("{a}/{l}"),
+                        (Some(a), None) => a.to_string(),
+                        _ => "全体".to_string(),
+                    };
+                    if sc["network"] == Value::Bool(false) {
+                        scope.push_str("（git のみ）");
+                    }
+                    vec![s(&h["snapshot"]), s(&h["collected_at"]), scope, s(&h["lines"])]
+                })
+                .collect();
+            table(&["スナップショット", "日時", "集めた範囲", "系列"], rows)
+        }
         "line.list" => {
             let rows = v
                 .as_array()

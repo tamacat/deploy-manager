@@ -863,5 +863,67 @@ branch = "v2.0"
     let all = run(&c, "inventory.show", json!({ "project": "oss" }));
     assert_eq!(all["lines"].as_array().unwrap().len(), 2, "next は前回の結果を残す: {all}");
     assert!(execute(&c, "inventory.collect", &json!({ "project": "oss", "line": "1.7" })).is_err());
+
+    // 検査（M2）: 収集の結果にも件数が付く
+    assert!(inv["check"]["summary"]["error"].as_u64().unwrap() >= 1, "{}", inv["check"]);
+    let first = inv["snapshot"].as_str().unwrap().to_string();
+    let chk = run(&c, "inventory.check", json!({ "project": "oss", "snapshot": first }));
+    let has = |code: &str, line: Option<&str>| {
+        chk["findings"].as_array().unwrap().iter().any(|f| f["code"] == code && line.is_none_or(|l| f["line"] == l))
+    };
+    for (code, line) in [
+        ("unreleased", Some("1.7")),
+        ("remote_behind", Some("1.7")),
+        ("pr_ci_failure", Some("1.7")),
+        ("bot_prs", Some("1.7")),
+        ("collect_error", Some("next")),
+        ("stale_branches", None),
+        ("prs_outside_lines", None),
+    ] {
+        assert!(has(code, line), "{code} が無い: {chk}");
+    }
+    // 成果物はそろっている（リリースの 1.7.0 が Maven にもイメージにもあり、動くタグも最新を指す）
+    assert!(!has("release_not_published", None) && !has("moving_tag_stale", None), "{chk}");
+    let link = chk["links"].as_array().unwrap().iter().find(|l| l["line"] == "1.7").unwrap();
+    assert_eq!(link["release"]["tag"], "v1.7.0");
+    assert_eq!(link["artifacts"][0]["state"], "published");
+    assert_eq!(
+        (link["artifacts"][1]["tag"].as_str(), link["artifacts"][1]["basis"].as_str()),
+        (Some("1.7.0"), Some("release_tag"))
+    );
+    let only = run(&c, "inventory.check", json!({ "project": "oss", "app": "app", "line": "next" }));
+    // 系列の指摘はその系列だけ（リポジトリの指摘は残る）
+    assert!(
+        only["findings"].as_array().unwrap().iter().all(|f| f["line"] == "next" || f.get("line").is_none()),
+        "{only}"
+    );
+    assert_eq!(only["links"].as_array().unwrap().len(), 1);
+
+    // 履歴と差: 2 回目（git のみ）は全体の状態として保存され、HEAD が変わらなければ差は無い。
+    // 問い合わせていない PR・成果物は「無くなった」とみなさない
+    let hist = run(&c, "inventory.history", json!({ "project": "oss" }));
+    assert_eq!(hist.as_array().unwrap().len(), 2, "{hist}");
+    assert_eq!(hist[1]["snapshot"], first.as_str());
+    assert_eq!(hist[0]["lines"], 2, "絞った収集も全体を保存: {hist}");
+    let d = run(&c, "inventory.diff", json!({ "project": "oss" }));
+    assert_eq!(d["from"]["snapshot"], first.as_str());
+    assert_eq!(d["changes"], json!([]), "{d}");
+    // 開発のリポジトリにコミットを足して集め直すと、HEAD とブランチの差が出る
+    git(&src, &["checkout", "-q", "v1.7"]);
+    std::fs::write(src.join("a.txt"), "4").unwrap();
+    git(&src, &["commit", "-q", "-am", "fix 4"]);
+    git(&src, &["branch", "feature/x"]);
+    git(
+        &root,
+        &["--git-dir", origin.to_str().unwrap(), "fetch", "-q", src.to_str().unwrap(), "+refs/heads/*:refs/heads/*"],
+    );
+    run(&c, "inventory.collect", json!({ "project": "oss", "app": "app", "line": "1.7", "no_network": true }));
+    let d = run(&c, "inventory.diff", json!({ "project": "oss", "app": "app" }));
+    let kinds: Vec<&str> = d["changes"].as_array().unwrap().iter().filter_map(|x| x["kind"].as_str()).collect();
+    assert_eq!(kinds, ["head", "branches_added"], "{d}");
+    assert!(d["changes"][0]["message"].as_str().unwrap().contains("fix 4"));
+    let whole = run(&c, "inventory.diff", json!({ "project": "oss", "from": first }));
+    assert!(whole["changes"].as_array().unwrap().iter().any(|x| x["kind"] == "head"), "{whole}");
+    assert!(execute(&c, "inventory.diff", &json!({ "project": "oss", "from": "nope" })).is_err());
     std::fs::remove_dir_all(&root).ok();
 }

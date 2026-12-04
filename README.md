@@ -21,6 +21,7 @@ AIエージェントと人間が協力して、アプリの更新作業とセキ
 いまは、リポジトリの状態を把握できるようにする段階（M0〜M5。[設計書 12.7](docs/design.md)）を進めています。
 M0 では、App の下に系列（版ごとのブランチ・版ごとのリポジトリ）とそこから出る成果物を書けるようにし、環境を任意にしました（[ADR-0012](docs/adr/0012-lines-and-observed-artifacts.md)）。
 M1 では、リポジトリ・系列・成果物の実際の状態を集めて保存できるようにしました（`inventory collect` / `inventory show`）。
+M2 では、集めた状態の検査（リリースと成果物の紐づけ、注意すべき状態）と、スナップショット間の差（更新の履歴）を加えました（`inventory check` / `inventory diff` / `inventory history`）。
 
 ## ビルド
 
@@ -88,6 +89,27 @@ dm -p tamacat inventory show
 - `--no-fetch` を付けると手元の clone の状態で集め、`--no-network` を付けると git 以外へ問い合わせません。
 - GitHub の API は forge の資格情報を使います。使えなければ認証なしで呼びます（公開リポジトリ。回数の制限は 1 時間に 60 回）。
 - Docker Hub のイメージのラベルを読むには、`registries/<id>.toml` の `blob_hosts = ["*.docker.com"]` が必要です（設定の blob が CDN へリダイレクトされるため）。
+
+### 検査と更新の履歴（M2）
+
+```powershell
+dm -p tamacat inventory check                         # 最新の状態の指摘と、リリースと成果物の紐づけ
+dm -p tamacat inventory check --app httpd --line 1.7
+dm -p tamacat inventory history                       # 保存したスナップショット
+dm -p tamacat inventory diff                          # 最新とその 1 つ前の差
+dm -p tamacat inventory diff --from 20261203T142322Z --app httpd
+```
+
+検査は保存した状態だけを見ます（外部には問い合わせません）。指摘は重い順に `error` / `warning` / `info` です。系列が `dev` なら 1 段、`eol` なら `info` まで下げます。
+
+| 重さ | 主な指摘 |
+|---|---|
+| error | リリースのタグはあるのに成果物（Maven の版、イメージのタグ）が無い、HEAD の CI が失敗、収集のエラー |
+| warning | リリース後の未リリースのコミット、リリースのタグが無い、動くタグが最新の版を指していない・無い、ミラーとの差、PR の CI の失敗、イメージが HEAD より古い（ブランチから作る系列） |
+| info | ボットの PR（取り込みの候補）、開いている PR、放置されたブランチ、系列以外への PR、コミットのラベルが無いイメージ |
+
+紐づけは、系列ごとに「どのコミット・版がどの成果物になったか」を、根拠（git のリリースタグ / イメージのラベル / 作成日時）と一緒に出します。
+`inventory collect` は毎回、その時点の全体の状態を日時ごとのファイルに保存します（範囲を絞った収集も前回の状態に重ねます）。`inventory diff` はその間の HEAD・リリース・CI・PR・上流の版・成果物・動くタグ・ブランチの変化を並べます。
 
 ### MCP サーバ
 
