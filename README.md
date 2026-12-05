@@ -62,12 +62,19 @@ dm -p myproj project update --description "説明"
 dm -p myproj system create --system web-api --name "請求 API" --envs dev,prod   # 省略時はプロジェクトの全環境
 dm -p myproj system update --system web-api --envs ""                         # 空でプロジェクトの全環境に戻す
 dm -p myproj system delete --system web-api                                   # 変更・承認・台帳などの記録があれば断る
+
+# git ホスティングとの接続と、ソース管理のリポジトリの連携
+dm -p myproj forge create --forge github --kind github --auth_method git-credential
+dm -p myproj source test --forge github --path tamacat/tamacat-httpd              # 保存の前に読めるか確かめる
+dm -p myproj source create --system web-api --source api --forge github --path tamacat/tamacat-httpd --updater maven
+dm -p myproj source test --system web-api --source api                           # 既定のブランチ・ブランチ・タグ・開いている PR
 ```
 
 `project init` は管理リポジトリの雛形を作って git にし（最初のコミットまで）、ワークスペースに登録します。
 環境（dev → prod）へ反映しないプロジェクト（OSS の配布物など）は `--environments none` で作ります。
 設定の操作は、人が書いたコメントと並び順を残して TOML を書き換え、管理リポジトリが git なら操作ごとにコミットします。AI（MCP）には公開しません。
-GUI では、サイドバーの「新しいプロジェクト」と、構成の画面（プロジェクトの「編集」、システムの追加・編集・削除）から行えます。
+GUI では、サイドバーの「新しいプロジェクト」と、構成の画面（プロジェクトの「編集」、システムの追加・編集・削除、接続のタブの git ホスティングとの接続、システムのソース管理の連携）から行えます。
+「確かめる」（`forge test` / `source test`）は読むだけです。`git ls-remote` でブランチとタグを読み、GitHub では API で開いている PR を読みます（clone はしません）。
 
 ### 系列と成果物
 

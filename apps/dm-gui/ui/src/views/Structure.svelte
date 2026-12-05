@@ -7,6 +7,9 @@
   import { time } from '../lib/format.js';
   import { lineStatusLabel, lineStatusTone } from '../lib/inventory.js';
   import Modal from '../components/Modal.svelte';
+  import ForgeForm from '../components/ForgeForm.svelte';
+  import SourceForm from '../components/SourceForm.svelte';
+  import ProbeResult from '../components/ProbeResult.svelte';
   import { run } from '../lib/api.js';
   import { act, call, go, ui } from '../lib/state.svelte.js';
 
@@ -41,9 +44,58 @@
   }
   const toggleEnv = (id, on) => (sysForm.envs = on ? [...sysForm.envs, id] : sysForm.envs.filter((e) => e !== id));
 
-  let delForm = $state({ open: false, id: '', name: '' });
-  const deleteSystem = (a) => (delForm = { open: true, id: a.id, name: a.name ?? a.id });
-  const doDelete = () => act(`システム ${delForm.id} の削除`, 'system.delete', { system: delForm.id }, { inDialog: true });
+  // 削除・外すの確認（システム・接続・ソースで共通）
+  let confirmForm = $state({ open: false, title: '', body: '', note: '', label: '削除する', run: null });
+  const ask = (title, body, note, run, label = '削除する') => (confirmForm = { open: true, title, body, note, run, label });
+  const deleteSystem = (a, d) =>
+    ask(
+      `システム ${a.id} を削除`,
+      `「${a.name ?? a.id}」の設定（systems/${a.id}/ の下すべて。デプロイ管理・環境ごとの設定を含む）を削除します。`,
+      `変更・承認・台帳などの記録があるシステムは、経緯を残すため削除できません。${
+        d.management.git ? '削除はコミットするので、git の履歴から戻せます。' : '管理リポジトリが git ではないため、削除すると戻せません。'
+      }`,
+      () => act(`システム ${a.id} の削除`, 'system.delete', { system: a.id }, { inDialog: true }),
+    );
+  const deleteForge = (f) =>
+    ask(
+      `接続 ${f.id} を削除`,
+      `git ホスティングとの接続 ${f.id}（forges/${f.id}.toml）を削除します。`,
+      '使っているリポジトリ（ソース管理・デプロイ管理）がある接続は削除できません。',
+      () => act(`接続 ${f.id} の削除`, 'forge.delete', { forge: f.id }, { inDialog: true }),
+    );
+  const deleteSource = (a, r) =>
+    ask(
+      `ソース ${r.id} を外す`,
+      `システム ${a.id} のソース管理から、リポジトリ ${r.id} の連携を外します（system.toml の [[source]] を消します。リポジトリそのものは消しません）。`,
+      '系列・イメージ・デプロイ管理・変更の記録が参照しているリポジトリは外せません。',
+      () => act(`ソース ${r.id} を外す`, 'source.delete', { system: a.id, source: r.id }, { inDialog: true }),
+      '外す',
+    );
+
+  // 接続・ソースの追加と変更（ダイアログは部品に分ける）
+  let forgeForm = $state({ open: false, forge: null });
+  let sourceForm = $state({ open: false, system: '', source: null });
+
+  // 「確かめる」の結果（キー: forge/<id> か source/<system>/<id>）
+  let probes = $state({});
+  async function probeForge(f) {
+    const key = `forge/${f.id}`;
+    probes[key] = { busy: true };
+    try {
+      probes[key] = await call('forge.test', { forge: f.id });
+    } catch (e) {
+      probes[key] = { failed: e.message };
+    }
+  }
+  async function probeSource(a, r) {
+    const key = `source/${a.id}/${r.id}`;
+    probes[key] = { busy: true };
+    try {
+      probes[key] = await call('source.test', { system: a.id, source: r.id });
+    } catch (e) {
+      probes[key] = { failed: e.message };
+    }
+  }
 
   // コミットするかどうかの説明（管理リポジトリが git でなければ書くだけ）
   const commitNote = (d) =>
@@ -273,7 +325,7 @@
               <span class="row">
                 <span class="mono small muted" title="設定ファイル">{a.dir}</span>
                 <button type="button" class="small" onclick={() => editSystem(a)}>編集</button>
-                <button type="button" class="small danger" onclick={() => deleteSystem(a)}>削除</button>
+                <button type="button" class="small danger" onclick={() => deleteSystem(a, d)}>削除</button>
               </span>
             </header>
             <div class="body stack">
@@ -283,9 +335,12 @@
               {/each}
 
               <div>
-                <h3>ソース管理 <span class="small muted">system.toml の [[source]]</span></h3>
+                <div class="row spread">
+                  <h3>ソース管理 <span class="small muted">system.toml の [[source]]</span></h3>
+                  <button type="button" class="small" onclick={() => (sourceForm = { open: true, system: a.id, source: null })}>＋ リポジトリを連携</button>
+                </div>
                 <table class="compact">
-                  <thead><tr><th>ID</th><th>リモート</th><th>ブランチ</th><th>更新</th><th>手元</th></tr></thead>
+                  <thead><tr><th>ID</th><th>リモート</th><th>ブランチ</th><th>更新</th><th>手元</th><th></th></tr></thead>
                   <tbody>
                     {#each a.sources as r (r.id)}
                       <tr>
@@ -306,9 +361,24 @@
                           {#if r.checkout && !r.checkout.managed}<div class="muted">作業コピーを使う</div>{/if}
                           <div class="mono muted selectable">{r.checkout?.path}</div>
                         </td>
+                        <td class="nowrap">
+                          <button type="button" class="small" onclick={() => probeSource(a, r)} disabled={probes[`source/${a.id}/${r.id}`]?.busy}>確かめる</button>
+                          <button type="button" class="small" onclick={() => (sourceForm = { open: true, system: a.id, source: r })}>編集</button>
+                          <button type="button" class="small danger" onclick={() => deleteSource(a, r)}>外す</button>
+                        </td>
                       </tr>
+                      {@const pr = probes[`source/${a.id}/${r.id}`]}
+                      {#if pr}
+                        <tr class="probe-row">
+                          <td colspan="6">
+                            {#if pr.busy}<span class="small muted">確かめています…</span>
+                            {:else if pr.failed}<span class="small bad-text selectable">{pr.failed}</span>
+                            {:else}<ProbeResult r={pr} />{/if}
+                          </td>
+                        </tr>
+                      {/if}
                     {:else}
-                      <tr><td colspan="5" class="bad-text small">ソース管理のリポジトリがありません</td></tr>
+                      <tr><td colspan="6" class="bad-text small">ソース管理のリポジトリがありません。「＋ リポジトリを連携」で追加します</td></tr>
                     {/each}
                   </tbody>
                 </table>
@@ -401,11 +471,17 @@
         </section>
       {:else if tab === 'conn'}
         <section class="card">
-          <header><h2>git ホスティング</h2><span class="small muted">forges/&lt;ID&gt;.toml</span></header>
+          <header>
+            <h2>git ホスティング</h2>
+            <span class="row">
+              <span class="small muted">forges/&lt;ID&gt;.toml</span>
+              <button type="button" class="small" onclick={() => (forgeForm = { open: true, forge: null })}>＋ 接続を追加</button>
+            </span>
+          </header>
           <div class="flush">
             {#if d.connections.forges.length}
               <table>
-                <thead><tr><th>ID</th><th>種類・場所</th><th>認証</th><th>できること</th><th>使っているリポジトリ</th></tr></thead>
+                <thead><tr><th>ID</th><th>種類・場所</th><th>認証</th><th>できること</th><th>使っているリポジトリ</th><th></th></tr></thead>
                 <tbody>
                   {#each d.connections.forges as f (f.id)}
                     <tr>
@@ -416,12 +492,27 @@
                         {#each f.capabilities as c (c.capability)}<Badge tone={supportTone[c.support]} title={c.support}>{capLabel[c.capability] ?? c.capability}</Badge>{/each}
                       </td>
                       <td class="small">{#each f.used_by as u, n (n)}<div>{usedText(u)}</div>{:else}<Badge tone="warn">未使用</Badge>{/each}</td>
+                      <td class="nowrap">
+                        <button type="button" class="small" onclick={() => probeForge(f)} disabled={probes[`forge/${f.id}`]?.busy} title="資格情報を作れるか確かめる">確かめる</button>
+                        <button type="button" class="small" onclick={() => (forgeForm = { open: true, forge: f })}>編集</button>
+                        <button type="button" class="small danger" onclick={() => deleteForge(f)}>削除</button>
+                      </td>
                     </tr>
+                    {@const pr = probes[`forge/${f.id}`]}
+                    {#if pr}
+                      <tr class="probe-row">
+                        <td colspan="6">
+                          {#if pr.busy}<span class="small muted">確かめています…</span>
+                          {:else if pr.failed}<span class="small bad-text selectable">{pr.failed}</span>
+                          {:else}<ProbeResult r={pr} /><div class="small muted">リポジトリを読めるかは、システムのソース管理の「確かめる」で見ます</div>{/if}
+                        </td>
+                      </tr>
+                    {/if}
                   {/each}
                 </tbody>
               </table>
             {:else}
-              <div class="empty">git ホスティングとの接続がありません</div>
+              <div class="empty">git ホスティングとの接続がありません。「＋ 接続を追加」で、GitHub・Azure DevOps・CodeCommit などへの接続を作ります</div>
             {/if}
           </div>
         </section>
@@ -563,14 +654,18 @@
         </p>
       </Modal>
 
-      <Modal bind:open={delForm.open} title={`システム ${delForm.id} を削除`} confirmLabel="削除する" tone="danger" onconfirm={doDelete}>
-        <p>「{delForm.name}」の設定（systems/{delForm.id}/ の下すべて。デプロイ管理・環境ごとの設定を含む）を削除します。</p>
-        <p class="small muted">
-          変更・承認・台帳などの記録があるシステムは、経緯を残すため削除できません。{d.management.git
-            ? '削除はコミットするので、git の履歴から戻せます。'
-            : '管理リポジトリが git ではないため、削除すると戻せません。'}
-        </p>
+      <Modal bind:open={confirmForm.open} title={confirmForm.title} confirmLabel={confirmForm.label} tone="danger" onconfirm={() => confirmForm.run()}>
+        <p>{confirmForm.body}</p>
+        <p class="small muted">{confirmForm.note}</p>
       </Modal>
+
+      <ForgeForm bind:open={forgeForm.open} forge={forgeForm.forge} clouds={d.connections.clouds} git={d.management.git} />
+      <SourceForm
+        bind:open={sourceForm.open}
+        system={sourceForm.system}
+        source={sourceForm.source}
+        forges={d.connections.forges}
+        git={d.management.git} />
     {/snippet}
   </Loader>
 </div>
@@ -612,6 +707,10 @@
   }
   .tree li {
     margin: 3px 0;
+  }
+  .probe-row td {
+    border-top: 0;
+    padding-top: 0;
   }
   .envs {
     display: flex;

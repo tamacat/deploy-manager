@@ -1,0 +1,128 @@
+<script>
+  // システムのソース管理へのリポジトリの連携（source.create / source.update）。保存の前に「確かめる」で読めるか見る
+  import Modal from './Modal.svelte';
+  import ProbeResult from './ProbeResult.svelte';
+  import { act, call } from '../lib/state.svelte.js';
+
+  /**
+   * system: システム ID。source: 変更するときのリポジトリ（project.structure の sources の 1 件）。追加のときは null。
+   * forges: 接続の一覧（connections.forges）
+   */
+  let { open = $bindable(false), system, source = null, forges = [], git = true } = $props();
+
+  const pathHint = {
+    github: 'tamacat/tamacat-httpd',
+    'azure-devops': 'project/_git/repo',
+    codecommit: 'repo-name',
+    gitlab: 'group/repo',
+    bitbucket: 'workspace/repo',
+    gitea: 'owner/repo',
+    generic: 'repo.git',
+  };
+
+  const blank = () => ({ id: '', forge: forges[0]?.id ?? '', path: '', url: '', branch: '', updater: '' });
+  let f = $state(blank());
+  let probe = $state(null);
+  let probing = $state(false);
+  $effect(() => {
+    if (!open) return;
+    probe = null;
+    if (source) {
+      const m = source.remotes.find((x) => x.primary) ?? source.remotes[0] ?? {};
+      f = {
+        id: source.id,
+        forge: m.forge ?? '',
+        path: m.path ?? '',
+        url: m.url_set ?? '',
+        branch: source.branch ?? '',
+        updater: source.updater ?? '',
+      };
+    } else f = blank();
+  });
+
+  const forge = $derived(forges.find((x) => x.id === f.forge));
+  const idOk = $derived(/^[a-z0-9][a-z0-9_-]*$/.test(f.id));
+  const ok = $derived(idOk && f.forge && f.path.trim());
+  // 確かめた値と今の値が違えば、結果は古い
+  const stale = $derived(probe && (probe.forge !== f.forge || probe.path !== f.path.trim().replace(/^\/+|\/+$/g, '')));
+
+  async function test() {
+    probing = true;
+    try {
+      const input = { forge: f.forge, path: f.path };
+      if (f.url.trim()) input.url = f.url.trim();
+      if (f.branch.trim()) input.branch = f.branch.trim();
+      probe = await call('source.test', input);
+    } catch (e) {
+      probe = { error_message: e.message };
+    } finally {
+      probing = false;
+    }
+  }
+
+  async function save() {
+    const input = { system, source: f.id, forge: f.forge, path: f.path, url: f.url, branch: f.branch, updater: f.updater };
+    if (source) await act(`ソース ${f.id} の変更`, 'source.update', input, { inDialog: true });
+    else {
+      if (!input.url) delete input.url;
+      if (!input.branch) delete input.branch;
+      if (!input.updater) delete input.updater;
+      await act(`ソース ${f.id} の連携`, 'source.create', input, { inDialog: true });
+    }
+  }
+</script>
+
+<Modal bind:open title={source ? `ソース ${source.id} の連携` : `システム ${system} のソース管理にリポジトリを連携`} confirmLabel={source ? '保存する' : '連携する'} canConfirm={ok} onconfirm={save}>
+  <p class="small muted">ソースのある git リポジトリです。状態の観測・スキャン・更新の提案の対象になります。</p>
+  {#if !source}
+    <label class="field">ID（システムの中での名前。英小文字・数字・-・_）
+      <input bind:value={f.id} placeholder="api" autocomplete="off" />
+    </label>
+  {/if}
+  {#if forges.length}
+    <label class="field">git ホスティングとの接続
+      <select bind:value={f.forge}>
+        {#each forges as x (x.id)}<option value={x.id}>{x.id}（{x.kind}）{x.description ? ` ${x.description}` : ''}</option>{/each}
+      </select>
+    </label>
+  {:else}
+    <p class="bad-text small">git ホスティングとの接続がありません。先に「接続」のタブで追加してください。</p>
+  {/if}
+  <label class="field">ホスティング内のパス
+    <input bind:value={f.path} class="mono" placeholder={pathHint[forge?.kind] ?? ''} />
+  </label>
+  <label class="field">clone に使う URL（省略可。SSH の URL などを使うとき）
+    <input bind:value={f.url} class="mono" />
+  </label>
+  <label class="field">既定のブランチ（省略時はリモートの既定のブランチ）
+    <input bind:value={f.branch} class="mono" list="source-branches" placeholder={probe?.default_branch ?? ''} />
+    <datalist id="source-branches">
+      {#each probe?.branch_names ?? [] as b (b)}<option value={b}></option>{/each}
+    </datalist>
+  </label>
+  <label class="field">更新アダプタ
+    <select bind:value={f.updater}>
+      <option value="">なし（更新の提案をしない）</option>
+      <option value="maven">Maven（dependency-auto-update-tool）</option>
+    </select>
+  </label>
+  <div class="row">
+    <button type="button" onclick={test} disabled={probing || !f.forge || !f.path.trim()}>{probing ? '確かめています…' : '確かめる'}</button>
+    <span class="small muted">git ls-remote でブランチとタグを、対応するホスティングでは API で PR を読みます（読むだけ）</span>
+  </div>
+  {#if probe?.error_message}
+    <div class="bad-text small selectable">{probe.error_message}</div>
+  {:else if probe}
+    {#if stale}<div class="small muted">入力が変わりました。もう一度確かめてください。</div>{/if}
+    <ProbeResult r={probe} />
+  {/if}
+  <p class="small muted">
+    system.toml の [[source]] を{source ? '書き換えます（コメントは残します）' : '足します'}。{git ? '保存すると管理リポジトリにコミットします。' : '管理リポジトリが git ではないため、コミットはしません。'}
+  </p>
+</Modal>
+
+<style>
+  .bad-text {
+    color: var(--bad);
+  }
+</style>

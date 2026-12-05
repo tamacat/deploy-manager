@@ -13,7 +13,7 @@ use dm_core::{Error, Result};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use toml_edit::{Array, DocumentMut, Item, value};
+use toml_edit::{Array, DocumentMut, Item, TableLike, value};
 
 pub fn all() -> Vec<Op> {
     vec![
@@ -82,7 +82,7 @@ fn project_update(ctx: &Context, input: &Value) -> Result<Value> {
     let mut doc = read_doc(&path)?;
     let mut changed = Vec::new();
     for key in ["name", "description"] {
-        if set_text(&mut doc, key, input.get(key))? {
+        if set_text(doc.as_table_mut(), key, input.get(key))? {
             changed.push(key);
         }
     }
@@ -107,7 +107,7 @@ fn system_create(ctx: &Context, input: &Value) -> Result<Value> {
 
     let mut doc = DocumentMut::new();
     for key in ["name", "description"] {
-        set_text(&mut doc, key, input.get(key))?;
+        set_text(doc.as_table_mut(), key, input.get(key))?;
     }
     if let Some(envs) = &envs {
         doc["envs"] = value(Array::from_iter(envs.iter().map(String::as_str)));
@@ -129,7 +129,7 @@ fn system_update(ctx: &Context, input: &Value) -> Result<Value> {
     let mut doc = read_doc(&path)?;
     let mut changed = Vec::new();
     for key in ["name", "description"] {
-        if set_text(&mut doc, key, input.get(key))? {
+        if set_text(doc.as_table_mut(), key, input.get(key))? {
             changed.push(key);
         }
     }
@@ -184,13 +184,13 @@ fn system_delete(ctx: &Context, input: &Value) -> Result<Value> {
 
 // ---------------------------------------------------------------- 共通
 
-fn read_doc(path: &Path) -> Result<DocumentMut> {
+pub(crate) fn read_doc(path: &Path) -> Result<DocumentMut> {
     let text = fs::read_to_string(path).map_err(|e| Error::io_at(path, e))?;
     text.parse::<DocumentMut>().map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
 }
 
 /// 文字列の項目を書き換える。入力に無ければ変えない、空なら消す。変わったら true。
-fn set_text(doc: &mut DocumentMut, key: &str, v: Option<&Value>) -> Result<bool> {
+pub(crate) fn set_text(doc: &mut dyn TableLike, key: &str, v: Option<&Value>) -> Result<bool> {
     let Some(v) = v else { return Ok(false) };
     let s = v.as_str().ok_or_else(|| Error::invalid(format!("{key} は文字列で指定してください")))?.trim();
     let before = doc.get(key).and_then(Item::as_str).map(str::to_string);
@@ -204,7 +204,9 @@ fn set_text(doc: &mut DocumentMut, key: &str, v: Option<&Value>) -> Result<bool>
                 *old = s.into();
                 *old.decor_mut() = decor;
             }
-            None => doc[key] = value(s),
+            None => {
+                doc.insert(key, value(s));
+            }
         }
     }
     Ok(before.as_deref() != Some(s).filter(|s| !s.is_empty()))
@@ -227,13 +229,13 @@ fn envs_input(p: &Project, v: Option<&Value>) -> Result<Option<Vec<String>>> {
     Ok(if ordered.len() == all.len() { None } else { Some(ordered) })
 }
 
-fn has_content(path: &Path) -> bool {
+pub(crate) fn has_content(path: &Path) -> bool {
     if path.is_dir() { fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()) } else { path.is_file() }
 }
 
 /// ファイルを書き（None は削除）、読み直して検証する。読めなくなるなら元に戻して誤りにする。
 /// 通ればコミットする。
-fn save(ctx: &Context, p: &Project, files: &[(&Path, Option<String>)], message: &str) -> Result<Value> {
+pub(crate) fn save(ctx: &Context, p: &Project, files: &[(&Path, Option<String>)], message: &str) -> Result<Value> {
     let before: Vec<Option<String>> = files.iter().map(|(f, _)| fs::read_to_string(f).ok()).collect();
     let created_dirs: Vec<PathBuf> =
         files.iter().filter_map(|(f, _)| f.parent()).filter(|d| !d.exists()).map(Path::to_path_buf).collect();
@@ -265,16 +267,32 @@ fn save(ctx: &Context, p: &Project, files: &[(&Path, Option<String>)], message: 
             return Err(e);
         }
     }
-    if let Err(e) = Project::load(&p.root) {
-        restore();
-        return Err(Error::invalid(format!("書き換えると設定が読めなくなるため、元に戻しました: {}", e.message)));
+    match Project::load(&p.root) {
+        Err(e) => {
+            restore();
+            return Err(Error::invalid(format!("書き換えると設定が読めなくなるため、元に戻しました: {}", e.message)));
+        }
+        // 書き換えで新しく設定の誤りが出るなら元に戻す（参照の切れなど。読み込みの検証をそのまま使う）
+        Ok(after) => {
+            let new: Vec<String> = after
+                .issues
+                .iter()
+                .filter(|i| i.level == "error")
+                .filter(|i| !p.issues.iter().any(|b| b.location == i.location && b.message == i.message))
+                .map(|i| format!("{}: {}", i.location, i.message))
+                .collect();
+            if !new.is_empty() {
+                restore();
+                return Err(Error::invalid(format!("設定の誤りになるため、元に戻しました: {}", new.join(" / "))));
+            }
+        }
     }
     let paths: Vec<&Path> = files.iter().map(|(f, _)| *f).collect();
     commit(ctx, p, &paths, message)
 }
 
 /// 管理リポジトリが git（それ自身が最上位）ならコミットする。git でなければ書くだけ。
-fn commit(ctx: &Context, p: &Project, paths: &[&Path], message: &str) -> Result<Value> {
+pub(crate) fn commit(ctx: &Context, p: &Project, paths: &[&Path], message: &str) -> Result<Value> {
     let tool = git_tool(ctx);
     if !dm_git::is_work_tree(&tool, &p.root) {
         return Ok(json!({ "git": false, "note": "管理リポジトリが git ではないため、コミットしていません" }));

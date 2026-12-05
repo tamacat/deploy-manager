@@ -265,6 +265,167 @@ fn edits_project_and_systems() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// 連携の設定（S3）: git ホスティングとの接続と、ソース管理のリポジトリ。「確かめる」は ls-remote で読む。
+#[test]
+fn links_forges_and_sources() {
+    use std::process::Command;
+    let mut c = ctx("connect", Channel::Cli);
+    let dir = c.ws.state_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    let ws_file = dir.join("workspace.toml");
+    std::fs::write(&ws_file, "").unwrap();
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let out = run(&c, "project.init", json!({ "id": "link", "path": "mgmt/link", "environments": "none" }));
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let root = dir.join("mgmt/link");
+    let git = |cwd: &Path, args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(cwd).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    for (k, v) in [("user.email", "link@example.invalid"), ("user.name", "link"), ("commit.gpgsign", "false")] {
+        git(&root, &["config", k, v]);
+    }
+    if out["management"]["commit"].is_null() {
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+    }
+    // 連携先のリポジトリ（手元の bare リポジトリを generic の接続で読む）
+    let hosted = dir.join("hosted");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    for (k, v) in [("user.email", "w@example.invalid"), ("user.name", "w"), ("commit.gpgsign", "false")] {
+        git(&work, &["config", k, v]);
+    }
+    std::fs::write(work.join("a.txt"), "a").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "a"]);
+    git(&work, &["branch", "v1"]);
+    git(&work, &["tag", "v1.0"]);
+    std::fs::create_dir_all(&hosted).unwrap();
+    git(&hosted, &["clone", "-q", "--bare", work.to_str().unwrap(), "app.git"]);
+    let subject = || git(&root, &["log", "-1", "--format=%s"]);
+
+    // 接続: 種類ごと・認証の方法ごとに必要な項目を確かめる
+    let base = hosted.to_string_lossy().replace('\\', "/");
+    for bad in [
+        json!({ "project": "link", "forge": "gl", "kind": "gitlab" }),
+        json!({ "project": "link", "forge": "cc", "kind": "codecommit" }),
+        json!({ "project": "link", "forge": "gh", "kind": "github", "auth_method": "token" }),
+        json!({ "project": "link", "forge": "gh", "kind": "github", "auth_method": "entra", "auth_cloud": "nope" }),
+    ] {
+        assert!(execute(&c, "forge.create", &bad).is_err(), "{bad}");
+    }
+    run(
+        &c,
+        "forge.create",
+        json!({ "project": "link", "forge": "local", "kind": "generic", "base_url": base, "description": "手元" }),
+    );
+    assert_eq!(subject(), "dm: git ホスティングとの接続 local を追加");
+    let t = run(&c, "forge.test", json!({ "project": "link", "forge": "local", "path": "app.git" }));
+    assert_eq!(
+        (t["credential"]["state"].as_str(), t["repository"]["ok"].as_bool()),
+        (Some("unused"), Some(true)),
+        "{t}"
+    );
+
+    // ソース管理: 保存前の値で確かめてから連携する
+    run(&c, "system.create", json!({ "project": "link", "system": "app" }));
+    let t = run(&c, "source.test", json!({ "project": "link", "forge": "local", "path": "app.git", "branch": "v1" }));
+    assert_eq!(t["default_branch"], "main", "{t}");
+    assert_eq!(
+        (t["branches"].as_u64(), t["tags"].as_u64(), t["branch"]["exists"].as_bool()),
+        (Some(2), Some(1), Some(true))
+    );
+    let t = run(&c, "source.test", json!({ "project": "link", "forge": "local", "path": "nope.git" }));
+    assert_eq!(t["ok"], false);
+    run(
+        &c,
+        "source.create",
+        json!({ "project": "link", "system": "app", "source": "app", "forge": "local", "path": "app.git", "updater": "maven" }),
+    );
+    assert_eq!(subject(), "dm: システム app のソース管理に app を連携");
+    assert!(
+        execute(
+            &c,
+            "source.create",
+            &json!({ "project": "link", "system": "app", "source": "app", "forge": "local", "path": "x" })
+        )
+        .is_err()
+    );
+    assert!(
+        execute(
+            &c,
+            "source.create",
+            &json!({ "project": "link", "system": "app", "source": "b", "forge": "nope", "path": "x" })
+        )
+        .is_err()
+    );
+    let s = run(&c, "system.show", json!({ "project": "link", "system": "app" }));
+    assert_eq!(s["repos"][0]["remotes"][0]["path"], "app.git", "{s}");
+    let t = run(&c, "source.test", json!({ "project": "link", "system": "app", "source": "app" }));
+    assert_eq!(t["ok"], true, "{t}");
+
+    // 2 つ目は 1 つ目の後ろ（[[line]] より前）に入る。コメントは残る
+    let f = root.join("systems/app/system.toml");
+    let text = std::fs::read_to_string(&f).unwrap();
+    std::fs::write(&f, format!("{text}\n# 系列\n[[line]]\nid = \"main\"\nsource = \"app\"\n")).unwrap();
+    git(&root, &["commit", "-q", "-am", "系列"]);
+    run(
+        &c,
+        "source.create",
+        json!({ "project": "link", "system": "app", "source": "lib", "forge": "local", "path": "lib.git", "branch": "main" }),
+    );
+    let text = std::fs::read_to_string(&f).unwrap();
+    let (a, b, l) =
+        (text.find("id = \"app\"").unwrap(), text.find("id = \"lib\"").unwrap(), text.find("\n[[line]]").unwrap());
+    assert!(a < b && b < l && text.contains("# 系列\n[[line]]"), "{text}");
+
+    // 変更: 主のリモートとブランチ。参照されていれば外せない
+    let v = run(
+        &c,
+        "source.update",
+        json!({ "project": "link", "system": "app", "source": "lib", "path": "app.git", "branch": "" }),
+    );
+    assert_eq!(v["changed"], json!(["branch", "path"]));
+    assert!(
+        execute(&c, "source.update", &json!({ "project": "link", "system": "app", "source": "lib", "forge": "" }))
+            .is_err()
+    );
+    let err =
+        execute(&c, "source.delete", &json!({ "project": "link", "system": "app", "source": "app" })).unwrap_err();
+    assert!(err.message.contains("系列 main"), "{err}");
+    run(&c, "source.delete", json!({ "project": "link", "system": "app", "source": "lib" }));
+    assert_eq!(subject(), "dm: システム app のソース管理から lib を外す");
+    assert!(!std::fs::read_to_string(&f).unwrap().contains("lib"));
+
+    // 接続: 使われていれば削除できない。変更はコメントを残す
+    let err = execute(&c, "forge.delete", &json!({ "project": "link", "forge": "local" })).unwrap_err();
+    assert!(err.message.contains("app/app"), "{err}");
+    let v = run(
+        &c,
+        "forge.update",
+        json!({ "project": "link", "forge": "local", "description": "", "auth_method": "git-credential" }),
+    );
+    assert_eq!(v["changed"], json!(["description", "auth_method"]));
+    let text = std::fs::read_to_string(root.join("forges/local.toml")).unwrap();
+    assert!(text.starts_with("# git ホスティングとの接続") && text.contains("method = \"git-credential\""), "{text}");
+    run(
+        &c,
+        "forge.update",
+        json!({ "project": "link", "forge": "local", "auth_method": "token", "auth_env": "LOCAL_TOKEN" }),
+    );
+    let text = std::fs::read_to_string(root.join("forges/local.toml")).unwrap();
+    assert!(text.contains("auth = { method = \"token\", env = \"LOCAL_TOKEN\" }"), "{text}");
+    run(&c, "forge.update", json!({ "project": "link", "forge": "local", "auth_method": "none" }));
+    run(&c, "forge.create", json!({ "project": "link", "forge": "unused", "kind": "github" }));
+    run(&c, "forge.delete", json!({ "project": "link", "forge": "unused" }));
+    assert!(!root.join("forges/unused.toml").exists());
+    assert_eq!(git(&root, &["status", "--porcelain"]), "", "作業ツリーに残りが無い");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// 一時ディレクトリに billing の管理リポジトリ（git）と、提案済みの作業コピーを作る。
 /// 構成: 設定の進み具合・接続を使っている所・管理リポジトリの状態をまとめて返す。
 #[test]

@@ -69,6 +69,8 @@ fn repo_json(ctx: &Context, p: &Project, a: &App, r: &dm_core::model::RepoDef) -
             "forge_kind": p.forges.get(&m.forge).map(|f| f.kind.as_str()),
             "path": m.path,
             "url": urls.get(&m.name),
+            // 設定に書いた URL（無ければ接続とパスから作る）
+            "url_set": m.url,
             "primary": m.primary,
         })).collect::<Vec<_>>(),
         "lines": a.lines.iter().filter(|l| l.repo == r.id).map(|l| l.id.clone()).collect::<Vec<_>>(),
@@ -299,6 +301,8 @@ fn project_structure(ctx: &Context, input: &Value) -> Result<Value> {
                 "region": f.region,
                 "auth_method": f.auth.get("method").and_then(|m| m.as_str()),
                 "cloud": cloud_of(&f.auth),
+                "auth_env": f.auth.get("env").and_then(|v| v.as_str()),
+                "auth_role": f.auth.get("role").and_then(|v| v.as_str()),
                 "capabilities": to_value(&dm_forge::capabilities(f.kind)),
                 "used_by": forge_used.remove(id.as_str()).unwrap_or_default(),
                 "issues": issues_at(&p.issues, &format!("forges/{id}.toml")),

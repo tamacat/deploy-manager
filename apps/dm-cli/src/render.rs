@@ -937,12 +937,25 @@ pub fn render(op: &str, v: &Value) -> String {
                 .collect();
             table(&["SYSTEM", "CHAIN", "ENTRIES", "LAST / ERROR"], rows)
         }
-        "project.update" | "system.create" | "system.update" | "system.delete" => {
+        "project.update" | "system.create" | "system.update" | "system.delete" | "forge.create" | "forge.update"
+        | "forge.delete" | "source.create" | "source.update" | "source.delete" => {
             let what = match op {
                 "project.update" => format!("プロジェクト {} の設定を変更しました", s(&v["project"])),
                 "system.create" => format!("システム {} を追加しました（{}）", s(&v["system"]), s(&v["path"])),
                 "system.update" => format!("システム {} の設定を変更しました", s(&v["system"])),
-                _ => format!("システム {} を削除しました", s(&v["system"])),
+                "system.delete" => format!("システム {} を削除しました", s(&v["system"])),
+                "forge.create" => {
+                    format!("git ホスティングとの接続 {} を追加しました（{}）", s(&v["forge"]), s(&v["path"]))
+                }
+                "forge.update" => format!("git ホスティングとの接続 {} を変更しました", s(&v["forge"])),
+                "forge.delete" => format!("git ホスティングとの接続 {} を削除しました", s(&v["forge"])),
+                "source.create" => {
+                    format!("システム {} のソース管理に {} を連携しました", s(&v["system"]), s(&v["source"]))
+                }
+                "source.update" => {
+                    format!("システム {} のソース {} の連携を変更しました", s(&v["system"]), s(&v["source"]))
+                }
+                _ => format!("システム {} のソース管理から {} を外しました", s(&v["system"]), s(&v["source"])),
             };
             let changed: Vec<String> = v["changed"].as_array().into_iter().flatten().map(s).collect();
             let mut out = if v.get("changed").is_some() && changed.is_empty() {
@@ -966,6 +979,38 @@ pub fn render(op: &str, v: &Value) -> String {
                 let _ = writeln!(out, "  {}", s(&c["note"]));
             } else if let Some(id) = c["id"].as_str() {
                 let _ = writeln!(out, "  コミット {}", &id[..id.len().min(10)]);
+            }
+            out
+        }
+        "forge.test" | "source.test" => {
+            let mut out = String::new();
+            let c = &v["credential"];
+            let _ = writeln!(out, "資格情報（{}）: {}", s(&c["method"]), s(&c["message"]));
+            let r = if op == "forge.test" { &v["repository"] } else { v };
+            if !r.is_null() {
+                let _ = writeln!(out, "リポジトリ: {}", s(&r["url"]));
+                if r["ok"].as_bool() == Some(true) {
+                    let _ = writeln!(
+                        out,
+                        "  読めました: 既定のブランチ {}、ブランチ {} 本、タグ {} 個",
+                        s(&r["default_branch"]),
+                        s(&r["branches"]),
+                        s(&r["tags"])
+                    );
+                    if r["branch"]["exists"].as_bool() == Some(false) {
+                        let _ = writeln!(out, "  ブランチ {} はありません", s(&r["branch"]["name"]));
+                    }
+                } else {
+                    let _ = writeln!(out, "  読めません: {}", s(&r["error"]));
+                }
+                let pr = &r["pull_requests"];
+                if let Some(n) = pr["open"].as_u64() {
+                    let _ = writeln!(out, "  開いている PR {n} 件");
+                } else if !pr["error"].is_null() {
+                    let _ = writeln!(out, "  PR を読めません: {}", s(&pr["error"]));
+                } else if !pr["message"].is_null() {
+                    let _ = writeln!(out, "  {}", s(&pr["message"]));
+                }
             }
             out
         }

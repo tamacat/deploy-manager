@@ -464,6 +464,43 @@ pub fn merge_base(tool: &Tool, repo: &Path, a: &str, b: &str) -> Result<String> 
     Ok(git(tool, Some(repo), &["merge-base", a, b])?.trim().to_string())
 }
 
+/// リモートの既定のブランチ・ブランチ・タグ（接続の確認に使う。取得はしない）。
+#[derive(Serialize, Debug, Clone, Default)]
+pub struct RemoteRefs {
+    /// 既定のブランチ（`HEAD` が指すブランチ。分からなければ None）
+    pub default_branch: Option<String>,
+    pub branches: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+/// `git ls-remote --symref` でリモートの ref を読む。`config` は資格情報ヘルパーなどの設定。
+pub fn ls_remote_refs(tool: &Tool, url: &str, config: &[String]) -> Result<RemoteRefs> {
+    if url.starts_with('-') {
+        return Err(Error::invalid(format!("URL {url:?} は使えません")));
+    }
+    let out = git_with(tool, None, config, &["ls-remote", "--symref", "--", url])?;
+    let mut refs = RemoteRefs::default();
+    for line in out.lines() {
+        if let Some(rest) = line.strip_prefix("ref: ") {
+            // ref: refs/heads/main<TAB>HEAD
+            let mut it = rest.split('\t');
+            if let (Some(target), Some("HEAD")) = (it.next(), it.next()) {
+                refs.default_branch = target.strip_prefix("refs/heads/").map(str::to_string);
+            }
+            continue;
+        }
+        let Some(name) = line.split('\t').nth(1) else { continue };
+        if let Some(b) = name.strip_prefix("refs/heads/") {
+            refs.branches.push(b.to_string());
+        } else if let Some(t) = name.strip_prefix("refs/tags/")
+            && !t.ends_with("^{}")
+        {
+            refs.tags.push(t.to_string());
+        }
+    }
+    Ok(refs)
+}
+
 /// リモートのタグの名前の一覧（`refs/tags/` を除いた名前。注釈付きタグの `^{}` は除く）。
 pub fn ls_remote_tags(tool: &Tool, url: &str) -> Result<Vec<String>> {
     if url.starts_with('-') {
@@ -808,6 +845,25 @@ mod tests {
         std::fs::write(dir.join("allowed_signers"), format!("t@example.invalid namespaces=\"git\" {}", pubkey.trim()))
             .unwrap();
         Some(repo)
+    }
+
+    #[test]
+    fn reads_remote_refs() {
+        let tool = tool(None, Path::new("."));
+        let dir = std::env::temp_dir().join(format!("dm-git-refs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&tool, Some(&dir), &["init", "-q", "-b", "trunk"]).unwrap();
+        commit(&tool, &dir, "a.txt", "first");
+        git(&tool, Some(&dir), &["branch", "v1"]).unwrap();
+        git(&tool, Some(&dir), &["tag", "-a", "-m", "r", "v1.0"]).unwrap();
+        let url = dir.to_string_lossy().replace('\\', "/");
+        let r = ls_remote_refs(&tool, &url, &[]).unwrap();
+        assert_eq!(r.default_branch.as_deref(), Some("trunk"));
+        assert_eq!(r.branches, ["trunk", "v1"]);
+        assert_eq!(r.tags, ["v1.0"]);
+        assert!(ls_remote_refs(&tool, &dir.join("nope").to_string_lossy(), &[]).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
