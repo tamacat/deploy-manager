@@ -138,7 +138,7 @@ fn system_update(ctx: &Context, input: &Value) -> Result<Value> {
         let before = doc.get("envs").map(|v| v.to_string());
         match envs {
             None => {
-                doc.remove("envs");
+                remove_key(doc.as_table_mut(), "envs");
             }
             Some(envs) => {
                 let arr = Array::from_iter(envs.iter().map(String::as_str));
@@ -195,7 +195,7 @@ pub(crate) fn set_text(doc: &mut dyn TableLike, key: &str, v: Option<&Value>) ->
     let s = v.as_str().ok_or_else(|| Error::invalid(format!("{key} は文字列で指定してください")))?.trim();
     let before = doc.get(key).and_then(Item::as_str).map(str::to_string);
     if s.is_empty() {
-        doc.remove(key);
+        remove_key(doc, key);
     } else if before.as_deref() != Some(s) {
         match doc.get_mut(key).and_then(Item::as_value_mut) {
             // 値だけ差し替えて、行末のコメントなどは残す
@@ -210,6 +210,36 @@ pub(crate) fn set_text(doc: &mut dyn TableLike, key: &str, v: Option<&Value>) ->
         }
     }
     Ok(before.as_deref() != Some(s).filter(|s| !s.is_empty()))
+}
+
+/// キーを消す。そのキーの前に書かれたコメント（ファイルの先頭のコメントなど）は、次の項目へ移して残す。
+pub(crate) fn remove_key(doc: &mut dyn TableLike, key: &str) -> Option<Item> {
+    let keys: Vec<String> = doc.iter().map(|(k, _)| k.to_string()).collect();
+    let pos = keys.iter().position(|k| k == key)?;
+    let comment = match doc.get(key) {
+        Some(Item::Table(t)) => t.decor().prefix(),
+        _ => doc.key(key).and_then(|k| k.leaf_decor().prefix()),
+    }
+    .and_then(|p| p.as_str())
+    .filter(|p| p.contains('#'))
+    .map(str::to_string);
+    let removed = doc.remove(key);
+    if let (Some(c), Some(next)) = (comment, keys.get(pos + 1)) {
+        let joined = |old: Option<&toml_edit::RawString>| format!("{c}{}", old.and_then(|p| p.as_str()).unwrap_or(""));
+        match doc.get_mut(next) {
+            Some(Item::Table(t)) => {
+                let p = joined(t.decor().prefix());
+                t.decor_mut().set_prefix(p);
+            }
+            _ => {
+                if let Some(mut k) = doc.key_mut(next) {
+                    let p = joined(k.leaf_decor().prefix());
+                    k.leaf_decor_mut().set_prefix(p);
+                }
+            }
+        }
+    }
+    removed
 }
 
 /// 使う環境の入力（カンマ区切り）。省略・空はプロジェクトの全環境（None）。全環境を並べた場合も None にする。

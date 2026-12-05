@@ -305,7 +305,7 @@ fn forge_test(ctx: &Context, input: &Value) -> Result<Value> {
 }
 
 /// API の資格情報を作れるか（作れた・使わない・作れない）。
-fn credential(ctx: &Context, p: &Project, id: &str, f: &ForgeFile) -> Value {
+pub(crate) fn credential(ctx: &Context, p: &Project, id: &str, f: &ForgeFile) -> Value {
     let method = auth::method(f);
     let local = f.kind == dm_core::model::ForgeKind::Generic
         && !f.base_url.as_deref().is_some_and(|b| b.starts_with("https://") || b.starts_with("http://"));
@@ -327,7 +327,7 @@ fn credential(ctx: &Context, p: &Project, id: &str, f: &ForgeFile) -> Value {
 }
 
 /// リポジトリを読めるか確かめる。git（ls-remote）と、対応するホスティングでは API（開いている PR）。
-fn probe(
+pub(crate) fn probe(
     ctx: &Context,
     p: &Project,
     forge_id: &str,

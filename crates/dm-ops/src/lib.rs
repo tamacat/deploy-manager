@@ -13,6 +13,7 @@
 mod auth;
 mod change;
 mod connect;
+mod envs;
 mod image;
 mod inventory;
 mod ops;
@@ -104,6 +105,7 @@ pub fn registry() -> Vec<Op> {
     all.extend(structure::all());
     all.extend(setup::all());
     all.extend(connect::all());
+    all.extend(envs::all());
     all
 }
 

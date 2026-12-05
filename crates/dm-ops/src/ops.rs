@@ -497,12 +497,14 @@ fn app_list(ctx: &Context, input: &Value) -> Result<Value> {
 pub(crate) fn deploy_json(a: &App, env: &str) -> Value {
     match a.deploys.get(env) {
         None => {
-            json!({ "env": env, "target": null, "overlay": env, "overlay_exists": a.config_overlay_dir(env).is_dir() })
+            json!({ "env": env, "configured": false, "target": null, "overlay": env, "overlay_exists": a.config_overlay_dir(env).is_dir() })
         }
         Some(d) => json!({
             "env": env,
+            "configured": true,
             "description": d.description,
             "line": d.line,
+            "git": d.git.as_ref().map(to_value),
             "target": d.target.as_ref().map(to_value),
             "image": d.image.as_ref().map(to_value),
             "overlay": d.overlay.clone().unwrap_or_else(|| env.to_string()),

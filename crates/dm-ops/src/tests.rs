@@ -429,6 +429,171 @@ fn links_forges_and_sources() {
 /// 一時ディレクトリに billing の管理リポジトリ（git）と、提案済みの作業コピーを作る。
 /// 構成: 設定の進み具合・接続を使っている所・管理リポジトリの状態をまとめて返す。
 #[test]
+fn configures_envs_and_deploys() {
+    use std::process::Command;
+    let mut c = ctx("envs", Channel::Cli);
+    let dir = c.ws.state_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    let ws_file = dir.join("workspace.toml");
+    std::fs::write(&ws_file, "").unwrap();
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let out = run(&c, "project.init", json!({ "id": "envs", "path": "mgmt/envs", "environments": "dev,prod" }));
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let root = dir.join("mgmt/envs");
+    let git = |cwd: &Path, args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(cwd).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    for (k, v) in [("user.email", "envs@example.invalid"), ("user.name", "envs"), ("commit.gpgsign", "false")] {
+        git(&root, &["config", k, v]);
+    }
+    if out["management"]["commit"].is_null() {
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+    }
+    let subject = || git(&root, &["log", "-1", "--format=%s"]);
+    let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap();
+    let order = || {
+        let v = run(&c, "env.list", json!({ "project": "envs" }));
+        v.as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+
+    // 環境の追加: 位置を指定できる
+    for bad in [
+        json!({ "project": "envs", "env": "dev" }),
+        json!({ "project": "envs", "env": "Bad" }),
+        json!({ "project": "envs", "env": "qa", "before": "nope" }),
+        json!({ "project": "envs", "env": "qa", "approval_sources": "email" }),
+    ] {
+        assert!(execute(&c, "env.create", &bad).is_err(), "{bad}");
+    }
+    let v = run(
+        &c,
+        "env.create",
+        json!({ "project": "envs", "env": "qa", "name": "検証", "approvals": 1, "publish_roles": "publisher-nonprod", "before": "prod" }),
+    );
+    assert_eq!(v["order"], json!(["dev", "qa", "prod"]), "{v}");
+    assert_eq!(subject(), "dm: 環境 qa を追加");
+    assert_eq!(order(), ["dev", "qa", "prod"]);
+    let qa = read("envs/qa.toml");
+    assert!(qa.contains("approvals = 1") && qa.contains("publish_roles = [\"publisher-nonprod\"]"), "{qa}");
+    assert!(!qa.contains("production"), "既定の値は書かない: {qa}");
+    assert!(read("project.toml").contains("# 先頭から順に昇格する"), "コメントは残る");
+
+    // 環境の変更: コメントは残る。同じ値なら変更なし
+    let v = run(
+        &c,
+        "env.update",
+        json!({ "project": "envs", "env": "prod", "approvals": 3, "approval_sources": "forge-pr,signed-commit" }),
+    );
+    assert_eq!(v["changed"], json!(["approvals", "approval_sources"]), "{v}");
+    let prod = read("envs/prod.toml");
+    assert!(prod.contains("# 本番環境") && prod.contains("approvals = 3"), "{prod}");
+    assert_eq!(subject(), "dm: 環境 prod の設定を変更");
+    let v = run(&c, "env.update", json!({ "project": "envs", "env": "dev", "approvals": 0, "production": false }));
+    assert_eq!(v["changed"], json!([]), "{v}");
+    // 先頭のキーを消しても、その前のコメント（ファイルの見出し）は残す
+    run(&c, "env.update", json!({ "project": "envs", "env": "qa", "name": "" }));
+    let qa = read("envs/qa.toml");
+    assert!(qa.starts_with("# 環境 qa。") && !qa.contains("name"), "{qa}");
+
+    // 並べ替え: すべての環境を並べる
+    assert!(execute(&c, "env.order", &json!({ "project": "envs", "order": "prod,dev" })).is_err());
+    run(&c, "env.order", json!({ "project": "envs", "order": "qa,dev,prod" }));
+    assert_eq!(order(), ["qa", "dev", "prod"]);
+    assert_eq!(subject(), "dm: 環境の並びを qa → dev → prod に変更");
+
+    // デプロイ管理: 反映先のリポジトリ（手元の bare リポジトリ）
+    let hosted = dir.join("hosted");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    for (k, v) in [("user.email", "w@example.invalid"), ("user.name", "w"), ("commit.gpgsign", "false")] {
+        git(&work, &["config", k, v]);
+    }
+    std::fs::write(work.join("a.txt"), "a").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "a"]);
+    git(&work, &["branch", "release/dev"]);
+    std::fs::create_dir_all(&hosted).unwrap();
+    git(&hosted, &["clone", "-q", "--bare", work.to_str().unwrap(), "app.git"]);
+    let base = hosted.to_string_lossy().replace('\\', "/");
+    run(&c, "forge.create", json!({ "project": "envs", "forge": "local", "kind": "generic", "base_url": base }));
+    run(&c, "system.create", json!({ "project": "envs", "system": "api", "envs": "dev,prod" }));
+    run(
+        &c,
+        "source.create",
+        json!({ "project": "envs", "system": "api", "source": "app", "forge": "local", "path": "app.git" }),
+    );
+
+    // ソースと同じリポジトリのブランチへ
+    let v = run(
+        &c,
+        "deploy.update",
+        json!({ "project": "envs", "system": "api", "env": "dev", "target": "source", "source": "app", "mode": "branch", "branch": "release/dev" }),
+    );
+    assert_eq!(v["created"], true, "{v}");
+    assert_eq!(subject(), "dm: システム api の環境 dev のデプロイ管理を設定");
+    let t = run(&c, "deploy.test", json!({ "project": "envs", "system": "api", "env": "dev" }));
+    assert_eq!((t["ok"].as_bool(), t["branch"]["exists"].as_bool()), (Some(true), Some(true)), "{t}");
+    // 方式に必要な項目が無ければ元に戻す（読み込みの検証）
+    let before = read("systems/api/deploy/dev.toml");
+    assert!(
+        execute(
+            &c,
+            "deploy.update",
+            &json!({ "project": "envs", "system": "api", "env": "dev", "target": "source", "mode": "pull-request", "branch": "" })
+        )
+        .is_err()
+    );
+    assert_eq!(read("systems/api/deploy/dev.toml"), before);
+    // 別のリポジトリのタグへ。方式で使わない項目は消す
+    let v = run(
+        &c,
+        "deploy.update",
+        json!({ "project": "envs", "system": "api", "env": "prod", "target": "repo", "forge": "local", "path": "/app.git/", "mode": "tag", "tag_pattern": "api/{date}-{seq}", "branch": "x" }),
+    );
+    assert_eq!(v["created"], true, "{v}");
+    let prod = read("systems/api/deploy/prod.toml");
+    assert!(prod.contains("path = \"app.git\"") && !prod.contains("branch"), "{prod}");
+    let v = run(
+        &c,
+        "deploy.update",
+        json!({ "project": "envs", "system": "api", "env": "prod", "target": "source", "source": "app", "mode": "tag" }),
+    );
+    assert_eq!(v["changed"], json!(["git"]), "{v}");
+    let prod = read("systems/api/deploy/prod.toml");
+    assert!(prod.contains("source = \"app\"") && !prod.contains("forge"), "{prod}");
+    assert!(prod.contains("# システム api の環境 prod"), "{prod}");
+    for bad in [
+        json!({ "project": "envs", "system": "api", "env": "qa", "target": "none" }),
+        json!({ "project": "envs", "system": "api", "env": "dev", "target": "source", "source": "nope", "mode": "branch" }),
+        json!({ "project": "envs", "system": "api", "env": "dev", "target": "repo", "forge": "nope", "path": "x", "mode": "branch" }),
+        json!({ "project": "envs", "system": "api", "env": "dev", "image": "nope" }),
+    ] {
+        assert!(execute(&c, "deploy.update", &bad).is_err(), "{bad}");
+    }
+    // 参照されているソースは外せない
+    assert!(execute(&c, "source.delete", &json!({ "project": "envs", "system": "api", "source": "app" })).is_err());
+
+    // 環境の削除: 参照があれば断る
+    let e = execute(&c, "env.delete", &json!({ "project": "envs", "env": "dev" })).unwrap_err();
+    assert!(e.message.contains("システム api の使う環境") && e.message.contains("デプロイ管理"), "{}", e.message);
+    run(&c, "deploy.delete", json!({ "project": "envs", "system": "api", "env": "dev" }));
+    assert_eq!(subject(), "dm: システム api の環境 dev のデプロイ管理を外す");
+    run(&c, "system.update", json!({ "project": "envs", "system": "api", "envs": "prod" }));
+    run(&c, "env.delete", json!({ "project": "envs", "env": "dev" }));
+    assert_eq!(subject(), "dm: 環境 dev を削除");
+    assert_eq!(order(), ["qa", "prod"]);
+    assert!(!root.join("envs/dev.toml").exists());
+
+    let v = run(&c, "project.validate", json!({ "project": "envs" }));
+    assert_eq!(v["errors"], 0, "{v}");
+    assert_eq!(git(&root, &["status", "--porcelain"]), "");
+}
+
+#[test]
 fn shows_project_structure() {
     let c = ctx("structure", Channel::Cli);
     let v = run(&c, "project.structure", json!({ "project": "billing" }));

@@ -10,6 +10,8 @@
   import ForgeForm from '../components/ForgeForm.svelte';
   import SourceForm from '../components/SourceForm.svelte';
   import ProbeResult from '../components/ProbeResult.svelte';
+  import EnvForm from '../components/EnvForm.svelte';
+  import DeployForm from '../components/DeployForm.svelte';
   import { run } from '../lib/api.js';
   import { act, call, go, ui } from '../lib/state.svelte.js';
 
@@ -76,7 +78,41 @@
   let forgeForm = $state({ open: false, forge: null });
   let sourceForm = $state({ open: false, system: '', source: null });
 
-  // 「確かめる」の結果（キー: forge/<id> か source/<system>/<id>）
+  // 環境（S4）: 追加・変更はダイアログ、並びは ↑↓、削除は確認のあと
+  let envForm = $state({ open: false, env: null });
+  const moveEnv = (d, n, delta) => {
+    const ids = d.environments.map((e) => e.id);
+    [ids[n], ids[n + delta]] = [ids[n + delta], ids[n]];
+    act('環境の並べ替え', 'env.order', { order: ids.join(',') });
+  };
+  const deleteEnv = (e) =>
+    ask(
+      `環境 ${e.id} を削除`,
+      `環境 ${e.id}（envs/${e.id}.toml と project.toml の environments の 1 件）を削除します。`,
+      'デプロイ管理・システムの使う環境・設定の overlay・台帳が参照している環境は削除できません。先にそれらを外してください。',
+      () => act(`環境 ${e.id} の削除`, 'env.delete', { env: e.id }, { inDialog: true }),
+    );
+  // デプロイ管理（S4）
+  let deployForm = $state({ open: false, system: null, dp: null });
+  const deleteDeploy = (a, dp) =>
+    ask(
+      `${a.id} の環境 ${dp.env} のデプロイ管理を外す`,
+      `systems/${a.id}/deploy/${dp.env}.toml を消します。この環境へは反映できなくなります（変更の記録は残ります）。`,
+      '反映先のリポジトリそのものは変えません。',
+      () => act(`${a.id} の環境 ${dp.env} のデプロイ管理を外す`, 'deploy.delete', { system: a.id, env: dp.env }, { inDialog: true }),
+      '外す',
+    );
+  async function probeDeploy(a, dp) {
+    const key = `deploy/${a.id}/${dp.env}`;
+    probes[key] = { busy: true };
+    try {
+      probes[key] = await call('deploy.test', { system: a.id, env: dp.env });
+    } catch (e) {
+      probes[key] = { failed: e.message };
+    }
+  }
+
+  // 「確かめる」の結果（キー: forge/<id> か source/<system>/<id> か deploy/<system>/<env>）
   let probes = $state({});
   async function probeForge(f) {
     const key = `forge/${f.id}`;
@@ -411,9 +447,9 @@
 
               {#if a.deployments.length}
                 <div>
-                  <h3>デプロイ管理 <span class="small muted">deploy/&lt;環境&gt;.toml</span></h3>
+                  <h3>デプロイ管理 <span class="small muted">deploy/&lt;環境&gt;.toml。承認のあと、環境ごとに何をどこへ反映するか</span></h3>
                   <table class="compact">
-                    <thead><tr><th>環境</th><th>系列</th><th>git の反映先（[git]）</th><th>イメージ（[image]）</th><th>設定の overlay</th></tr></thead>
+                    <thead><tr><th>環境</th><th>系列</th><th>git の反映先（[git]）</th><th>イメージ（[image]）</th><th>設定の overlay</th><th></th></tr></thead>
                     <tbody>
                       {#each a.deployments as dp (dp.env)}
                         {@const other = deployRepo(a, dp.target)}
@@ -434,11 +470,32 @@
                           </td>
                           <td class="small mono">{dp.image ? `${dp.image.image} → ${dp.image.tags?.join(', ')}` : '—'}</td>
                           <td class="small"><span class="mono">{dp.overlay}</span> {#if !dp.overlay_exists}<Badge tone="muted">ディレクトリなし</Badge>{/if}</td>
+                          <td class="nowrap">
+                            {#if dp.configured}
+                              <button type="button" class="small" onclick={() => probeDeploy(a, dp)} disabled={!dp.target || probes[`deploy/${a.id}/${dp.env}`]?.busy}>確かめる</button>
+                              <button type="button" class="small" onclick={() => (deployForm = { open: true, system: a, dp })}>編集</button>
+                              <button type="button" class="small danger" onclick={() => deleteDeploy(a, dp)}>外す</button>
+                            {:else}
+                              <button type="button" class="small" onclick={() => (deployForm = { open: true, system: a, dp })}>＋ 設定する</button>
+                            {/if}
+                          </td>
                         </tr>
+                        {@const pr = probes[`deploy/${a.id}/${dp.env}`]}
+                        {#if pr}
+                          <tr class="probe-row">
+                            <td colspan="6">
+                              {#if pr.busy}<span class="small muted">確かめています…</span>
+                              {:else if pr.failed}<span class="small bad-text selectable">{pr.failed}</span>
+                              {:else}<ProbeResult r={pr} />{/if}
+                            </td>
+                          </tr>
+                        {/if}
                       {/each}
                     </tbody>
                   </table>
                 </div>
+              {:else}
+                <div class="small muted">デプロイ管理: このプロジェクトは環境を使わないため、設定は要りません（環境は「環境」のタブで追加できます）</div>
               {/if}
             </div>
           </section>
@@ -446,26 +503,44 @@
           <div class="card"><div class="empty">システムがありません</div></div>
         {/each}
       {:else if tab === 'envs'}
+        <div class="row spread">
+          <span class="small muted">変更は上から順に昇格して反映します。環境ごとに、反映の前に必要な承認と、反映できるロールを決めます。</span>
+          <button type="button" class="primary" onclick={() => (envForm = { open: true, env: null })}>＋ 環境を追加</button>
+        </div>
         <section class="card">
           <div class="flush">
             {#if d.environments.length}
               <table>
-                <thead><tr><th>順</th><th>環境</th><th>本番</th><th>必要な承認</th><th>反映できるロール</th><th>反映するシステム</th></tr></thead>
+                <thead><tr><th>順</th><th>環境</th><th>本番</th><th>必要な承認</th><th>反映できるロール</th><th>反映するシステム</th><th></th></tr></thead>
                 <tbody>
                   {#each d.environments as e, n (e.id)}
                     <tr>
-                      <td class="num muted">{n + 1}</td>
+                      <td class="num muted nowrap">
+                        {n + 1}
+                        <button type="button" class="ghost small" disabled={n === 0} onclick={() => moveEnv(d, n, -1)} title="前へ（先に反映する）">↑</button>
+                        <button type="button" class="ghost small" disabled={n === d.environments.length - 1} onclick={() => moveEnv(d, n, 1)} title="後ろへ">↓</button>
+                      </td>
                       <td><span class="mono">{e.id}</span> {e.name ?? ''}{#if e.description}<div class="small muted">{e.description}</div>{/if}</td>
                       <td>{#if e.production}<Badge tone="bad">本番</Badge>{:else}—{/if}</td>
                       <td>{e.approvals ? `${e.approvals} 人` : 'なし'}</td>
                       <td class="small">{e.publish_roles.join(', ') || '制限なし'}</td>
                       <td class="small">{e.systems.join(', ') || '—'}</td>
+                      <td class="nowrap">
+                        <button type="button" class="small" onclick={() => (envForm = { open: true, env: e })}>編集</button>
+                        <button type="button" class="small danger" onclick={() => deleteEnv(e)}>削除</button>
+                      </td>
                     </tr>
+                    {#each e.issues ?? [] as i, k (k)}
+                      <tr class="probe-row"><td></td><td colspan="6" class="small"><Badge tone={i.level === 'error' ? 'bad' : 'warn'}>{i.level === 'error' ? '誤り' : '注意'}</Badge> {i.message}</td></tr>
+                    {/each}
                   {/each}
                 </tbody>
               </table>
             {:else}
-              <div class="empty">環境はありません。このプロジェクトは環境へ反映せず、状態の観測と更新の提案だけに使います。</div>
+              <div class="empty">
+                環境はありません。このプロジェクトは環境へ反映せず、状態の観測と更新の提案だけに使います（OSS の配布物など）。この設定は飛ばせます。<br />
+                環境（dev → stage → prod など）へ反映するなら、「＋ 環境を追加」で作ります。
+              </div>
             {/if}
           </div>
         </section>
@@ -659,6 +734,8 @@
         <p class="small muted">{confirmForm.note}</p>
       </Modal>
 
+      <EnvForm bind:open={envForm.open} env={envForm.env} envs={d.environments} roles={d.roles.names} git={d.management.git} />
+      <DeployForm bind:open={deployForm.open} system={deployForm.system} dp={deployForm.dp} forges={d.connections.forges} git={d.management.git} />
       <ForgeForm bind:open={forgeForm.open} forge={forgeForm.forge} clouds={d.connections.clouds} git={d.management.git} />
       <SourceForm
         bind:open={sourceForm.open}

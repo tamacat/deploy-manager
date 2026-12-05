@@ -38,7 +38,8 @@ function devBridge(env) {
     }
     a.push(noun, verb.join('.'));
     for (const [k, v] of Object.entries(input ?? {})) {
-      if (k === 'project' || v === undefined || v === null || v === '') continue;
+      // 空文字は Tauri と同じく値として渡す（変更の操作で「消す」の意味になる）
+      if (k === 'project' || v === undefined || v === null) continue;
       a.push(`--${k.replaceAll('_', '-')}=${v}`);
     }
     return a;

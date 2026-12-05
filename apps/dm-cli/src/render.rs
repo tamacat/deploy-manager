@@ -83,6 +83,10 @@ fn s(v: &Value) -> String {
     }
 }
 
+fn join(v: &Value, sep: &str) -> String {
+    v.as_array().into_iter().flatten().map(s).collect::<Vec<_>>().join(sep)
+}
+
 fn short(v: &Value, n: usize) -> String {
     v.as_str().map(|x| x.chars().take(n).collect()).unwrap_or_else(|| "-".into())
 }
@@ -938,7 +942,8 @@ pub fn render(op: &str, v: &Value) -> String {
             table(&["SYSTEM", "CHAIN", "ENTRIES", "LAST / ERROR"], rows)
         }
         "project.update" | "system.create" | "system.update" | "system.delete" | "forge.create" | "forge.update"
-        | "forge.delete" | "source.create" | "source.update" | "source.delete" => {
+        | "forge.delete" | "source.create" | "source.update" | "source.delete" | "env.create" | "env.update"
+        | "env.order" | "env.delete" | "deploy.update" | "deploy.delete" => {
             let what = match op {
                 "project.update" => format!("プロジェクト {} の設定を変更しました", s(&v["project"])),
                 "system.create" => format!("システム {} を追加しました（{}）", s(&v["system"]), s(&v["path"])),
@@ -955,7 +960,27 @@ pub fn render(op: &str, v: &Value) -> String {
                 "source.update" => {
                     format!("システム {} のソース {} の連携を変更しました", s(&v["system"]), s(&v["source"]))
                 }
-                _ => format!("システム {} のソース管理から {} を外しました", s(&v["system"]), s(&v["source"])),
+                "source.delete" => {
+                    format!("システム {} のソース管理から {} を外しました", s(&v["system"]), s(&v["source"]))
+                }
+                "env.create" => {
+                    let mut t = format!("環境 {} を追加しました（並び: {}）", s(&v["env"]), join(&v["order"], " → "));
+                    let skipped = join(&v["not_added_to"], ", ");
+                    if !skipped.is_empty() {
+                        t.push_str(&format!("。使う環境を指定しているシステム（{skipped}）には加えていません"));
+                    }
+                    t
+                }
+                "env.update" => format!("環境 {} の設定を変更しました", s(&v["env"])),
+                "env.order" => format!("環境の並びを {} にしました", join(&v["order"], " → ")),
+                "env.delete" => format!("環境 {} を削除しました", s(&v["env"])),
+                "deploy.update" => format!(
+                    "システム {} の環境 {} のデプロイ管理を{}しました",
+                    s(&v["system"]),
+                    s(&v["env"]),
+                    if v["created"].as_bool() == Some(true) { "設定" } else { "変更" }
+                ),
+                _ => format!("システム {} の環境 {} のデプロイ管理を外しました", s(&v["system"]), s(&v["env"])),
             };
             let changed: Vec<String> = v["changed"].as_array().into_iter().flatten().map(s).collect();
             let mut out = if v.get("changed").is_some() && changed.is_empty() {
@@ -982,8 +1007,16 @@ pub fn render(op: &str, v: &Value) -> String {
             }
             out
         }
-        "forge.test" | "source.test" => {
+        "forge.test" | "source.test" | "deploy.test" => {
             let mut out = String::new();
+            if op == "deploy.test" {
+                let _ = writeln!(
+                    out,
+                    "反映先: {}（{}）",
+                    s(&v["repo"]),
+                    if v["mode"] == "tag" { format!("tag {}", s(&v["tag_pattern"])) } else { s(&v["mode"]) }
+                );
+            }
             let c = &v["credential"];
             let _ = writeln!(out, "資格情報（{}）: {}", s(&c["method"]), s(&c["message"]));
             let r = if op == "forge.test" { &v["repository"] } else { v };

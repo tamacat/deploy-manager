@@ -288,6 +288,8 @@ fn project_structure(ctx: &Context, input: &Value) -> Result<Value> {
             "production": e.def.production,
             "approvals": e.def.approvals,
             "publish_roles": e.def.publish_roles,
+            "approval_sources": e.def.approval_sources,
+            "allow_unsigned_approvals": e.def.allow_unsigned_approvals,
             "systems": p.apps.iter().filter(|a| a.envs.contains(&e.id)).map(|a| a.id.clone()).collect::<Vec<_>>(),
             "issues": issues_at(&p.issues, &format!("envs/{}.toml", e.id)),
         })).collect::<Vec<_>>(),
