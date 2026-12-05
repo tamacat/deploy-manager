@@ -150,10 +150,10 @@ type TagKey = (String, String, String);
 type RepoKey = (String, String);
 
 #[derive(Clone)]
-struct MavenMeta {
-    versions: Vec<String>,
-    release: Option<String>,
-    last_updated: Option<String>,
+pub(crate) struct MavenMeta {
+    pub(crate) versions: Vec<String>,
+    pub(crate) release: Option<String>,
+    pub(crate) last_updated: Option<String>,
 }
 
 impl<'a> Session<'a> {
@@ -1036,7 +1036,7 @@ fn observe_artifact(s: &Session, l: &LineDef, art: &ArtifactDef, cur: &CurrentVe
 }
 
 /// Maven リポジトリの `maven-metadata.xml`。
-fn fetch_maven(p: &Project, channel: &str, coordinates: &str) -> Result<MavenMeta> {
+pub(crate) fn fetch_maven(p: &Project, channel: &str, coordinates: &str) -> Result<MavenMeta> {
     let ch = p.channels.get(channel).ok_or_else(|| Error::not_found(format!("チャネル {channel} がありません")))?;
     let (group, artifact) =
         coordinates.split_once(':').ok_or_else(|| Error::invalid(format!("座標 {coordinates:?} が不正です")))?;

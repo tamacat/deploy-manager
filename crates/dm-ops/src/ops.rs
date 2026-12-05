@@ -539,6 +539,9 @@ pub(crate) fn line_json(a: &App, l: &dm_core::model::LineDef) -> Value {
         "description": l.description,
         "repo": l.repo,
         "branch": a.line_branch(l),
+        // 設定に書いた値（画面の編集で使う。branch は省略時の既定を含めた値）
+        "branch_set": l.branch,
+        "jdk": l.update.as_ref().and_then(|u| u.jdk),
         "status": to_value(&l.status),
         "versions": l.versions,
         "release_tag": l.release_tag,

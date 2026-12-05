@@ -943,7 +943,9 @@ pub fn render(op: &str, v: &Value) -> String {
         }
         "project.update" | "system.create" | "system.update" | "system.delete" | "forge.create" | "forge.update"
         | "forge.delete" | "source.create" | "source.update" | "source.delete" | "env.create" | "env.update"
-        | "env.order" | "env.delete" | "deploy.update" | "deploy.delete" => {
+        | "env.order" | "env.delete" | "deploy.update" | "deploy.delete" | "registry.create" | "registry.update"
+        | "registry.delete" | "channel.create" | "channel.update" | "channel.delete" | "line.create"
+        | "line.update" | "line.delete" | "artifact.create" | "artifact.update" | "artifact.delete" => {
             let what = match op {
                 "project.update" => format!("プロジェクト {} の設定を変更しました", s(&v["project"])),
                 "system.create" => format!("システム {} を追加しました（{}）", s(&v["system"]), s(&v["path"])),
@@ -980,7 +982,32 @@ pub fn render(op: &str, v: &Value) -> String {
                     s(&v["env"]),
                     if v["created"].as_bool() == Some(true) { "設定" } else { "変更" }
                 ),
-                _ => format!("システム {} の環境 {} のデプロイ管理を外しました", s(&v["system"]), s(&v["env"])),
+                "deploy.delete" => {
+                    format!("システム {} の環境 {} のデプロイ管理を外しました", s(&v["system"]), s(&v["env"]))
+                }
+                "registry.create" => format!("レジストリ {} を追加しました（{}）", s(&v["registry"]), s(&v["path"])),
+                "registry.update" => format!("レジストリ {} を変更しました", s(&v["registry"])),
+                "registry.delete" => format!("レジストリ {} を削除しました", s(&v["registry"])),
+                "channel.create" => format!("Maven の置き場 {} を追加しました（{}）", s(&v["channel"]), s(&v["path"])),
+                "channel.update" => format!("Maven の置き場 {} を変更しました", s(&v["channel"])),
+                "channel.delete" => format!("Maven の置き場 {} を削除しました", s(&v["channel"])),
+                "line.create" => {
+                    let mut t = format!("システム {} に系列 {} を追加しました", s(&v["system"]), s(&v["line"]));
+                    let replaced = join(&v["implicit_replaced"], ", ");
+                    if !replaced.is_empty() {
+                        t.push_str(&format!("。リポジトリごとの暗黙の系列（{replaced}）は使わなくなります"));
+                    }
+                    t
+                }
+                "line.update" => format!("システム {} の系列 {} を変更しました", s(&v["system"]), s(&v["line"])),
+                "line.delete" => format!("システム {} から系列 {} を削除しました", s(&v["system"]), s(&v["line"])),
+                "artifact.create" => {
+                    format!("系列 {} に成果物 {} を追加しました", s(&v["line"]), s(&v["artifact"]))
+                }
+                "artifact.update" => {
+                    format!("系列 {} の成果物 {} を変更しました", s(&v["line"]), s(&v["artifact"]))
+                }
+                _ => format!("系列 {} から成果物 {} を外しました", s(&v["line"]), s(&v["artifact"])),
             };
             let changed: Vec<String> = v["changed"].as_array().into_iter().flatten().map(s).collect();
             let mut out = if v.get("changed").is_some() && changed.is_empty() {
@@ -1043,6 +1070,32 @@ pub fn render(op: &str, v: &Value) -> String {
                     let _ = writeln!(out, "  PR を読めません: {}", s(&pr["error"]));
                 } else if !pr["message"].is_null() {
                     let _ = writeln!(out, "  {}", s(&pr["message"]));
+                }
+            }
+            out
+        }
+        "registry.test" | "channel.test" => {
+            let mut out = String::new();
+            if !v["credential"].is_null() {
+                let c = &v["credential"];
+                let _ = writeln!(out, "資格情報（{}）: {}", s(&c["method"]), s(&c["message"]));
+            }
+            let _ = writeln!(out, "置き場: {}", s(&v["url"]));
+            if !v["message"].is_null() {
+                let _ = writeln!(out, "  {}", s(&v["message"]));
+            }
+            let t = &v["artifact"];
+            if !t.is_null() {
+                if t["ok"].as_bool() == Some(true) {
+                    let (n, names) = if op == "registry.test" {
+                        (format!("タグ {} 個", s(&t["tags"])), &t["tag_names"])
+                    } else {
+                        (format!("版 {} 個", s(&t["versions"])), &t["version_names"])
+                    };
+                    let first: Vec<String> = names.as_array().into_iter().flatten().take(8).map(s).collect();
+                    let _ = writeln!(out, "  読めました: {n}（{} …）", first.join(", "));
+                } else {
+                    let _ = writeln!(out, "  読めません: {}", s(&t["error"]));
                 }
             }
             out

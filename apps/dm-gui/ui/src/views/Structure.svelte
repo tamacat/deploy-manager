@@ -12,6 +12,10 @@
   import ProbeResult from '../components/ProbeResult.svelte';
   import EnvForm from '../components/EnvForm.svelte';
   import DeployForm from '../components/DeployForm.svelte';
+  import StoreForm from '../components/StoreForm.svelte';
+  import StoreProbe from '../components/StoreProbe.svelte';
+  import LineForm from '../components/LineForm.svelte';
+  import ArtifactForm from '../components/ArtifactForm.svelte';
   import { run } from '../lib/api.js';
   import { act, call, go, ui } from '../lib/state.svelte.js';
 
@@ -112,7 +116,43 @@
     }
   }
 
-  // 「確かめる」の結果（キー: forge/<id> か source/<system>/<id> か deploy/<system>/<env>）
+  // 置き場・系列・成果物（S5）
+  let storeForm = $state({ open: false, kind: 'registry', store: null });
+  const deleteStore = (kind, s) =>
+    ask(
+      `${kind === 'registry' ? 'レジストリ' : 'Maven の置き場'} ${s.id} を削除`,
+      `${kind === 'registry' ? 'registries' : 'channels'}/${s.id}.toml を削除します。`,
+      '使っている成果物・イメージがある置き場は削除できません。',
+      () => act(`${s.id} の削除`, `${kind}.delete`, { [kind]: s.id }, { inDialog: true }),
+    );
+  async function probeStore(kind, s) {
+    const key = `${kind}/${s.id}`;
+    probes[key] = { busy: true };
+    try {
+      probes[key] = await call(`${kind}.test`, { [kind]: s.id });
+    } catch (e) {
+      probes[key] = { failed: e.message };
+    }
+  }
+  let lineForm = $state({ open: false, system: null, line: null });
+  let artifactForm = $state({ open: false, system: null, line: null, artifact: null });
+  const deleteLine = (a, l) =>
+    ask(
+      `系列 ${l.id} を削除`,
+      `システム ${a.id} の系列 ${l.id}（system.toml の [[line]] と、その成果物）を削除します。`,
+      'デプロイ管理・変更の記録が参照している系列は削除できません。集めた状態の記録は残ります。',
+      () => act(`系列 ${l.id} の削除`, 'line.delete', { system: a.id, line: l.id }, { inDialog: true }),
+    );
+  const deleteArtifact = (a, l, x) =>
+    ask(
+      `成果物 ${x.id} を外す`,
+      `系列 ${l.id} から成果物 ${x.id}（${x.kind === 'maven' ? x.coordinates : `${x.registry}/${x.repository}`}）を外します。`,
+      '置き場の成果物そのものは消しません。',
+      () => act(`成果物 ${x.id} を外す`, 'artifact.delete', { system: a.id, line: l.id, artifact: x.id }, { inDialog: true }),
+      '外す',
+    );
+
+  // 「確かめる」の結果（キー: forge/<id> か source/<system>/<id> か deploy/<system>/<env> か registry|channel/<id>）
   let probes = $state({});
   async function probeForge(f) {
     const key = `forge/${f.id}`;
@@ -421,9 +461,12 @@
               </div>
 
               <div>
-                <h3>系列 {#if a.implicit_lines}<span class="small muted">（未設定。リポジトリの既定のブランチを 1 つの系列として扱う）</span>{/if}</h3>
+                <div class="row spread">
+                  <h3>系列 {#if a.implicit_lines}<span class="small muted">（未設定。リポジトリの既定のブランチを 1 つの系列として扱う）</span>{/if}</h3>
+                  <button type="button" class="small" disabled={!a.sources.length} onclick={() => (lineForm = { open: true, system: a, line: null })}>＋ 系列を追加</button>
+                </div>
                 <table class="compact">
-                  <thead><tr><th>ID</th><th>リポジトリ@ブランチ</th><th>状態</th><th>版の形</th><th>リリースのタグ</th><th>更新</th><th>成果物</th><th>反映する環境</th></tr></thead>
+                  <thead><tr><th>ID</th><th>リポジトリ@ブランチ</th><th>状態</th><th>版の形</th><th>リリースのタグ</th><th>更新</th><th>成果物</th><th>反映する環境</th><th></th></tr></thead>
                   <tbody>
                     {#each a.lines as l (l.id)}
                       <tr class="clickable" onclick={() => go('line', { app: a.id, line: l.id })} title="系列の状態を開く">
@@ -435,10 +478,21 @@
                         <td class="small">{l.updater ?? '—'}</td>
                         <td class="small">
                           {#each l.artifacts as x (x.id)}
-                            <div><span class="mono">{x.id}</span> <span class="muted">{x.kind === 'maven' ? `Maven ${x.coordinates ?? ''}` : `${x.registry}/${x.repository}`}</span></div>
+                            <div class="art">
+                              <span class="mono">{x.id}</span> <span class="muted">{x.kind === 'maven' ? `Maven ${x.coordinates ?? ''}` : `${x.registry}/${x.repository}`}</span>
+                              <button type="button" class="ghost small" onclick={(ev) => (ev.stopPropagation(), (artifactForm = { open: true, system: a, line: l, artifact: x }))}>編集</button>
+                              <button type="button" class="ghost small danger" onclick={(ev) => (ev.stopPropagation(), deleteArtifact(a, l, x))}>外す</button>
+                            </div>
                           {:else}—{/each}
+                          {#if !l.implicit}
+                            <button type="button" class="ghost small" onclick={(ev) => (ev.stopPropagation(), (artifactForm = { open: true, system: a, line: l, artifact: null }))}>＋ 成果物</button>
+                          {/if}
                         </td>
                         <td class="small">{l.envs.join(', ') || '—'}</td>
+                        <td class="nowrap">
+                          <button type="button" class="small" onclick={(ev) => (ev.stopPropagation(), (lineForm = { open: true, system: a, line: l }))}>{l.implicit ? '系列として書く' : '編集'}</button>
+                          {#if !l.implicit}<button type="button" class="small danger" onclick={(ev) => (ev.stopPropagation(), deleteLine(a, l))}>削除</button>{/if}
+                        </td>
                       </tr>
                     {/each}
                   </tbody>
@@ -592,11 +646,18 @@
           </div>
         </section>
         <section class="card">
-          <header><h2>イメージのレジストリ・Maven の置き場</h2><span class="small muted">registries/・channels/</span></header>
+          <header>
+            <h2>イメージのレジストリ・Maven の置き場</h2>
+            <span class="row">
+              <span class="small muted">registries/・channels/</span>
+              <button type="button" class="small" onclick={() => (storeForm = { open: true, kind: 'registry', store: null })}>＋ レジストリ</button>
+              <button type="button" class="small" onclick={() => (storeForm = { open: true, kind: 'channel', store: null })}>＋ Maven の置き場</button>
+            </span>
+          </header>
           <div class="flush">
             {#if d.connections.registries.length || d.connections.channels.length}
               <table>
-                <thead><tr><th>ID</th><th>種類</th><th>URL</th><th>使っている成果物</th></tr></thead>
+                <thead><tr><th>ID</th><th>種類</th><th>URL</th><th>使っている成果物</th><th></th></tr></thead>
                 <tbody>
                   {#each d.connections.registries as r (r.id)}
                     <tr>
@@ -604,7 +665,20 @@
                       <td class="small">レジストリ</td>
                       <td class="mono small">{r.url}</td>
                       <td class="small">{r.used_by.length ? `${r.used_by.length} 件（${[...new Set(r.used_by.map((u) => u.system))].join(', ')}）` : '未使用'}</td>
+                      <td class="nowrap">
+                        <button type="button" class="small" onclick={() => probeStore('registry', r)} disabled={probes[`registry/${r.id}`]?.busy} title="資格情報を作れるか確かめる">確かめる</button>
+                        <button type="button" class="small" onclick={() => (storeForm = { open: true, kind: 'registry', store: r })}>編集</button>
+                        <button type="button" class="small danger" onclick={() => deleteStore('registry', r)}>削除</button>
+                      </td>
                     </tr>
+                    {@const pr = probes[`registry/${r.id}`]}
+                    {#if pr}
+                      <tr class="probe-row"><td colspan="5">
+                        {#if pr.busy}<span class="small muted">確かめています…</span>
+                        {:else if pr.failed}<span class="small bad-text selectable">{pr.failed}</span>
+                        {:else}<StoreProbe r={pr} /><div class="small muted">タグを読めるかは、系列の成果物の「確かめる」で見ます</div>{/if}
+                      </td></tr>
+                    {/if}
                   {/each}
                   {#each d.connections.channels as c (c.id)}
                     <tr>
@@ -612,12 +686,16 @@
                       <td class="small">Maven</td>
                       <td class="mono small">{c.url}</td>
                       <td class="small">{c.used_by.length ? `${c.used_by.length} 件（${[...new Set(c.used_by.map((u) => u.system))].join(', ')}）` : '未使用'}</td>
+                      <td class="nowrap">
+                        <button type="button" class="small" onclick={() => (storeForm = { open: true, kind: 'channel', store: c })}>編集</button>
+                        <button type="button" class="small danger" onclick={() => deleteStore('channel', c)}>削除</button>
+                      </td>
                     </tr>
                   {/each}
                 </tbody>
               </table>
             {:else}
-              <div class="empty">ありません（成果物を観測しないなら不要です）</div>
+              <div class="empty">ありません（成果物を観測しないなら不要です）。「＋ レジストリ」「＋ Maven の置き場」で、Docker Hub・ECR・GHCR や Maven リポジトリを追加します</div>
             {/if}
           </div>
         </section>
@@ -734,6 +812,16 @@
         <p class="small muted">{confirmForm.note}</p>
       </Modal>
 
+      <StoreForm bind:open={storeForm.open} kind={storeForm.kind} store={storeForm.store} clouds={d.connections.clouds} git={d.management.git} />
+      <LineForm bind:open={lineForm.open} system={lineForm.system} line={lineForm.line} git={d.management.git} />
+      <ArtifactForm
+        bind:open={artifactForm.open}
+        system={artifactForm.system}
+        line={artifactForm.line}
+        artifact={artifactForm.artifact}
+        registries={d.connections.registries}
+        channels={d.connections.channels}
+        git={d.management.git} />
       <EnvForm bind:open={envForm.open} env={envForm.env} envs={d.environments} roles={d.roles.names} git={d.management.git} />
       <DeployForm bind:open={deployForm.open} system={deployForm.system} dp={deployForm.dp} forges={d.connections.forges} git={d.management.git} />
       <ForgeForm bind:open={forgeForm.open} forge={forgeForm.forge} clouds={d.connections.clouds} git={d.management.git} />
@@ -784,6 +872,12 @@
   }
   .tree li {
     margin: 3px 0;
+  }
+  .art {
+    display: flex;
+    gap: 4px;
+    align-items: baseline;
+    flex-wrap: wrap;
   }
   .probe-row td {
     border-top: 0;

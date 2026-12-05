@@ -77,13 +77,23 @@ dm -p myproj deploy update --system web-api --env prod --target source --source 
 dm -p myproj deploy update --system web-api --env stage --target repo --forge codecommit-tokyo --path web-api-delivery --mode tag --tag-pattern "web-api/{date}-{seq}"
 dm -p myproj deploy test --system web-api --env prod                             # 反映先を読めるか・ブランチがあるか
 dm -p myproj env delete --env stage                                              # デプロイ管理などが参照していれば断る
+
+# 成果物の置き場と、系列・成果物
+dm -p myproj registry create --registry dockerhub --url https://registry-1.docker.io --token-hosts auth.docker.io --blob-hosts "*.docker.com"
+dm -p myproj channel create --channel tamacat-mvn --url https://raw.githubusercontent.com/tamacat/tamacat.github.io/mvn-repo/
+dm -p myproj line create --system web-api --line 1.7 --source api --branch v1.7 --versions "1.7.*" --release-tag "v{version}" --jdk 25
+dm -p myproj artifact create --system web-api --line 1.7 --artifact jar --kind maven --channel tamacat-mvn --coordinates org.tamacat:tamacat-httpd
+dm -p myproj artifact create --system web-api --line 1.7 --artifact image --kind image --registry dockerhub --repository tamacat/tamacat-httpd --tags "{version},1.7,latest"
+dm -p myproj registry test --registry dockerhub --repository tamacat/tamacat-httpd   # タグを読めるか
+dm -p myproj channel test --channel tamacat-mvn --coordinates org.tamacat:tamacat-httpd  # 版を読めるか
 ```
 
 `project init` は管理リポジトリの雛形を作って git にし（最初のコミットまで）、ワークスペースに登録します。
 環境（dev → prod）へ反映しないプロジェクト（OSS の配布物など）は `--environments none` で作ります。
 設定の操作は、人が書いたコメントと並び順を残して TOML を書き換え、管理リポジトリが git なら操作ごとにコミットします。AI（MCP）には公開しません。
-GUI では、サイドバーの「新しいプロジェクト」と、構成の画面（プロジェクトの「編集」、システムの追加・編集・削除、接続のタブの git ホスティングとの接続、システムのソース管理の連携、環境のタブの環境の追加・並べ替え・承認の決まり、システムのデプロイ管理）から行えます。
-「確かめる」（`forge test` / `source test` / `deploy test`）は読むだけです。`git ls-remote` でブランチとタグを読み、GitHub では API で開いている PR を読みます（clone はしません）。
+GUI では、サイドバーの「新しいプロジェクト」と、構成の画面（プロジェクトの「編集」、システムの追加・編集・削除、接続のタブの git ホスティングとの接続、システムのソース管理の連携、環境のタブの環境の追加・並べ替え・承認の決まり、システムのデプロイ管理、系列と成果物、接続のタブのレジストリと Maven の置き場）から行えます。
+系列を保存すると、その系列だけ状態を集めて系列の画面を開きます。
+「確かめる」（`forge test` / `source test` / `deploy test` / `registry test` / `channel test`）は読むだけです。`git ls-remote` でブランチとタグを読み、GitHub では API で開いている PR を読みます（clone はしません）。
 
 ### 系列と成果物
 

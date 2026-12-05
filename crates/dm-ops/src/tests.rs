@@ -594,6 +594,159 @@ fn configures_envs_and_deploys() {
 }
 
 #[test]
+fn configures_lines_artifacts_and_stores() {
+    use std::process::Command;
+    let mut c = ctx("line-setup", Channel::Cli);
+    let dir = c.ws.state_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    let ws_file = dir.join("workspace.toml");
+    std::fs::write(&ws_file, "").unwrap();
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let out = run(&c, "project.init", json!({ "id": "lines", "path": "mgmt/lines", "environments": "none" }));
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let root = dir.join("mgmt/lines");
+    let git = |args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(&root).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    for (k, v) in [("user.email", "lines@example.invalid"), ("user.name", "lines"), ("commit.gpgsign", "false")] {
+        git(&["config", k, v]);
+    }
+    if out["management"]["commit"].is_null() {
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+    }
+    let subject = || git(&["log", "-1", "--format=%s"]);
+    let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap();
+    let pj = |v: Value| {
+        let mut v = v;
+        v["project"] = json!("lines");
+        v
+    };
+
+    // 置き場: レジストリ（認証の方法ごとに必要な項目）と Maven
+    for bad in [
+        json!({ "registry": "hub" }),
+        json!({ "registry": "hub", "url": "registry.example.invalid" }),
+        json!({ "registry": "hub", "url": "https://registry.example.invalid", "auth_method": "token" }),
+        json!({ "registry": "hub", "url": "https://registry.example.invalid", "auth_method": "ecr", "auth_cloud": "nope" }),
+    ] {
+        assert!(execute(&c, "registry.create", &pj(bad.clone())).is_err(), "{bad}");
+    }
+    run(
+        &c,
+        "registry.create",
+        pj(
+            json!({ "registry": "hub", "url": "https://registry.example.invalid", "token_hosts": "auth.example.invalid" }),
+        ),
+    );
+    assert_eq!(subject(), "dm: レジストリ hub を追加");
+    let v =
+        run(&c, "registry.update", pj(json!({ "registry": "hub", "auth_method": "token", "auth_env": "HUB_TOKEN" })));
+    assert_eq!(v["changed"], json!(["auth_method", "auth_env"]), "{v}");
+    let hub = read("registries/hub.toml");
+    assert!(hub.contains("auth = { method = \"token\", env = \"HUB_TOKEN\" }"), "{hub}");
+    assert!(hub.contains("token_hosts = [\"auth.example.invalid\"]"), "{hub}");
+    run(&c, "channel.create", pj(json!({ "channel": "mvn", "url": "https://repo.example.invalid/maven2/" })));
+    assert!(read("channels/mvn.toml").contains("kind = \"maven\""));
+
+    // 系列: 最初の系列を書くと暗黙の系列は使わなくなる
+    run(&c, "system.create", pj(json!({ "system": "app" })));
+    let base = dir.join("hosted").to_string_lossy().replace('\\', "/");
+    run(&c, "forge.create", pj(json!({ "forge": "local", "kind": "generic", "base_url": base })));
+    run(&c, "source.create", pj(json!({ "system": "app", "source": "app", "forge": "local", "path": "app.git" })));
+    let v = run(
+        &c,
+        "line.create",
+        pj(
+            json!({ "system": "app", "line": "1.7", "source": "app", "branch": "v1.7", "versions": "1.7.*", "release_tag": "v{version}", "jdk": "25" }),
+        ),
+    );
+    assert_eq!(v["implicit_replaced"], json!(["app"]), "{v}");
+    assert_eq!(subject(), "dm: システム app に系列 1.7 を追加");
+    run(
+        &c,
+        "line.create",
+        pj(json!({ "system": "app", "line": "2.0", "source": "app", "branch": "v2.0", "status": "dev" })),
+    );
+    for bad in [
+        json!({ "system": "app", "line": "2.0", "source": "app" }),
+        json!({ "system": "app", "line": "Bad", "source": "app" }),
+        json!({ "system": "app", "line": "3.0", "source": "nope" }),
+        json!({ "system": "app", "line": "3.0", "source": "app", "branch": "v3", "release_tag": "v" }),
+        json!({ "system": "app", "line": "3.0", "source": "app", "branch": "v1.7" }),
+    ] {
+        assert!(execute(&c, "line.create", &pj(bad.clone())).is_err(), "{bad}");
+    }
+
+    // 成果物: その系列の終わりに入る
+    run(
+        &c,
+        "artifact.create",
+        pj(
+            json!({ "system": "app", "line": "1.7", "artifact": "jar", "kind": "maven", "channel": "mvn", "coordinates": "org.example:app" }),
+        ),
+    );
+    run(
+        &c,
+        "artifact.create",
+        pj(
+            json!({ "system": "app", "line": "1.7", "artifact": "image", "kind": "image", "registry": "hub", "repository": "example/app", "tags": "{version}, 1.7" }),
+        ),
+    );
+    assert_eq!(subject(), "dm: システム app の系列 1.7 に成果物 image を追加");
+    for bad in [
+        json!({ "system": "app", "line": "1.7", "artifact": "jar", "kind": "maven", "channel": "mvn", "coordinates": "a:b" }),
+        json!({ "system": "app", "line": "1.7", "artifact": "x", "kind": "maven", "channel": "nope", "coordinates": "a:b" }),
+        json!({ "system": "app", "line": "1.7", "artifact": "x", "kind": "image", "registry": "hub", "repository": "Bad/App" }),
+        json!({ "system": "app", "line": "1.7", "artifact": "x", "kind": "image", "registry": "hub", "repository": "a/b", "tags": "{nope}" }),
+    ] {
+        assert!(execute(&c, "artifact.create", &pj(bad.clone())).is_err(), "{bad}");
+    }
+    let lines = run(&c, "line.list", pj(json!({ "system": "app" })));
+    let arts = |i: usize| {
+        lines[i]["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!((lines[0]["id"].as_str(), lines[1]["id"].as_str()), (Some("1.7"), Some("2.0")), "{lines}");
+    assert_eq!(arts(0), ["jar", "image"]);
+    assert!(arts(1).is_empty());
+    let sys = read("systems/app/system.toml");
+    assert!(sys.contains("update = { jdk = 25 }") && sys.contains("tags = [\"{version}\", \"1.7\"]"), "{sys}");
+
+    // 変更: 使わない項目は消す
+    let v = run(&c, "artifact.update", pj(json!({ "system": "app", "line": "1.7", "artifact": "image", "tags": "" })));
+    assert_eq!(v["changed"], json!(["tags"]), "{v}");
+    let v = run(&c, "line.update", pj(json!({ "system": "app", "line": "1.7", "status": "maintained", "jdk": "" })));
+    assert_eq!(v["changed"], json!(["status", "jdk"]), "{v}");
+    let sys = read("systems/app/system.toml");
+    assert!(!sys.contains("update =") && sys.contains("status = \"maintained\""), "{sys}");
+    assert_eq!(subject(), "dm: システム app の系列 1.7 を変更");
+
+    // 削除: 使われている置き場は削除しない
+    let e = execute(&c, "registry.delete", &pj(json!({ "registry": "hub" }))).unwrap_err();
+    assert!(e.message.contains("app/1.7/image"), "{}", e.message);
+    assert!(execute(&c, "channel.delete", &pj(json!({ "channel": "mvn" }))).is_err());
+    run(&c, "artifact.delete", pj(json!({ "system": "app", "line": "1.7", "artifact": "jar" })));
+    run(&c, "channel.delete", pj(json!({ "channel": "mvn" })));
+    assert_eq!(subject(), "dm: Maven の置き場 mvn を削除");
+    run(&c, "line.delete", pj(json!({ "system": "app", "line": "2.0" })));
+    let lines = run(&c, "line.list", pj(json!({ "system": "app" })));
+    assert_eq!(lines.as_array().unwrap().len(), 1);
+    // ソースは系列が参照していれば外せない
+    assert!(execute(&c, "source.delete", &pj(json!({ "system": "app", "source": "app" }))).is_err());
+
+    let v = run(&c, "project.validate", pj(json!({})));
+    assert_eq!(v["errors"], 0, "{v}");
+    assert_eq!(git(&["status", "--porcelain"]), "");
+}
+
+#[test]
 fn shows_project_structure() {
     let c = ctx("structure", Channel::Cli);
     let v = run(&c, "project.structure", json!({ "project": "billing" }));

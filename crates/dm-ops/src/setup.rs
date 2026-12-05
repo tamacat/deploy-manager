@@ -242,6 +242,63 @@ pub(crate) fn remove_key(doc: &mut dyn TableLike, key: &str) -> Option<Item> {
     removed
 }
 
+/// `[[name]]` の塊を入れる。`nth` が None なら最後の `[[name]]` の後ろ、Some(k) なら k 番目（0 から）の `[[name]]` の
+/// 終わり（その子の表 `[name.*]`・`[[name.*]]` を含む）に入れる。`[[name]]` が無ければ末尾に。
+/// 他の表やコメントの位置を動かさないため、テキストとして入れる。
+pub(crate) fn insert_block(text: &str, block: &str, name: &str, nth: Option<usize>) -> String {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let header = |l: &str| {
+        let t = l.trim_start();
+        t.starts_with('[').then(|| t.split('#').next().unwrap_or("").trim_end().to_string())
+    };
+    let me = format!("[[{name}]]");
+    let subs = [format!("[{name}."), format!("[[{name}.")];
+    let starts: Vec<usize> =
+        lines.iter().enumerate().filter(|(_, l)| header(l).as_deref() == Some(me.as_str())).map(|(i, _)| i).collect();
+    let start = match nth {
+        None => starts.last().copied(),
+        Some(k) => starts.get(k).copied(),
+    };
+    let at = match start {
+        None => lines.len(),
+        Some(i) => {
+            // 次の見出し（子の表以外）の前。その見出しの直前のコメント・空行は次の表のものとみなす
+            let mut end = lines.len();
+            for (j, l) in lines.iter().enumerate().skip(i + 1) {
+                if let Some(h) = header(l)
+                    && !subs.iter().any(|s| h.starts_with(s.as_str()))
+                {
+                    end = j;
+                    break;
+                }
+            }
+            while end > i + 1 && (lines[end - 1].trim().is_empty() || lines[end - 1].trim_start().starts_with('#')) {
+                end -= 1;
+            }
+            end
+        }
+    };
+    let mut out = String::new();
+    for l in &lines[..at] {
+        out.push_str(l);
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !out.is_empty() && !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+    out.push_str(block);
+    let rest: String = lines[at..].concat();
+    if !rest.is_empty() {
+        if !rest.starts_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&rest);
+    }
+    out
+}
+
 /// 使う環境の入力（カンマ区切り）。省略・空はプロジェクトの全環境（None）。全環境を並べた場合も None にする。
 fn envs_input(p: &Project, v: Option<&Value>) -> Result<Option<Vec<String>>> {
     let Some(s) = v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };

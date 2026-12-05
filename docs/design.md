@@ -20,6 +20,7 @@
 | v0.10 | 2026-12-04 | M2（検査と更新の履歴）を実装し、結果を追記（12.7）。`inventory.check` / `inventory.diff` / `inventory.history`。日時ごとのスナップショットを全体の状態として保存する |
 | v0.11 | 2026-12-05 | M3（観測を中心にした GUI）を実装し、結果を追記（12.7）。状態・系列の詳細・検査・変化の画面。ナビゲーションを観測・更新・その他に分けた |
 | v0.12 | 2026-12-05 | M4（系列ごとの更新、既存の PR の取り込み、上流の版の検出）を実装し、結果を追記（12.7）。`change.propose` の `line`、`change.adopt`、`upstream` の `source`・`source_tag`・`track` |
+| v0.17 | 2026-12-05 | S5（系列・成果物・置き場）を実装した（[計画の立て直し](review/2026-12-05-plan-reset.md) 12 節）。`registry.*`・`channel.*`・`line.create`・`line.update`・`line.delete`・`artifact.*`（設定は人だけ）、`registry.test`・`channel.test`（読み取り）。表の追加は子の表を含む塊の終わりにテキストで入れる |
 | v0.16 | 2026-12-05 | S4（環境の設定とデプロイ管理）を実装した（[計画の立て直し](review/2026-12-05-plan-reset.md) 11 節）。`env.create`・`env.update`・`env.order`・`env.delete`、`deploy.update`・`deploy.delete`（人だけ）、`deploy.test`（読み取り）。キーを消すとき、その前のコメントは次の項目へ移して残す |
 | v0.15 | 2026-12-05 | S3（git ホスティングとの接続とリポジトリの連携）を実装した（[計画の立て直し](review/2026-12-05-plan-reset.md) 10 節）。`forge.create`・`forge.update`・`forge.delete`、`source.create`・`source.update`・`source.delete`（人だけ）、`forge.test`・`source.test`（読み取り）。書き換えで新しく設定の誤りが出るなら元に戻す |
 | v0.14 | 2026-12-05 | S2（プロジェクトとシステムを作る）を実装した（[計画の立て直し](review/2026-12-05-plan-reset.md) 9 節）。`project.update`・`system.create`・`system.update`・`system.delete`（人だけ）。`project.init` は管理リポジトリを git にする。TOML はコメントを残して書き換える（toml_edit） |

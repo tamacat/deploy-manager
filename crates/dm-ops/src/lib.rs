@@ -16,9 +16,11 @@ mod connect;
 mod envs;
 mod image;
 mod inventory;
+mod lines;
 mod ops;
 mod schema;
 mod setup;
+mod stores;
 mod structure;
 
 use dm_core::audit::{self, Actor, AuditRecord};
@@ -106,6 +108,8 @@ pub fn registry() -> Vec<Op> {
     all.extend(setup::all());
     all.extend(connect::all());
     all.extend(envs::all());
+    all.extend(stores::all());
+    all.extend(lines::all());
     all
 }
 

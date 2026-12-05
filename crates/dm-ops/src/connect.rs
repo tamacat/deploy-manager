@@ -7,7 +7,7 @@
 use crate::auth;
 use crate::ops::{git_tool, load, opt, req};
 use crate::schema::{self, enumeration, object, string};
-use crate::setup::{commit, read_doc, save, set_text};
+use crate::setup::{commit, insert_block, read_doc, save, set_text};
 use crate::{Access, Context, Op};
 use dm_core::model::{ForgeFile, RemoteDef, RepoRole};
 use dm_core::project::{App, Project};
@@ -433,57 +433,9 @@ fn source_create(ctx: &Context, input: &Value) -> Result<Value> {
 
     let file = system_file(a);
     let text = fs::read_to_string(&file).map_err(|e| Error::io_at(&file, e))?;
-    let text = insert_source_block(&text, &block);
+    let text = insert_block(&text, &block, "source", None);
     let commit = save(ctx, &p, &[(&file, Some(text))], &format!("dm: システム {} のソース管理に {id} を連携", a.id))?;
     Ok(json!({ "project": p.id(), "system": a.id, "source": id, "commit": commit }))
-}
-
-/// `[[source]]` の塊を、最後の `[[source]]`（とその `[source.*]`）の後ろに入れる。無ければ末尾に。
-fn insert_source_block(text: &str, block: &str) -> String {
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let header = |l: &str| {
-        let t = l.trim_start();
-        t.starts_with('[').then(|| t.trim_end().to_string())
-    };
-    let last_source = lines.iter().rposition(|l| header(l).as_deref() == Some("[[source]]"));
-    let at = match last_source {
-        None => lines.len(),
-        Some(i) => {
-            // 次の見出し（[source.*] 以外）の前。その見出しの直前のコメント・空行は次の表のものとみなす
-            let mut end = lines.len();
-            for (j, l) in lines.iter().enumerate().skip(i + 1) {
-                if let Some(h) = header(l)
-                    && !h.starts_with("[source.")
-                {
-                    end = j;
-                    break;
-                }
-            }
-            while end > i + 1 && (lines[end - 1].trim().is_empty() || lines[end - 1].trim_start().starts_with('#')) {
-                end -= 1;
-            }
-            end
-        }
-    };
-    let mut out = String::new();
-    for l in &lines[..at] {
-        out.push_str(l);
-    }
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    if !out.is_empty() && !out.ends_with("\n\n") {
-        out.push('\n');
-    }
-    out.push_str(block);
-    let rest: String = lines[at..].concat();
-    if !rest.is_empty() {
-        if !rest.starts_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(&rest);
-    }
-    out
 }
 
 fn check_updater(input: &Value) -> Result<()> {
