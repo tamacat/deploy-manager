@@ -14,6 +14,7 @@
   import Checks from './views/Checks.svelte';
   import Timeline from './views/Timeline.svelte';
   import Structure from './views/Structure.svelte';
+  import ProjectCreate from './components/ProjectCreate.svelte';
 
   // 設定（管理の枠組み）を先に、観測（状態の把握）、更新（スキャン・変更・反映）の順に並べる
   const NAV = [
@@ -50,6 +51,7 @@
   ];
 
   let startError = $state(null);
+  let creating = $state(false);
 
   onMount(() => {
     let unlisten;
@@ -84,6 +86,7 @@
         {/each}
       </select>
     </label>
+    <button type="button" class="new-project" onclick={() => (creating = true)} disabled={!ui.session}>＋ 新しいプロジェクト</button>
 
     <nav>
       {#each NAV as g (g.group)}
@@ -123,7 +126,8 @@
       <div class="start-error card">
         <div class="body">
           <h2>プロジェクトがありません</h2>
-          <p class="muted">`dm project init` でプロジェクトを作るか、workspace.toml に登録してください。</p>
+          <p class="muted">はじめにプロジェクト（管理リポジトリ）を作ります。既にある管理リポジトリは workspace.toml に登録してください。</p>
+          <button type="button" class="primary" onclick={() => (creating = true)}>新しいプロジェクトを作る</button>
         </div>
       </div>
     {:else if ui.project}
@@ -170,6 +174,8 @@
     </div>
   {/each}
 </div>
+
+<ProjectCreate bind:open={creating} />
 
 <svelte:window onkeydown={(e) => e.key === 'F5' && (e.preventDefault(), refresh())} />
 
@@ -218,6 +224,19 @@
     background: color-mix(in srgb, #fff 8%, transparent);
     color: #fff;
     border-color: color-mix(in srgb, #fff 18%, transparent);
+  }
+  .new-project {
+    margin: -4px 6px 0;
+    padding: 3px 6px;
+    font-size: 12px;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    color: color-mix(in srgb, var(--sidebar-fg) 80%, transparent);
+  }
+  .new-project:hover:not(:disabled) {
+    color: #fff;
+    background: color-mix(in srgb, #fff 8%, transparent);
   }
   .project select option {
     color: initial;

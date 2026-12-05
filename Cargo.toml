@@ -31,6 +31,8 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse", "display"] }
+# 人が書いたコメント・並び順を残して設定を書き換える（S2 の設定の操作）
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 sha2 = "0.10"
 
 dm-core = { path = "crates/dm-core" }

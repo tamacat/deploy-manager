@@ -937,6 +937,38 @@ pub fn render(op: &str, v: &Value) -> String {
                 .collect();
             table(&["SYSTEM", "CHAIN", "ENTRIES", "LAST / ERROR"], rows)
         }
+        "project.update" | "system.create" | "system.update" | "system.delete" => {
+            let what = match op {
+                "project.update" => format!("プロジェクト {} の設定を変更しました", s(&v["project"])),
+                "system.create" => format!("システム {} を追加しました（{}）", s(&v["system"]), s(&v["path"])),
+                "system.update" => format!("システム {} の設定を変更しました", s(&v["system"])),
+                _ => format!("システム {} を削除しました", s(&v["system"])),
+            };
+            let changed: Vec<String> = v["changed"].as_array().into_iter().flatten().map(s).collect();
+            let mut out = if v.get("changed").is_some() && changed.is_empty() {
+                "変更はありません
+"
+                .to_string()
+            } else if changed.is_empty() {
+                format!(
+                    "{what}
+"
+                )
+            } else {
+                format!(
+                    "{what}: {}
+",
+                    changed.join(", ")
+                )
+            };
+            let c = &v["commit"];
+            if c["git"].as_bool() == Some(false) {
+                let _ = writeln!(out, "  {}", s(&c["note"]));
+            } else if let Some(id) = c["id"].as_str() {
+                let _ = writeln!(out, "  コミット {}", &id[..id.len().min(10)]);
+            }
+            out
+        }
         "publish.run" if v["dry_run"].as_bool() == Some(true) => {
             let mut out = format!(
                 "{} → {}: {}（承認 {} / {}）\n",

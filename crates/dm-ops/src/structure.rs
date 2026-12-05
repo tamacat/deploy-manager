@@ -263,7 +263,7 @@ fn project_structure(ctx: &Context, input: &Value) -> Result<Value> {
             "name": p.def.name,
             "description": p.def.description,
             "root": p.root.display().to_string(),
-            "issues": p.issues.iter().filter(|i| !i.location.starts_with("apps/")).collect::<Vec<_>>(),
+            "issues": p.issues.iter().filter(|i| !i.location.starts_with("systems/")).collect::<Vec<_>>(),
         },
         "workspace": ctx.ws.file.display().to_string(),
         "management": management(ctx, &p),

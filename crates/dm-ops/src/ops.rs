@@ -45,7 +45,7 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "project.init",
-            summary: "管理リポジトリの雛形を作り、ワークスペースに登録する",
+            summary: "管理リポジトリの雛形を作り（git にして最初のコミットまで）、ワークスペースに登録する",
             access: Access::LocalWrite,
             ai: false,
             input: || {
@@ -424,6 +424,25 @@ fn project_init(ctx: &Context, input: &Value) -> Result<Value> {
         "# ロールの割り当て（P1 で使う）。docs/design.md 9.2\n# [[assign]]\n# principal = \"user:alice@example.com\"\n# roles = [\"approver\"]\n".into(),
     )?;
 
+    // 管理リポジトリは git にする（変更・承認・台帳をコミットで記録するため）。最初のコミットまで行う
+    let tool = git_tool(ctx);
+    let mut git = json!({ "git": dm_git::is_work_tree(&tool, &root) });
+    if !dm_git::is_work_tree(&tool, &root) {
+        let init = dm_git::git(&tool, Some(&root), &["init", "-q"])
+            .and_then(|_| dm_git::git(&tool, Some(&root), &["add", "-A"]))
+            .and_then(|_| {
+                dm_git::git(&tool, Some(&root), &["commit", "-q", "-m", &format!("dm: プロジェクト {id} を作成")])
+            })
+            .and_then(|_| dm_git::head(&tool, &root));
+        git = match init {
+            Ok(h) => json!({ "git": true, "initialized": true, "commit": h.commit }),
+            // git の利用者の設定（user.email など）が無いときは、初期化だけして続ける
+            Err(e) => {
+                json!({ "git": dm_git::is_work_tree(&tool, &root), "initialized": true, "commit": null, "error": e.message })
+            }
+        };
+    }
+
     let mut registered = false;
     if register {
         let mut text = if ctx.ws.file.is_file() {
@@ -451,6 +470,7 @@ fn project_init(ctx: &Context, input: &Value) -> Result<Value> {
         "environments": envs,
         "registered": registered,
         "workspace": ctx.ws.file.display().to_string(),
+        "management": git,
     }))
 }
 

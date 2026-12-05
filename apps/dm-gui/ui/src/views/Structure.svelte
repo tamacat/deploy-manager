@@ -6,11 +6,50 @@
   import Tabs from '../components/Tabs.svelte';
   import { time } from '../lib/format.js';
   import { lineStatusLabel, lineStatusTone } from '../lib/inventory.js';
-  import { call, go, ui } from '../lib/state.svelte.js';
+  import Modal from '../components/Modal.svelte';
+  import { run } from '../lib/api.js';
+  import { act, call, go, ui } from '../lib/state.svelte.js';
 
   let tab = $state('overview');
 
   const load = () => call('project.structure');
+
+  // ---- 設定の変更（S2）。書き込みは管理リポジトリの TOML（コメントは残す）と、git ならコミット
+  let projForm = $state({ open: false, name: '', description: '' });
+  const editProject = (p) => (projForm = { open: true, name: p.name ?? '', description: p.description ?? '' });
+  async function saveProject() {
+    await act('プロジェクトの設定', 'project.update', { name: projForm.name, description: projForm.description }, { inDialog: true });
+    ui.projects = await run('project.list');
+  }
+
+  // mode: create | edit。envs は選んだ環境の ID（全部選べば「プロジェクトの全環境」として書かない）
+  let sysForm = $state({ open: false, mode: 'create', id: '', name: '', description: '', envs: [] });
+  const sysIdOk = $derived(/^[a-z0-9][a-z0-9_-]*$/.test(sysForm.id));
+  const newSystem = (d) =>
+    (sysForm = { open: true, mode: 'create', id: '', name: '', description: '', envs: d.environments.map((e) => e.id) });
+  const editSystem = (a) =>
+    (sysForm = { open: true, mode: 'edit', id: a.id, name: a.name ?? '', description: a.description ?? '', envs: [...a.envs] });
+  async function saveSystem(d) {
+    const input = { system: sysForm.id, name: sysForm.name, description: sysForm.description };
+    if (d.environments.length) input.envs = d.environments.map((e) => e.id).filter((e) => sysForm.envs.includes(e)).join(',');
+    if (sysForm.mode === 'create') {
+      await act(`システム ${sysForm.id} の追加`, 'system.create', input, { inDialog: true });
+      tab = 'systems';
+    } else {
+      await act(`システム ${sysForm.id} の変更`, 'system.update', input, { inDialog: true });
+    }
+  }
+  const toggleEnv = (id, on) => (sysForm.envs = on ? [...sysForm.envs, id] : sysForm.envs.filter((e) => e !== id));
+
+  let delForm = $state({ open: false, id: '', name: '' });
+  const deleteSystem = (a) => (delForm = { open: true, id: a.id, name: a.name ?? a.id });
+  const doDelete = () => act(`システム ${delForm.id} の削除`, 'system.delete', { system: delForm.id }, { inDialog: true });
+
+  // コミットするかどうかの説明（管理リポジトリが git でなければ書くだけ）
+  const commitNote = (d) =>
+    d.management.git
+      ? '保存すると管理リポジトリにコミットします。'
+      : '管理リポジトリが git ではないため、ファイルを書き換えるだけでコミットはしません。';
 
   // 設定の順序と、それぞれが何に使われるか
   const usage = {
@@ -66,7 +105,10 @@
       {@const s = d.summary}
       <header class="row spread wrap">
         <div>
-          <h1>{d.project.name ?? d.project.id} <span class="muted small mono">{d.project.id}</span></h1>
+          <h1>
+            {d.project.name ?? d.project.id} <span class="muted small mono">{d.project.id}</span>
+            <button type="button" class="ghost small" onclick={() => editProject(d.project)} title="表示名と説明を変える">編集</button>
+          </h1>
           {#if d.project.description}<div class="muted">{d.project.description}</div>{/if}
         </div>
         <div class="row wrap">
@@ -143,7 +185,13 @@
         </div>
 
         <section class="card">
-          <header><h2>全体の構成</h2><span class="small muted">システム → ソース管理（リポジトリ → 系列 → 成果物）・デプロイ管理（環境ごとの反映先）</span></header>
+          <header>
+            <h2>全体の構成</h2>
+            <span class="row">
+              <span class="small muted">システム → ソース管理（リポジトリ → 系列 → 成果物）・デプロイ管理（環境ごとの反映先）</span>
+              <button type="button" class="small" onclick={() => newSystem(d)}>＋ システムを追加</button>
+            </span>
+          </header>
           <div class="body tree">
             {#each d.systems as a (a.id)}
               <div class="app">
@@ -203,11 +251,17 @@
                 {/if}
               </div>
             {:else}
-              <div class="empty">システムがありません</div>
+              <div class="empty">
+                システムがありません。システムは管理の単位です。追加してから、ソース管理（リポジトリ）とデプロイ管理（環境ごとの反映先）を連携させます。
+              </div>
             {/each}
           </div>
         </section>
       {:else if tab === 'systems'}
+        <div class="row spread">
+          <span class="small muted">システムは管理の単位です。名前と使う環境を決め、ソース管理とデプロイ管理を連携させます。</span>
+          <button type="button" class="primary" onclick={() => newSystem(d)}>＋ システムを追加</button>
+        </div>
         {#each d.systems as a (a.id)}
           <section class="card">
             <header>
@@ -216,7 +270,11 @@
                 <span class="mono small muted">{a.id}</span>
                 {#if a.envs.length}<span class="small muted">環境: {a.envs.join(' → ')}</span>{/if}
               </div>
-              <span class="mono small muted" title="設定ファイル">{a.dir}</span>
+              <span class="row">
+                <span class="mono small muted" title="設定ファイル">{a.dir}</span>
+                <button type="button" class="small" onclick={() => editSystem(a)}>編集</button>
+                <button type="button" class="small danger" onclick={() => deleteSystem(a)}>削除</button>
+              </span>
             </header>
             <div class="body stack">
               {#if a.description}<div class="muted">{a.description}</div>{/if}
@@ -458,6 +516,61 @@
           </div>
         </section>
       {/if}
+
+      <Modal bind:open={projForm.open} title="プロジェクトの設定" confirmLabel="保存する" onconfirm={saveProject}>
+        <label class="field">表示名
+          <input bind:value={projForm.name} placeholder={d.project.id} />
+        </label>
+        <label class="field">説明
+          <textarea rows="3" bind:value={projForm.description}></textarea>
+        </label>
+        <p class="small muted">project.toml を書き換えます（コメントは残します）。{commitNote(d)}</p>
+      </Modal>
+
+      <Modal
+        bind:open={sysForm.open}
+        title={sysForm.mode === 'create' ? 'システムを追加' : `システム ${sysForm.id} の設定`}
+        confirmLabel={sysForm.mode === 'create' ? '追加する' : '保存する'}
+        canConfirm={sysIdOk && (!d.environments.length || sysForm.envs.length > 0)}
+        onconfirm={() => saveSystem(d)}>
+        {#if sysForm.mode === 'create'}
+          <label class="field">ID（英小文字・数字・-・_。あとから変えられません）
+            <input bind:value={sysForm.id} placeholder="web-api" autocomplete="off" />
+            {#if sysForm.id && !sysIdOk}<span class="bad-text small">使えない文字が含まれています</span>{/if}
+          </label>
+        {/if}
+        <label class="field">表示名
+          <input bind:value={sysForm.name} placeholder={sysForm.id || '請求 API'} />
+        </label>
+        <label class="field">説明
+          <textarea rows="2" bind:value={sysForm.description}></textarea>
+        </label>
+        {#if d.environments.length}
+          <fieldset class="envs">
+            <legend class="small">使う環境（昇格の順はプロジェクトの並び。すべて選ぶとプロジェクトの全環境）</legend>
+            {#each d.environments as e (e.id)}
+              <label>
+                <input type="checkbox" checked={sysForm.envs.includes(e.id)} onchange={(ev) => toggleEnv(e.id, ev.currentTarget.checked)} />
+                <span class="mono">{e.id}</span>{#if e.production} <Badge tone="warn">本番</Badge>{/if}
+              </label>
+            {/each}
+          </fieldset>
+        {:else}
+          <p class="small muted">このプロジェクトは環境を使いません。システムはソース管理だけで、状態の観測と更新の提案に使います。</p>
+        {/if}
+        <p class="small muted">
+          {sysForm.mode === 'create' ? `systems/${sysForm.id || '<ID>'}/system.toml を作ります。` : 'system.toml を書き換えます（コメントは残します）。'}{commitNote(d)}
+        </p>
+      </Modal>
+
+      <Modal bind:open={delForm.open} title={`システム ${delForm.id} を削除`} confirmLabel="削除する" tone="danger" onconfirm={doDelete}>
+        <p>「{delForm.name}」の設定（systems/{delForm.id}/ の下すべて。デプロイ管理・環境ごとの設定を含む）を削除します。</p>
+        <p class="small muted">
+          変更・承認・台帳などの記録があるシステムは、経緯を残すため削除できません。{d.management.git
+            ? '削除はコミットするので、git の履歴から戻せます。'
+            : '管理リポジトリが git ではないため、削除すると戻せません。'}
+        </p>
+      </Modal>
     {/snippet}
   </Loader>
 </div>
@@ -499,6 +612,24 @@
   }
   .tree li {
     margin: 3px 0;
+  }
+  .envs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .envs legend {
+    padding: 0 4px;
+    color: var(--fg-2);
+  }
+  .envs label {
+    display: flex;
+    align-items: center;
+    gap: 5px;
   }
   .tree .section {
     margin-top: 6px;

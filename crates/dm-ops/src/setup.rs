@@ -1,0 +1,298 @@
+//! 設定の操作（S2）: プロジェクトの設定の変更と、システムの追加・変更・削除。
+//!
+//! - 管理リポジトリの TOML を、人が書いたコメントと並び順を残して書き換える（toml_edit）。
+//! - 書き換えたあとに読み直して検証し、読めなくなるなら元に戻す。
+//! - 管理リポジトリが git（それ自身が最上位）なら、操作ごとに 1 コミットする。
+//! - 人だけの操作（AI には公開しない）。
+
+use crate::ops::{git_tool, load, req};
+use crate::schema::{self, object, string};
+use crate::{Access, Context, Op};
+use dm_core::project::Project;
+use dm_core::{Error, Result};
+use serde_json::{Value, json};
+use std::fs;
+use std::path::{Path, PathBuf};
+use toml_edit::{Array, DocumentMut, Item, value};
+
+pub fn all() -> Vec<Op> {
+    vec![
+        Op {
+            name: "project.update",
+            summary: "プロジェクトの表示名・説明を変える（project.toml。コメントは残す）",
+            access: Access::LocalWrite,
+            ai: false,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("name", "表示名（空で消す）", false),
+                    string("description", "説明（空で消す）", false),
+                ])
+            },
+            handler: project_update,
+        },
+        Op {
+            name: "system.create",
+            summary: "システムを追加する（systems/<id>/system.toml を作る）",
+            access: Access::LocalWrite,
+            ai: false,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("system", "システム ID（英小文字・数字・-・_）", true),
+                    string("name", "表示名", false),
+                    string("description", "説明", false),
+                    string("envs", "使う環境をカンマ区切りで（省略時はプロジェクトの全環境）", false),
+                ])
+            },
+            handler: system_create,
+        },
+        Op {
+            name: "system.update",
+            summary: "システムの表示名・説明・使う環境を変える（system.toml。コメントは残す）",
+            access: Access::LocalWrite,
+            ai: false,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("system", "システム ID", true),
+                    string("name", "表示名（空で消す）", false),
+                    string("description", "説明（空で消す）", false),
+                    string("envs", "使う環境をカンマ区切りで（空でプロジェクトの全環境）", false),
+                ])
+            },
+            handler: system_update,
+        },
+        Op {
+            name: "system.delete",
+            summary: "システムを削除する（変更・承認・台帳などの記録があるシステムは削除しない）",
+            access: Access::LocalWrite,
+            ai: false,
+            input: || object(vec![schema::project(), string("system", "システム ID", true)]),
+            handler: system_delete,
+        },
+    ]
+}
+
+// ---------------------------------------------------------------- プロジェクト
+
+fn project_update(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let path = p.root.join("project.toml");
+    let mut doc = read_doc(&path)?;
+    let mut changed = Vec::new();
+    for key in ["name", "description"] {
+        if set_text(&mut doc, key, input.get(key))? {
+            changed.push(key);
+        }
+    }
+    let commit =
+        save(ctx, &p, &[(&path, Some(doc.to_string()))], &format!("dm: プロジェクト {} の設定を変更", p.id()))?;
+    Ok(json!({ "project": p.id(), "changed": changed, "commit": commit }))
+}
+
+// ---------------------------------------------------------------- システム
+
+fn system_create(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let id = req(input, "system")?;
+    if !dm_core::id::is_valid_id(id) {
+        return Err(Error::invalid(format!("システム ID {id:?} は使えません（英小文字・数字・-・_）")));
+    }
+    let dir = p.root.join("systems").join(id);
+    if dir.exists() {
+        return Err(Error::invalid(format!("システム {id} は既にあります（systems/{id}）")));
+    }
+    let envs = envs_input(&p, input.get("envs"))?;
+
+    let mut doc = DocumentMut::new();
+    for key in ["name", "description"] {
+        set_text(&mut doc, key, input.get(key))?;
+    }
+    if let Some(envs) = &envs {
+        doc["envs"] = value(Array::from_iter(envs.iter().map(String::as_str)));
+    }
+    let mut text = format!(
+        "# システム {id}。ソース管理の連携（[[source]]）・系列（[[line]]）・成果物をここに書く。\n\
+         # 環境ごとのデプロイ管理は deploy/<環境>.toml（docs/adr/0013）\n"
+    );
+    text.push_str(&doc.to_string());
+    let path = dir.join("system.toml");
+    let commit = save(ctx, &p, &[(&path, Some(text))], &format!("dm: システム {id} を追加"))?;
+    Ok(json!({ "project": p.id(), "system": id, "path": format!("systems/{id}/system.toml"), "commit": commit }))
+}
+
+fn system_update(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let a = p.app(req(input, "system")?)?;
+    let path = a.dir.join("system.toml");
+    let mut doc = read_doc(&path)?;
+    let mut changed = Vec::new();
+    for key in ["name", "description"] {
+        if set_text(&mut doc, key, input.get(key))? {
+            changed.push(key);
+        }
+    }
+    if input.get("envs").is_some() {
+        let envs = envs_input(&p, input.get("envs"))?;
+        let before = doc.get("envs").map(|v| v.to_string());
+        match envs {
+            None => {
+                doc.remove("envs");
+            }
+            Some(envs) => {
+                let arr = Array::from_iter(envs.iter().map(String::as_str));
+                match doc.get_mut("envs").and_then(Item::as_value_mut) {
+                    // 値だけ差し替えて、前後のコメントは残す
+                    Some(v) => {
+                        let decor = v.decor().clone();
+                        *v = arr.into();
+                        *v.decor_mut() = decor;
+                    }
+                    None => doc["envs"] = value(arr),
+                }
+            }
+        }
+        if doc.get("envs").map(|v| v.to_string()) != before {
+            changed.push("envs");
+        }
+    }
+    let commit = save(ctx, &p, &[(&path, Some(doc.to_string()))], &format!("dm: システム {} の設定を変更", a.id))?;
+    Ok(json!({ "project": p.id(), "system": a.id, "changed": changed, "commit": commit }))
+}
+
+/// 記録（変更・承認・台帳・リリース・SBOM・VEX）があるシステムは削除しない。経緯を失わないため。
+const RECORDS: [&str; 6] = ["changes", "approvals", "ledger.jsonl", "releases", "sbom", "vex"];
+
+fn system_delete(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let a = p.app(req(input, "system")?)?;
+    let records: Vec<&str> = RECORDS.iter().copied().filter(|r| has_content(&a.dir.join(r))).collect();
+    if !records.is_empty() {
+        return Err(Error::invalid(format!(
+            "システム {} には記録があるため削除できません（{}）。経緯を残すため、記録のあるシステムは削除しません",
+            a.id,
+            records.join("、")
+        )));
+    }
+    let dir = a.dir.clone();
+    let id = a.id.clone();
+    fs::remove_dir_all(&dir).map_err(|e| Error::io_at(&dir, e))?;
+    let commit = commit(ctx, &p, &[&dir], &format!("dm: システム {id} を削除"))?;
+    Ok(json!({ "project": p.id(), "system": id, "deleted": true, "commit": commit }))
+}
+
+// ---------------------------------------------------------------- 共通
+
+fn read_doc(path: &Path) -> Result<DocumentMut> {
+    let text = fs::read_to_string(path).map_err(|e| Error::io_at(path, e))?;
+    text.parse::<DocumentMut>().map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
+}
+
+/// 文字列の項目を書き換える。入力に無ければ変えない、空なら消す。変わったら true。
+fn set_text(doc: &mut DocumentMut, key: &str, v: Option<&Value>) -> Result<bool> {
+    let Some(v) = v else { return Ok(false) };
+    let s = v.as_str().ok_or_else(|| Error::invalid(format!("{key} は文字列で指定してください")))?.trim();
+    let before = doc.get(key).and_then(Item::as_str).map(str::to_string);
+    if s.is_empty() {
+        doc.remove(key);
+    } else if before.as_deref() != Some(s) {
+        match doc.get_mut(key).and_then(Item::as_value_mut) {
+            // 値だけ差し替えて、行末のコメントなどは残す
+            Some(old) => {
+                let decor = old.decor().clone();
+                *old = s.into();
+                *old.decor_mut() = decor;
+            }
+            None => doc[key] = value(s),
+        }
+    }
+    Ok(before.as_deref() != Some(s).filter(|s| !s.is_empty()))
+}
+
+/// 使う環境の入力（カンマ区切り）。省略・空はプロジェクトの全環境（None）。全環境を並べた場合も None にする。
+fn envs_input(p: &Project, v: Option<&Value>) -> Result<Option<Vec<String>>> {
+    let Some(s) = v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };
+    let picked: Vec<&str> = s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let all: Vec<&str> = p.envs.iter().map(|e| e.id.as_str()).collect();
+    if let Some(bad) = picked.iter().find(|e| !all.contains(e)) {
+        return Err(Error::invalid(if all.is_empty() {
+            format!("このプロジェクトは環境を使いません（環境 {bad} は指定できません）")
+        } else {
+            format!("環境 {bad} はプロジェクトにありません（{}）", all.join(", "))
+        }));
+    }
+    // 昇格の順はプロジェクトの並びにそろえる
+    let ordered: Vec<String> = all.iter().filter(|e| picked.contains(e)).map(|e| e.to_string()).collect();
+    Ok(if ordered.len() == all.len() { None } else { Some(ordered) })
+}
+
+fn has_content(path: &Path) -> bool {
+    if path.is_dir() { fs::read_dir(path).is_ok_and(|mut d| d.next().is_some()) } else { path.is_file() }
+}
+
+/// ファイルを書き（None は削除）、読み直して検証する。読めなくなるなら元に戻して誤りにする。
+/// 通ればコミットする。
+fn save(ctx: &Context, p: &Project, files: &[(&Path, Option<String>)], message: &str) -> Result<Value> {
+    let before: Vec<Option<String>> = files.iter().map(|(f, _)| fs::read_to_string(f).ok()).collect();
+    let created_dirs: Vec<PathBuf> =
+        files.iter().filter_map(|(f, _)| f.parent()).filter(|d| !d.exists()).map(Path::to_path_buf).collect();
+    let restore = || {
+        for ((f, _), old) in files.iter().zip(&before) {
+            match old {
+                Some(t) => {
+                    let _ = fs::write(f, t);
+                }
+                None => {
+                    let _ = fs::remove_file(f);
+                }
+            }
+        }
+        for d in &created_dirs {
+            let _ = fs::remove_dir_all(d);
+        }
+    };
+    for (f, text) in files {
+        let r = match text {
+            Some(t) => f
+                .parent()
+                .map_or(Ok(()), |d| fs::create_dir_all(d).map_err(|e| Error::io_at(d, e)))
+                .and_then(|_| fs::write(f, t).map_err(|e| Error::io_at(f, e))),
+            None => fs::remove_file(f).map_err(|e| Error::io_at(f, e)),
+        };
+        if let Err(e) = r {
+            restore();
+            return Err(e);
+        }
+    }
+    if let Err(e) = Project::load(&p.root) {
+        restore();
+        return Err(Error::invalid(format!("書き換えると設定が読めなくなるため、元に戻しました: {}", e.message)));
+    }
+    let paths: Vec<&Path> = files.iter().map(|(f, _)| *f).collect();
+    commit(ctx, p, &paths, message)
+}
+
+/// 管理リポジトリが git（それ自身が最上位）ならコミットする。git でなければ書くだけ。
+fn commit(ctx: &Context, p: &Project, paths: &[&Path], message: &str) -> Result<Value> {
+    let tool = git_tool(ctx);
+    if !dm_git::is_work_tree(&tool, &p.root) {
+        return Ok(json!({ "git": false, "note": "管理リポジトリが git ではないため、コミットしていません" }));
+    }
+    // 消したパスのうち、コミットされたことのないもの（git が知らないもの）は渡さない
+    let paths: Vec<&Path> = paths
+        .iter()
+        .copied()
+        .filter(|f| {
+            f.exists() || {
+                let rel = f.strip_prefix(&p.root).unwrap_or(f).to_string_lossy().replace('\\', "/");
+                dm_git::git(&tool, Some(&p.root), &["ls-files", "--", &rel]).is_ok_and(|s| !s.trim().is_empty())
+            }
+        })
+        .collect();
+    if paths.is_empty() {
+        return Ok(json!({ "git": true, "id": null }));
+    }
+    let id = dm_git::commit_paths(&tool, &p.root, &paths, message, false)?;
+    Ok(json!({ "git": true, "id": id }))
+}

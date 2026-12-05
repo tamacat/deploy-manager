@@ -177,6 +177,94 @@ fn initializes_a_project() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// 設定の操作（S2）: プロジェクトの作成（git にする）、設定の変更、システムの追加・変更・削除。
+/// コメントを残して書き換え、操作ごとにコミットする。
+#[test]
+fn edits_project_and_systems() {
+    use std::process::Command;
+    let mut c = ctx("setup", Channel::Cli);
+    let dir = c.ws.state_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    let ws_file = dir.join("workspace.toml");
+    std::fs::write(&ws_file, "").unwrap();
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let out = run(&c, "project.init", json!({ "id": "edit", "path": "mgmt/edit", "environments": "dev,stage,prod" }));
+    assert_eq!(out["management"]["git"], true, "{out}");
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let root = dir.join("mgmt/edit");
+    let git = |args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(&root).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    git(&["config", "user.email", "setup@example.invalid"]);
+    git(&["config", "user.name", "setup"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    if out["management"]["commit"].is_null() {
+        // git の利用者の設定が無い環境では、最初のコミットは手で行う
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+    }
+    let subject = || git(&["log", "-1", "--format=%s"]);
+
+    // プロジェクトの設定: コメントは残る
+    let v = run(&c, "project.update", json!({ "project": "edit", "name": "編集の試験", "description": "説明" }));
+    assert_eq!(v["changed"], json!(["name", "description"]));
+    let text = std::fs::read_to_string(root.join("project.toml")).unwrap();
+    assert!(text.contains("# プロジェクト定義") && text.contains("name = \"編集の試験\""), "{text}");
+    assert_eq!(subject(), "dm: プロジェクト edit の設定を変更");
+    let v = run(&c, "project.update", json!({ "project": "edit", "name": "編集の試験" }));
+    assert_eq!(v["changed"], json!([]));
+
+    // システムの追加: 環境はプロジェクトの順にそろえる
+    let v = run(&c, "system.create", json!({ "project": "edit", "system": "api", "name": "API", "envs": "prod,dev" }));
+    assert!(v["commit"]["id"].is_string(), "{v}");
+    assert_eq!(subject(), "dm: システム api を追加");
+    let s = run(&c, "system.show", json!({ "project": "edit", "system": "api" }));
+    assert_eq!((s["name"].as_str(), s["envs"].clone()), (Some("API"), json!(["dev", "prod"])));
+    for bad in [
+        json!({ "project": "edit", "system": "api" }),
+        json!({ "project": "edit", "system": "Bad ID" }),
+        json!({ "project": "edit", "system": "web", "envs": "qa" }),
+    ] {
+        assert!(execute(&c, "system.create", &bad).is_err(), "{bad}");
+    }
+    assert!(!root.join("systems/web").exists(), "失敗した追加は何も残さない");
+
+    // システムの変更: 人が書いたコメントは残る。環境を空にするとプロジェクトの全環境
+    let f = root.join("systems/api/system.toml");
+    let text = std::fs::read_to_string(&f).unwrap().replace("name = \"API\"", "name = \"API\" # 画面に出す名前");
+    std::fs::write(
+        &f,
+        format!(
+            "{text}
+# ソースはあとで連携する
+"
+        ),
+    )
+    .unwrap();
+    git(&["commit", "-q", "-am", "手で編集"]);
+    let v = run(&c, "system.update", json!({ "project": "edit", "system": "api", "name": "請求 API", "envs": "" }));
+    assert_eq!(v["changed"], json!(["name", "envs"]));
+    let text = std::fs::read_to_string(&f).unwrap();
+    assert!(text.contains("name = \"請求 API\" # 画面に出す名前"), "{text}");
+    assert!(text.contains("# ソースはあとで連携する") && !text.contains("envs"), "{text}");
+    let s = run(&c, "system.show", json!({ "project": "edit", "system": "api" }));
+    assert_eq!(s["envs"], json!(["dev", "stage", "prod"]));
+
+    // システムの削除: 記録があれば断る
+    std::fs::create_dir_all(root.join("systems/api/changes")).unwrap();
+    std::fs::write(root.join("systems/api/changes/CR-1.json"), "{}").unwrap();
+    let err = execute(&c, "system.delete", &json!({ "project": "edit", "system": "api" })).unwrap_err();
+    assert!(err.message.contains("changes"), "{err}");
+    std::fs::remove_dir_all(root.join("systems/api/changes")).unwrap();
+    run(&c, "system.delete", json!({ "project": "edit", "system": "api" }));
+    assert!(!root.join("systems/api").exists());
+    assert_eq!(subject(), "dm: システム api を削除");
+    assert_eq!(git(&["status", "--porcelain"]), "", "作業ツリーに残りが無い");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// 一時ディレクトリに billing の管理リポジトリ（git）と、提案済みの作業コピーを作る。
 /// 構成: 設定の進み具合・接続を使っている所・管理リポジトリの状態をまとめて返す。
 #[test]
