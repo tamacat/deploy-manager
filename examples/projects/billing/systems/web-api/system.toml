@@ -1,0 +1,16 @@
+name = "請求 API"
+description = "請求書の発行 API（Java / Maven）"
+
+[[source]]
+id = "api"
+branch = "main"
+updater = "maven"
+remotes = [
+  { name = "origin", forge = "azdo-main", path = "billing/_git/web-api", primary = true },
+]
+# 更新アダプタ（maven = dependency-auto-update-tool）の設定
+[source.update]
+jdk = 21                         # ビルドに使う JDK のメジャー版（workspace.toml の [jdk] で場所を指定）
+security_fix_policy = "MAJOR"    # 脆弱性の修正ならメジャー更新まで許す（OFF / PATCH_ONLY / MINOR / MAJOR）
+policy = { "org.postgresql:postgresql" = "PATCH_ONLY" }
+

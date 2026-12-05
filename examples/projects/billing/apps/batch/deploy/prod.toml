@@ -1,4 +1,0 @@
-[target]
-repo = "batch"
-mode = "pull-request"
-branch = "release/prod"

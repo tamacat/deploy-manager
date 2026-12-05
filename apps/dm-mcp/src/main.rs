@@ -200,7 +200,7 @@ mod tests {
         let call = handle(
             &c,
             &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-                     "params": { "name": "diff_env", "arguments": { "project": "billing", "app": "web-api", "from": "stage", "to": "prod" } } }),
+                     "params": { "name": "diff_env", "arguments": { "project": "billing", "system": "web-api", "from": "stage", "to": "prod" } } }),
         )
         .unwrap();
         assert_eq!(call["result"]["isError"], false);
@@ -209,7 +209,7 @@ mod tests {
         let listed = handle(&c, &json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "project_list", "arguments": {} } })).unwrap();
         assert_eq!(listed["result"]["structuredContent"]["items"].as_array().unwrap().len(), 3);
 
-        let bad = handle(&c, &json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "app_show", "arguments": { "project": "billing" } } })).unwrap();
+        let bad = handle(&c, &json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "system_show", "arguments": { "project": "billing" } } })).unwrap();
         assert_eq!(bad["result"]["isError"], true);
         let hidden = handle(&c, &json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "project_init", "arguments": {} } })).unwrap();
         assert_eq!(hidden["error"]["code"], -32602);

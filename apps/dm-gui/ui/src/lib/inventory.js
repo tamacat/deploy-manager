@@ -43,7 +43,7 @@ export function groupFindings(check) {
   const lines = new Map();
   const repos = new Map();
   for (const f of check?.findings ?? []) {
-    const [m, k] = f.line != null ? [lines, key(f.app, f.line)] : [repos, key(f.app, f.repo)];
+    const [m, k] = f.line != null ? [lines, key(f.system, f.line)] : [repos, key(f.system, f.repo)];
     if (!m.has(k)) m.set(k, []);
     m.get(k).push(f);
   }

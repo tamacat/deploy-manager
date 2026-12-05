@@ -6,7 +6,7 @@ export const ui = $state({
   projects: [],
   project: null,
   /** inventory | line | checks | timeline | overview | findings | changes | change | diff | history | auth */
-  view: 'inventory',
+  view: 'structure',
   /** 開いている ChangeRequest（{ app, change }） */
   change: null,
   /** 開いている系列（{ app, line }） */

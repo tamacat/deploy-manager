@@ -51,7 +51,7 @@ fn lists_and_validates_all_projects() {
     assert_eq!(kinds, ["azure-devops", "codecommit"]);
 }
 
-/// 環境の無いプロジェクト（tamacat）の系列と成果物。系列を書かない App はリポジトリごとの系列を持つ。
+/// 環境の無いプロジェクト（tamacat）の系列と成果物。系列を書かない システムはリポジトリごとの系列を持つ。
 #[test]
 fn lists_lines_of_a_project_without_environments() {
     let c = ctx("lines", Channel::Cli);
@@ -59,7 +59,7 @@ fn lists_lines_of_a_project_without_environments() {
     assert_eq!(show["environments"], json!([]));
     assert_eq!(show["channels"][0]["id"], "tamacat-mvn");
 
-    let lines = run(&c, "line.list", json!({ "project": "tamacat", "app": "httpd" }));
+    let lines = run(&c, "line.list", json!({ "project": "tamacat", "system": "httpd" }));
     let ids: Vec<(&str, &str)> =
         lines.as_array().unwrap().iter().map(|l| (l["id"].as_str().unwrap(), l["branch"].as_str().unwrap())).collect();
     assert_eq!(ids, [("1.5", "master"), ("1.6", "v1.6"), ("1.7", "v1.7"), ("2.0", "v2.0")]);
@@ -69,21 +69,21 @@ fn lists_lines_of_a_project_without_environments() {
     assert_eq!(l17["artifacts"][1]["tags"], json!(["{version}", "1.7", "latest"]));
 
     let all = run(&c, "line.list", json!({ "project": "tamacat" }));
-    let zabbix: Vec<&Value> = all.as_array().unwrap().iter().filter(|l| l["app"] == "zabbix").collect();
+    let zabbix: Vec<&Value> = all.as_array().unwrap().iter().filter(|l| l["system"] == "zabbix").collect();
     assert_eq!(zabbix.len(), 4);
     assert!(zabbix.iter().all(|l| l["artifacts"].as_array().unwrap().len() == 4));
-    let monitor = all.as_array().unwrap().iter().find(|l| l["app"] == "monitor").unwrap();
+    let monitor = all.as_array().unwrap().iter().find(|l| l["system"] == "monitor").unwrap();
     assert_eq!((monitor["id"].as_str(), monitor["implicit"].as_bool()), (Some("monitor"), Some(true)));
 
-    let app = run(&c, "app.show", json!({ "project": "tamacat", "app": "zabbix" }));
+    let app = run(&c, "system.show", json!({ "project": "tamacat", "system": "zabbix" }));
     assert_eq!(app["lines"].as_array().unwrap().len(), 4);
-    assert!(execute(&c, "line.list", &json!({ "project": "tamacat", "app": "nope" })).is_err());
+    assert!(execute(&c, "line.list", &json!({ "project": "tamacat", "system": "nope" })).is_err());
 }
 
 #[test]
 fn resolves_remotes_across_forges() {
     let c = ctx("repo", Channel::Cli);
-    let repos = run(&c, "repo.list", json!({ "project": "billing", "app": "web-api" }));
+    let repos = run(&c, "repo.list", json!({ "project": "billing", "system": "web-api" }));
     let urls: Vec<&str> = repos.as_array().unwrap().iter().map(|r| r["remotes"][0]["url"].as_str().unwrap()).collect();
     assert_eq!(
         urls,
@@ -101,7 +101,7 @@ fn resolves_remotes_across_forges() {
 #[test]
 fn diffs_environment_config() {
     let c = ctx("diff", Channel::Mcp);
-    let d = run(&c, "diff.env", json!({ "project": "billing", "app": "web-api", "from": "stage", "to": "prod" }));
+    let d = run(&c, "diff.env", json!({ "project": "billing", "system": "web-api", "from": "stage", "to": "prod" }));
     let keys: Vec<&str> = d["entries"].as_array().unwrap().iter().map(|e| e["key"].as_str().unwrap()).collect();
     assert!(keys.contains(&"spring.datasource.hikari.maximum-pool-size"), "{keys:?}");
     assert!(keys.contains(&"payment.timeout-ms"));
@@ -114,12 +114,12 @@ fn diffs_environment_config() {
     let raw = run(
         &c,
         "diff.env",
-        json!({ "project": "billing", "app": "web-api", "from": "stage", "to": "prod", "view": "raw" }),
+        json!({ "project": "billing", "system": "web-api", "from": "stage", "to": "prod", "view": "raw" }),
     );
     let key = raw["entries"].as_array().unwrap().iter().find(|e| e["key"] == "payment.api-key").unwrap();
     assert_eq!(key["to"], "********", "平文のシークレットは返さない");
 
-    let checks = run(&c, "config.check", json!({ "project": "billing", "app": "web-api" }));
+    let checks = run(&c, "config.check", json!({ "project": "billing", "system": "web-api" }));
     let rules: Vec<(String, String)> = checks[0]["issues"]
         .as_array()
         .unwrap()
@@ -129,7 +129,8 @@ fn diffs_environment_config() {
     assert!(rules.contains(&("plain_secret".into(), "payment.api-key".into())), "{rules:?}");
     assert!(rules.contains(&("must_equal".into(), "feature.bulk-export".into())), "{rules:?}");
 
-    let portal = run(&c, "diff.env", json!({ "project": "portal", "app": "portal-web", "from": "dev", "to": "prod" }));
+    let portal =
+        run(&c, "diff.env", json!({ "project": "portal", "system": "portal-web", "from": "dev", "to": "prod" }));
     let keys: Vec<&str> = portal["entries"].as_array().unwrap().iter().map(|e| e["key"].as_str().unwrap()).collect();
     assert_eq!(keys, ["features.chat"]);
 }
@@ -139,14 +140,14 @@ fn enforces_channel_and_records_audit() {
     let c = ctx("audit", Channel::Mcp);
     let err = execute(&c, "project.init", &json!({ "id": "x", "path": "x" })).unwrap_err();
     assert_eq!(err.kind, dm_core::error::ErrorKind::Denied);
-    let err = execute(&c, "app.show", &json!({ "project": "billing" })).unwrap_err();
-    assert!(err.message.contains("app"), "{err}");
-    run(&c, "app.list", json!({ "project": "billing" }));
+    let err = execute(&c, "system.show", &json!({ "project": "billing" })).unwrap_err();
+    assert!(err.message.contains("system"), "{err}");
+    run(&c, "system.list", json!({ "project": "billing" }));
     let f = run(&c, "finding.list", json!({ "project": "portal" }));
     assert_eq!(f["not_scanned"], json!(["portal-web"]));
 
     let v = run(&c, "audit.verify", json!({ "project": "billing" }));
-    assert_eq!(v["records"], 2, "app.show の検証エラーと app.list");
+    assert_eq!(v["records"], 2, "system.show の検証エラーと system.list");
     let text = std::fs::read_to_string(c.ws.project_state_dir("billing").join("audit.jsonl")).unwrap();
     assert!(text.contains("\"result\":\"error\"") && text.contains("\"kind\":\"agent\""));
     let ws_log = run(&c, "audit.verify", json!({}));
@@ -177,6 +178,48 @@ fn initializes_a_project() {
 }
 
 /// 一時ディレクトリに billing の管理リポジトリ（git）と、提案済みの作業コピーを作る。
+/// 構成: 設定の進み具合・接続を使っている所・管理リポジトリの状態をまとめて返す。
+#[test]
+fn shows_project_structure() {
+    let c = ctx("structure", Channel::Cli);
+    let v = run(&c, "project.structure", json!({ "project": "billing" }));
+    let ids: Vec<&str> = v["setup"].as_array().unwrap().iter().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(ids, ["project", "forges", "systems", "repos", "environments", "lines", "artifacts", "roles"]);
+    let step = |id: &str| v["setup"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap().clone();
+    assert_eq!(step("environments")["state"], "done");
+    assert_eq!(step("lines")["state"], "optional", "billing は系列を書いていない");
+    assert!(step("repos")["detail"].as_str().unwrap().contains("取得済み 0 / 3"), "{}", step("repos"));
+    assert_eq!(v["summary"]["systems"], 2);
+    let forge = v["connections"]["forges"].as_array().unwrap().iter().find(|f| f["id"] == "codecommit-tokyo").unwrap();
+    assert_eq!(
+        forge["used_by"],
+        json!([{ "system": "web-api", "repo": "billing-web-api-delivery", "remote": "origin" }])
+    );
+    assert_eq!(forge["cloud"], "aws-prod");
+    let cloud = v["connections"]["clouds"].as_array().unwrap().iter().find(|c| c["id"] == "aws-prod").unwrap();
+    assert_eq!(cloud["used_by"], json!(["codecommit-tokyo"]));
+    let api = v["systems"].as_array().unwrap().iter().find(|a| a["id"] == "web-api").unwrap();
+    assert_eq!(api["sources"].as_array().unwrap().len(), 1, "{}", api["sources"]);
+    let delivery =
+        api["deploy_repos"].as_array().unwrap().iter().find(|r| r["id"] == "billing-web-api-delivery").unwrap();
+    assert!(delivery["remotes"][0]["url"].as_str().unwrap().contains("git-codecommit.ap-northeast-1"));
+    assert_eq!(api["deployments"].as_array().unwrap().len(), 4);
+
+    // 環境の無いプロジェクトは「使わない」。管理リポジトリが git なら、その状態を返す
+    let t = run(&c, "project.structure", json!({ "project": "tamacat" }));
+    let envs = t["setup"].as_array().unwrap().iter().find(|s| s["id"] == "environments").unwrap().clone();
+    assert_eq!(envs["state"], "skipped");
+    assert!(t["summary"]["artifacts"].as_u64().unwrap() > 0);
+    let (ws, _) = change_fixture("structure");
+    let g = Context::new(ws, Actor { kind: ActorKind::Human, id: "bob".into() }, Channel::Gui);
+    let m = run(&g, "project.structure", json!({ "project": "billing" }))["management"].clone();
+    assert_eq!(
+        (m["git"].as_bool(), m["own_repository"].as_bool(), m["changes"].as_u64()),
+        (Some(true), Some(true), Some(0)),
+        "{m}"
+    );
+}
+
 fn change_fixture(name: &str) -> (Workspace, String) {
     use std::process::Command;
     let root = std::env::temp_dir().join(format!("dm-ops-change-{name}-{}", std::process::id()));
@@ -208,12 +251,12 @@ fn change_fixture(name: &str) -> (Workspace, String) {
     git(&work, &["commit", "-q", "-m", "update"]);
     let head = git(&work, &["rev-parse", "HEAD"]);
     let cr = json!({
-        "id": "CR-20261203-test01", "project": "billing", "app": "web-api", "repo": "api", "title": "test",
+        "id": "CR-20261203-test01", "project": "billing", "system": "web-api", "repo": "api", "title": "test",
         "state": "validated", "proposer": { "kind": "human", "id": "bob" }, "created_at": "2026-12-03T00:00:00Z",
         "base_branch": "main", "base_commit": head, "branch": "dm/CR-20261203-test01", "head_commit": head,
         "proposer_email": "bob@example.invalid", "workdir": work.to_string_lossy(), "updater": "maven",
     });
-    let path = mgmt.join("apps/web-api/changes/CR-20261203-test01.json");
+    let path = mgmt.join("systems/web-api/changes/CR-20261203-test01.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_string_pretty(&cr).unwrap()).unwrap();
     git(&mgmt, &["add", "."]);
@@ -245,13 +288,15 @@ fn publish_gates() {
     let root = ws.file.parent().unwrap().to_path_buf();
     let bare = root.join("delivery.git");
     assert!(std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).status().unwrap().success());
-    let app_toml = root.join("billing/apps/web-api/app.toml");
-    let text = std::fs::read_to_string(&app_toml).unwrap().replace(
-        "path = \"billing-web-api-delivery\", primary = true }",
-        &format!("path = \"billing-web-api-delivery\", url = \"{}\", primary = true }}", file_url(&bare)),
-    );
-    std::fs::write(&app_toml, text).unwrap();
-    let base = json!({ "project": "billing", "app": "web-api", "change": cr, "dry_run": true });
+    for env in ["dev", "test", "stage", "prod"] {
+        let f = root.join(format!("billing/systems/web-api/deploy/{env}.toml"));
+        let text = std::fs::read_to_string(&f).unwrap().replace(
+            "path = \"billing-web-api-delivery\"\n",
+            &format!("path = \"billing-web-api-delivery\"\nurl = \"{}\"\n", file_url(&bare)),
+        );
+        std::fs::write(&f, text).unwrap();
+    }
+    let base = json!({ "project": "billing", "system": "web-api", "change": cr, "dry_run": true });
     let with_env = |env: &str| {
         let mut v = base.clone();
         v["env"] = env.into();
@@ -274,13 +319,13 @@ fn publish_gates() {
     assert_eq!(e.kind, dm_core::error::ErrorKind::Denied);
     // 提案者自身は承認できない
     let bob = Context::new(ai.ws, Actor { kind: ActorKind::Human, id: "billing-lead-bob".into() }, Channel::Cli);
-    let input = json!({ "project": "billing", "app": "web-api", "change": cr });
+    let input = json!({ "project": "billing", "system": "web-api", "change": cr });
     let e = execute(&bob, "change.approve", &input).unwrap_err();
     assert!(e.message.contains("提案者"), "{e}");
     // 一覧と台帳
     let list = run(&bob, "change.list", json!({ "project": "billing" }));
     assert_eq!(list[0]["state"], "validated", "{list}");
-    let ledger = run(&bob, "ledger.verify", json!({ "project": "billing", "app": "web-api" }));
+    let ledger = run(&bob, "ledger.verify", json!({ "project": "billing", "system": "web-api" }));
     assert_eq!(ledger[0]["ok"], true);
 }
 
@@ -296,9 +341,10 @@ fn pull_request_flow() {
     let (ws, cr) = change_fixture("pr");
     let root = ws.file.parent().unwrap().to_path_buf();
     let mgmt = root.join("billing");
-    let cr_json: Value =
-        serde_json::from_str(&std::fs::read_to_string(mgmt.join(format!("apps/web-api/changes/{cr}.json"))).unwrap())
-            .unwrap();
+    let cr_json: Value = serde_json::from_str(
+        &std::fs::read_to_string(mgmt.join(format!("systems/web-api/changes/{cr}.json"))).unwrap(),
+    )
+    .unwrap();
     let head = cr_json["head_commit"].as_str().unwrap().to_string();
 
     let h = head.clone();
@@ -355,14 +401,30 @@ fn pull_request_flow() {
         "kind = \"github\"\nbase_url = \"https://ghe.example.invalid\"\nauth = { method = \"token\", env = \"DM_TEST_GH_TOKEN\" }\n".into(),
     );
     write(
-        "apps/web-api/app.toml",
+        "systems/web-api/system.toml",
         format!(
-            "name = \"請求 API\"\n\n[[repo]]\nid = \"api\"\nrole = \"source\"\nbranch = \"main\"\nupdater = \"maven\"\nremotes = [\n  {{ name = \"origin\", forge = \"gh\", path = \"o/src\", url = \"{src}\", primary = true }},\n  {{ name = \"mirror\", forge = \"ghe\", path = \"o/mirror\" }},\n]\n\n[[repo]]\nid = \"api-delivery\"\nrole = \"deploy\"\nremotes = [ {{ name = \"origin\", forge = \"gh\", path = \"o/delivery\", url = \"{delivery}\", primary = true }} ]\n"
+            "name = \"請求 API\"\n\n[[source]]\nid = \"api\"\nbranch = \"main\"\nupdater = \"maven\"\nremotes = [\n  {{ name = \"origin\", forge = \"gh\", path = \"o/src\", url = \"{src}\", primary = true }},\n  {{ name = \"mirror\", forge = \"ghe\", path = \"o/mirror\" }},\n]\n"
         ),
     );
+    for env in ["dev", "test", "stage"] {
+        write(
+            &format!("systems/web-api/deploy/{env}.toml"),
+            format!(
+                "[git]
+forge = \"gh\"
+path = \"o/delivery\"
+url = \"{delivery}\"
+mode = \"branch\"
+branch = \"env/{env}\"
+"
+            ),
+        );
+    }
     write(
-        "apps/web-api/deploy/prod.toml",
-        "[target]\nrepo = \"api-delivery\"\nmode = \"pull-request\"\nbranch = \"main\"\n".into(),
+        "systems/web-api/deploy/prod.toml",
+        format!(
+            "[git]\nforge = \"gh\"\npath = \"o/delivery\"\nurl = \"{delivery}\"\nmode = \"pull-request\"\nbranch = \"main\"\n"
+        ),
     );
     write(
         "envs/stage.toml",
@@ -386,14 +448,14 @@ fn pull_request_flow() {
         Context::new(ws, Actor { kind: ActorKind::Human, id: id.into() }, Channel::Cli)
     };
     let bob = as_user("dev-bob");
-    let base = json!({ "project": "billing", "app": "web-api", "change": cr });
+    let base = json!({ "project": "billing", "system": "web-api", "change": cr });
     let with = |k: &str, v: &str| {
         let mut x = base.clone();
         x[k] = v.into();
         x
     };
 
-    // レビュー用 PR（source リポジトリへ push して PR を作る）
+    // レビュー用 PR（ソースのリポジトリへ push して PR を作る）
     let r = run(&bob, "change.review", base.clone());
     assert_eq!(r["created"], true, "{r}");
     assert_eq!(r["pull_request"]["id"], "1");
@@ -470,7 +532,7 @@ fn pull_request_flow() {
     // 監査ログに資格情報を残さない
     let audit = std::fs::read_to_string(state_dir.join("projects/billing/audit.jsonl")).unwrap();
     assert!(!audit.contains("\"tok\""));
-    let ledger = run(&alice, "ledger.verify", json!({ "project": "billing", "app": "web-api" }));
+    let ledger = run(&alice, "ledger.verify", json!({ "project": "billing", "system": "web-api" }));
     assert_eq!(ledger[0]["ok"], true);
 }
 
@@ -517,20 +579,20 @@ fn image_publish_flow() {
         format!("url = \"{}\"\nauth = {{ method = \"token\", env = \"{var}\", user = \"u\" }}\n", server.url()),
     )
     .unwrap();
-    let app_toml = mgmt.join("apps/web-api/app.toml");
+    let app_toml = mgmt.join("systems/web-api/system.toml");
     let mut text = std::fs::read_to_string(&app_toml).unwrap();
     text.push_str(
-        "\n[[image]]\nid = \"api\"\nrepo = \"api\"\nregistry = \"local\"\nrepository = \"billing/web-api\"\n",
+        "\n[[image]]\nid = \"api\"\nsource = \"api\"\nregistry = \"local\"\nrepository = \"billing/web-api\"\n",
     );
     std::fs::write(&app_toml, text).unwrap();
     for env in ["dev", "test"] {
         std::fs::write(
-            mgmt.join(format!("apps/web-api/deploy/{env}.toml")),
+            mgmt.join(format!("systems/web-api/deploy/{env}.toml")),
             "[image]\nimage = \"api\"\ntags = [\"{env}\", \"{env}-{commit}\"]\n",
         )
         .unwrap();
     }
-    let cr_path = mgmt.join(format!("apps/web-api/changes/{cr}.json"));
+    let cr_path = mgmt.join(format!("systems/web-api/changes/{cr}.json"));
     let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&cr_path).unwrap()).unwrap();
     v["validation"] = json!({ "at": "2026-12-03T00:00:00Z", "outcome": "passed", "images": [{
         "image": "api", "digest": digest, "size": 1, "archive": archive.to_string_lossy(), "engine": "podman",
@@ -539,7 +601,7 @@ fn image_publish_flow() {
     std::fs::write(&cr_path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
 
     let ai = Context::new(ws, Actor { kind: ActorKind::Agent, id: "claude".into() }, Channel::Mcp);
-    let input = |env: &str| json!({ "project": "billing", "app": "web-api", "change": cr, "env": env });
+    let input = |env: &str| json!({ "project": "billing", "system": "web-api", "change": cr, "env": env });
     let issues = run(&ai, "config.check", json!({ "project": "billing" }));
     assert!(!issues.to_string().contains("registries/local.toml"), "{issues}");
 
@@ -573,13 +635,13 @@ fn image_publish_flow() {
     }
 
     // 確認: タグが digest を指していること
-    let verify = run(&ai, "change.verify", json!({ "project": "billing", "app": "web-api", "change": cr }));
+    let verify = run(&ai, "change.verify", json!({ "project": "billing", "system": "web-api", "change": cr }));
     assert_eq!(verify["results"][0]["verified"], true, "{verify}");
     assert_eq!(verify["results"][1]["image"]["verified"], true, "{verify}");
     // タグが別の digest に付け替えられていれば確認できない
     store.lock().unwrap().manifests.get_mut(&("billing/web-api".to_string(), "dev".to_string())).unwrap().1 =
         b"{}".to_vec();
-    let shown = run(&ai, "change.show", json!({ "project": "billing", "app": "web-api", "change": cr }));
+    let shown = run(&ai, "change.show", json!({ "project": "billing", "system": "web-api", "change": cr }));
     assert_eq!(shown["publishes"][0]["verified"], true, "記録済みの確認は保つ: {shown}");
 
     // ビルドされていないイメージは反映できない
@@ -590,7 +652,7 @@ fn image_publish_flow() {
     let dry = run(
         &ai,
         "publish.run",
-        json!({ "project": "billing", "app": "web-api", "change": cr, "env": "dev", "dry_run": true }),
+        json!({ "project": "billing", "system": "web-api", "change": cr, "env": "dev", "dry_run": true }),
     );
     assert!(dry["blockers"].to_string().contains("ビルドされていません"), "{dry}");
     unsafe { std::env::remove_var(&var) };
@@ -625,14 +687,14 @@ path = {suc:?}
     std::fs::write(work.join("Dockerfile"), "FROM scratch\nCOPY hello.txt /hello.txt\n").unwrap();
     std::fs::create_dir_all(mgmt.join("registries")).unwrap();
     std::fs::write(mgmt.join("registries/local.toml"), "url = \"http://127.0.0.1:5000\"\n").unwrap();
-    let app_toml = mgmt.join("apps/web-api/app.toml");
+    let app_toml = mgmt.join("systems/web-api/system.toml");
     let mut text = std::fs::read_to_string(&app_toml).unwrap();
     text.push_str(
-        "\n[[image]]\nid = \"api\"\nrepo = \"api\"\nregistry = \"local\"\nrepository = \"billing/web-api\"\n",
+        "\n[[image]]\nid = \"api\"\nsource = \"api\"\nregistry = \"local\"\nrepository = \"billing/web-api\"\n",
     );
     std::fs::write(&app_toml, text).unwrap();
     let human = Context::new(ws, Actor { kind: ActorKind::Human, id: "bob".into() }, Channel::Cli);
-    let v = run(&human, "change.validate", json!({ "project": "billing", "app": "web-api", "change": cr }));
+    let v = run(&human, "change.validate", json!({ "project": "billing", "system": "web-api", "change": cr }));
     let images = v["validation"]["images"].as_array().cloned().unwrap_or_default();
     assert_eq!(images.len(), 1, "{v}");
     let img = &images[0];
@@ -771,7 +833,7 @@ fn inventory_collects_lines_and_artifacts() {
     );
     w("channels/mvn.toml", format!("kind = \"maven\"\nurl = \"{}/maven2/\"\n", mvn.url()));
     let app_toml = r#"
-[[repo]]
+[[source]]
 id = "app"
 remotes = [
   { name = "origin", forge = "gh", path = "o/r", url = "ORIGIN", primary = true },
@@ -780,7 +842,7 @@ remotes = [
 
 [[line]]
 id = "1.7"
-repo = "app"
+source = "app"
 branch = "v1.7"
 versions = "1.7.*"
 release_tag = "v{version}"
@@ -801,10 +863,10 @@ tags = ["{version}", "1.7", "latest"]
 
 [[line]]
 id = "next"
-repo = "app"
+source = "app"
 branch = "v2.0"
 "#;
-    w("apps/app/app.toml", app_toml.replace("ORIGIN", &file_url(&origin)).replace("MIRROR", &file_url(&mirror)));
+    w("systems/app/system.toml", app_toml.replace("ORIGIN", &file_url(&origin)).replace("MIRROR", &file_url(&mirror)));
     let ws_file = root.join("workspace.toml");
     std::fs::write(&ws_file, "[[project]]\nid = \"oss\"\npath = \"oss\"\n").unwrap();
     let mut ws = Workspace::load(&ws_file).unwrap();
@@ -854,10 +916,10 @@ branch = "v2.0"
     assert!(next["errors"][0].as_str().unwrap().contains("v2.0"), "{next}");
 
     // 表示と、範囲を絞った再収集（前回の結果に重ねる）
-    let shown = run(&c, "inventory.show", json!({ "project": "oss", "app": "app", "line": "1.7" }));
+    let shown = run(&c, "inventory.show", json!({ "project": "oss", "system": "app", "line": "1.7" }));
     assert_eq!(shown["lines"].as_array().unwrap().len(), 1);
     let again =
-        run(&c, "inventory.collect", json!({ "project": "oss", "app": "app", "line": "1.7", "no_network": true }));
+        run(&c, "inventory.collect", json!({ "project": "oss", "system": "app", "line": "1.7", "no_network": true }));
     assert_eq!(again["lines"][0]["artifacts"][0]["note"], "no_network");
     assert_eq!(again["repos"][0]["fetch"], "fetched");
     let all = run(&c, "inventory.show", json!({ "project": "oss" }));
@@ -891,7 +953,7 @@ branch = "v2.0"
         (link["artifacts"][1]["tag"].as_str(), link["artifacts"][1]["basis"].as_str()),
         (Some("1.7.0"), Some("release_tag"))
     );
-    let only = run(&c, "inventory.check", json!({ "project": "oss", "app": "app", "line": "next" }));
+    let only = run(&c, "inventory.check", json!({ "project": "oss", "system": "app", "line": "next" }));
     // 系列の指摘はその系列だけ（リポジトリの指摘は残る）
     assert!(
         only["findings"].as_array().unwrap().iter().all(|f| f["line"] == "next" || f.get("line").is_none()),
@@ -917,8 +979,8 @@ branch = "v2.0"
         &root,
         &["--git-dir", origin.to_str().unwrap(), "fetch", "-q", src.to_str().unwrap(), "+refs/heads/*:refs/heads/*"],
     );
-    run(&c, "inventory.collect", json!({ "project": "oss", "app": "app", "line": "1.7", "no_network": true }));
-    let d = run(&c, "inventory.diff", json!({ "project": "oss", "app": "app" }));
+    run(&c, "inventory.collect", json!({ "project": "oss", "system": "app", "line": "1.7", "no_network": true }));
+    let d = run(&c, "inventory.diff", json!({ "project": "oss", "system": "app" }));
     let kinds: Vec<&str> = d["changes"].as_array().unwrap().iter().filter_map(|x| x["kind"].as_str()).collect();
     assert_eq!(kinds, ["head", "branches_added"], "{d}");
     assert!(d["changes"][0]["message"].as_str().unwrap().contains("fix 4"));
@@ -954,7 +1016,7 @@ branch = "v2.0"
     ] {
         git(&mgmt, args);
     }
-    let a = run(&c, "change.adopt", json!({ "project": "oss", "app": "app", "pr": "#5" }));
+    let a = run(&c, "change.adopt", json!({ "project": "oss", "system": "app", "pr": "#5" }));
     assert_eq!((a["created"].as_bool(), a["line"].as_str()), (Some(true), Some("1.7")), "{a}");
     assert_eq!(a["head_commit"], pr_head.as_str());
     assert_eq!(a["commits"].as_array().unwrap().len(), 1, "{a}");
@@ -963,23 +1025,25 @@ branch = "v2.0"
         "モックの head と違う: {a}"
     );
     let cr_id = a["change"].as_str().unwrap().to_string();
-    let cr = run(&c, "change.show", json!({ "project": "oss", "app": "app", "change": cr_id }));
+    let cr = run(&c, "change.show", json!({ "project": "oss", "system": "app", "change": cr_id }));
     assert_eq!(cr["adopted"]["id"], "5", "{cr}");
     assert_eq!((cr["base_branch"].as_str(), cr["updater"].as_str()), (Some("v1.7"), Some("pull-request")));
     assert_eq!(cr["updates"][0]["target"], "org.ex:lib");
     assert_eq!(cr["updates"][0]["classification"], "MINOR");
     // 同じ PR は 2 度取り込まない
-    let again = run(&c, "change.adopt", json!({ "project": "oss", "app": "app", "pr": "5" }));
+    let again = run(&c, "change.adopt", json!({ "project": "oss", "system": "app", "pr": "5" }));
     assert_eq!((again["created"].as_bool(), again["change"].as_str()), (Some(false), Some(cr_id.as_str())), "{again}");
     // 系列で絞った一覧
-    let listed = run(&c, "change.list", json!({ "project": "oss", "app": "app", "line": "1.7" }));
+    let listed = run(&c, "change.list", json!({ "project": "oss", "system": "app", "line": "1.7" }));
     let listed = listed.as_array().unwrap();
     assert_eq!((listed.len(), listed[0]["adopted"]["id"].as_str()), (1, Some("5")), "{listed:?}");
-    let none = run(&c, "change.list", json!({ "project": "oss", "app": "app", "line": "next" }));
+    let none = run(&c, "change.list", json!({ "project": "oss", "system": "app", "line": "next" }));
     assert_eq!(none.as_array().unwrap().len(), 0);
     // 宛先が系列のブランチと違う・番号が無い・番号が不正
-    assert!(execute(&c, "change.adopt", &json!({ "project": "oss", "app": "app", "pr": "6", "line": "1.7" })).is_err());
-    assert!(execute(&c, "change.adopt", &json!({ "project": "oss", "app": "app", "pr": "99" })).is_err());
-    assert!(execute(&c, "change.adopt", &json!({ "project": "oss", "app": "app", "pr": "5;x" })).is_err());
+    assert!(
+        execute(&c, "change.adopt", &json!({ "project": "oss", "system": "app", "pr": "6", "line": "1.7" })).is_err()
+    );
+    assert!(execute(&c, "change.adopt", &json!({ "project": "oss", "system": "app", "pr": "99" })).is_err());
+    assert!(execute(&c, "change.adopt", &json!({ "project": "oss", "system": "app", "pr": "5;x" })).is_err());
     std::fs::remove_dir_all(&root).ok();
 }

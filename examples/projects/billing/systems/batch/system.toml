@@ -1,0 +1,9 @@
+name = "請求バッチ"
+description = "月次の請求データ集計（Python）"
+envs = ["dev", "prod"]
+
+[[source]]
+id = "batch"
+remotes = [
+  { name = "origin", forge = "azdo-main", path = "billing/_git/batch", primary = true },
+]

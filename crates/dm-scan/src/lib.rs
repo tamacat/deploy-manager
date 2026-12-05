@@ -1,6 +1,6 @@
 //! 依存のスキャン（docs/design.md 8.1、docs/adr/0006）。
 //!
-//! App の各リポジトリの作業コピーから入力ファイル（lock / pom / SBOM）を見つけ、
+//! システムの各リポジトリの作業コピーから入力ファイル（lock / pom / SBOM）を見つけ、
 //! software-update-checker-cli を子プロセスで実行し、結果を Finding に変換して保存する。
 
 pub mod convert;
@@ -62,10 +62,11 @@ pub struct RepoScan {
     pub error: Option<String>,
 }
 
-/// App 1 つのスキャン結果（`state/projects/<project>/scan/<app>.json` に保存）。
+/// システム 1 つのスキャン結果（`state/projects/<project>/scan/<app>.json` に保存）。
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct AppScan {
     pub project: String,
+    #[serde(rename = "system", alias = "app")]
     pub app: String,
     pub scanned_at: String,
     pub tool: Option<String>,
@@ -101,7 +102,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
     }
 }
 
-/// App の VEX（`apps/<app>/vex/*.json`、OpenVEX）から、影響なし・修正済みの脆弱性 ID を集める。
+/// システムの VEX（`systems/<system>/vex/*.json`、OpenVEX）から、影響なし・修正済みの脆弱性 ID を集める。
 pub fn vex_ignored(app: &App) -> Result<Vec<String>> {
     let dir = app.dir.join("vex");
     let mut out = BTreeSet::new();
@@ -275,7 +276,7 @@ fn sort_findings(findings: &mut [Finding]) {
     findings.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.title.cmp(&b.title)));
 }
 
-/// App をスキャンして結果を保存する。
+/// システムをスキャンして結果を保存する。
 pub fn scan_app(ws: &Workspace, project: &Project, app: &App) -> Result<AppScan> {
     let (scanner, verified) = Scanner::new(ws, project, app)?;
     let mut result = AppScan {

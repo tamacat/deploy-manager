@@ -1,7 +1,0 @@
-name = "ポータル Web"
-
-[[repo]]
-id = "web"
-remotes = [
-  { name = "origin", forge = "github", path = "example-org/portal-web", primary = true },
-]

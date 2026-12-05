@@ -14,12 +14,12 @@ AIエージェントと人間が協力して、アプリの更新作業とセキ
 - git ホスティング（GitHub / GitLab / Azure DevOps / CodeCommit / Bitbucket / 汎用 git）のリモートを扱う（PR の作成・承認の取得は GitHub / Azure DevOps / CodeCommit）
 - 同じ操作を CLI（`dm`）と MCP サーバ（`dm-mcp`）から使う。すべての操作を監査ログに残す
 - Maven の依存更新を提案・検証し（[dependency-auto-update-tool](https://github.com/tamacat/dependency-auto-update-tool)）、人の署名付き承認を経て、環境ごとの反映先リポジトリへ push する。経緯は管理リポジトリの台帳・SBOM・VEX に残す
-- GUI（`dm-gui`）で、App・系列ごとのリポジトリと成果物の状態・検査・変化を見る。Finding・差分・検証結果を確認し、承認と環境ごとの反映を行う
+- GUI（`dm-gui`）で、システム・系列ごとのリポジトリと成果物の状態・検査・変化を見る。Finding・差分・検証結果を確認し、承認と環境ごとの反映を行う
 - git ホスティングの PR を承認の根拠にしたり、PR 経由で反映したりする。push の認証は `dm` が短期の資格情報を作って git に渡す（AWS IAM Identity Center / Entra ID / トークン）
 
 2026-12-03 に、実際のリポジトリ（GitHub の tamacat）に当てはめて構造を見直しました（[構造の見直し](docs/review/2026-12-03-structure-review.md)）。
 いまは、リポジトリの状態を把握できるようにする段階（M0〜M5。[設計書 12.7](docs/design.md)）を進めています。
-M0 では、App の下に系列（版ごとのブランチ・版ごとのリポジトリ）とそこから出る成果物を書けるようにし、環境を任意にしました（[ADR-0012](docs/adr/0012-lines-and-observed-artifacts.md)）。
+M0 では、システム（当時は App）の下に系列（版ごとのブランチ・版ごとのリポジトリ）とそこから出る成果物を書けるようにし、環境を任意にしました（[ADR-0012](docs/adr/0012-lines-and-observed-artifacts.md)）。
 M1 では、リポジトリ・系列・成果物の実際の状態を集めて保存できるようにしました（`inventory collect` / `inventory show`）。
 M2 では、集めた状態の検査（リリースと成果物の紐づけ、注意すべき状態）と、スナップショット間の差（更新の履歴）を加えました（`inventory check` / `inventory diff` / `inventory history`）。
 M3 では、GUI を観測を中心に組み直しました（状態・系列の詳細・検査・変化の画面）。
@@ -45,7 +45,7 @@ GUI（`dm-gui`）は依存が大きいので別の Cargo workspace です（[GUI
 $env:DM_WORKSPACE = "examples/workspace.toml"
 dm project list
 dm -p tamacat line list
-dm -p billing diff env --app web-api --from stage --to prod
+dm -p billing diff env --system web-api --from stage --to prod
 dm -p billing scan run
 dm -p billing finding list --min-severity high
 dm finding summary
@@ -72,8 +72,8 @@ dm project init --id myproj --path C:/work/dm/myproj-mgmt --name "マイプロ�
 ### 状態の観測（M1）
 
 ```powershell
-dm -p tamacat inventory collect                       # 全 App（git の fetch、GitHub・レジストリ・Maven の読み取り）
-dm -p tamacat inventory collect --app httpd --line 1.7
+dm -p tamacat inventory collect                       # 全システム（git の fetch、GitHub・レジストリ・Maven の読み取り）
+dm -p tamacat inventory collect --system httpd --line 1.7
 dm -p tamacat inventory show
 ```
 
@@ -96,10 +96,10 @@ dm -p tamacat inventory show
 
 ```powershell
 dm -p tamacat inventory check                         # 最新の状態の指摘と、リリースと成果物の紐づけ
-dm -p tamacat inventory check --app httpd --line 1.7
+dm -p tamacat inventory check --system httpd --line 1.7
 dm -p tamacat inventory history                       # 保存したスナップショット
 dm -p tamacat inventory diff                          # 最新とその 1 つ前の差
-dm -p tamacat inventory diff --from 20261203T142322Z --app httpd
+dm -p tamacat inventory diff --from 20261203T142322Z --system httpd
 ```
 
 検査は保存した状態だけを見ます（外部には問い合わせません）。指摘は重い順に `error` / `warning` / `info` です。系列が `dev` なら 1 段、`eol` なら `info` まで下げます。
@@ -116,10 +116,10 @@ dm -p tamacat inventory diff --from 20261203T142322Z --app httpd
 ### 系列ごとの更新と PR の取り込み（M4）
 
 ```powershell
-dm -p tamacat change propose --app httpd --line 1.6     # v1.6 を JDK 8 で更新・検証
-dm -p tamacat change propose --app httpd --line 1.7     # v1.7 を JDK 25 で
-dm -p tamacat change adopt --app libs --line dao-1.x --pr 6   # 開いている PR を ChangeRequest に
-dm -p tamacat change list --app libs --line dao-1.x
+dm -p tamacat change propose --system httpd --line 1.6     # v1.6 を JDK 8 で更新・検証
+dm -p tamacat change propose --system httpd --line 1.7     # v1.7 を JDK 25 で
+dm -p tamacat change adopt --system libs --line dao-1.x --pr 6   # 開いている PR を ChangeRequest に
+dm -p tamacat change list --system libs --line dao-1.x
 ```
 
 `change propose --line` は系列のブランチを元に、系列の `updater` と `update`（`jdk` など）で提案します。
@@ -152,16 +152,16 @@ AI に公開するのは、読み取りの操作、手元の状態だけを変�
 
 管理リポジトリは git リポジトリにしてください（ChangeRequest・承認・台帳をコミットで記録します）。
 `workspace.toml` に dependency-auto-update-tool の jar（`[tools.dependency-auto-update-tool]`）と JDK の場所（`[jdk]`）を、
-`app.toml` の `[repo.update]` にビルドに使う JDK のメジャー版を指定します（[examples/workspace.toml](examples/workspace.toml)）。
+`system.toml` の `[source.update]` にビルドに使う JDK のメジャー版を指定します（[examples/workspace.toml](examples/workspace.toml)）。
 
 ```powershell
-dm -p billing scan run --app web-api
-dm -p billing change propose --app web-api                  # 更新して mvn verify。ChangeRequest を作る
-dm -p billing change validate --app web-api --change CR-…   # 再スキャンして解消・残存・新規を記録
-dm -p billing publish run --app web-api --change CR-… --env dev
-dm -p billing change approve --app web-api --change CR-…    # 人のみ。署名付きコミットで承認を記録
-dm -p billing publish run --app web-api --change CR-… --env prod --dry-run
-dm -p billing change verify --app web-api --change CR-…
+dm -p billing scan run --system web-api
+dm -p billing change propose --system web-api                  # 更新して mvn verify。ChangeRequest を作る
+dm -p billing change validate --system web-api --change CR-…   # 再スキャンして解消・残存・新規を記録
+dm -p billing publish run --system web-api --change CR-… --env dev
+dm -p billing change approve --system web-api --change CR-…    # 人のみ。署名付きコミットで承認を記録
+dm -p billing publish run --system web-api --change CR-… --env prod --dry-run
+dm -p billing change verify --system web-api --change CR-…
 dm -p billing ledger verify
 ```
 
@@ -182,9 +182,10 @@ cargo build --release
 ./target/release/dm-gui --workspace C:/path/to/workspace.toml
 ```
 
-画面は「観測」（状態・検査・変化）、「更新」（スキャン・Finding・変更・環境差分）、「その他」（git と監査・認証）に分かれています。
+画面は「設定」（構成）、「観測」（状態・検査・変化）、「更新」（スキャン・Finding・変更・環境差分）、「その他」（git と監査・認証）に分かれています。
 
-- 状態: App × 系列ごとに、指摘、HEAD、最新のリリースと未リリースのコミット、CI、PR、成果物を一覧します。行を選ぶと系列の詳細（HEAD とミラーとの差・リリース・成果物の動くタグと版のタグ・PR・指摘・前回からの変化）を開きます。「収集」で `inventory collect` を実行します（App で絞るとその App だけ）
+- 構成: プロジェクトの管理の枠組み（システム・リポジトリ・系列・成果物・環境ごとの反映先・接続・ロール）と、設定の進み具合・誤りを示します。起動時に開きます（CLI は `dm project structure`）
+- 状態: システム × 系列ごとに、指摘、HEAD、最新のリリースと未リリースのコミット、CI、PR、成果物を一覧します。行を選ぶと系列の詳細（HEAD とミラーとの差・リリース・成果物の動くタグと版のタグ・PR・指摘・前回からの変化）を開きます。「収集」で `inventory collect` を実行します（システムで絞るとそのシステムだけ）
 - 検査: 指摘を重さごとに並べ、リリース・コミットと成果物の紐づけを示します
 - 変化: 保存したスナップショットを 2 つ選んで、その間の変化を並べます
 - 系列の詳細からは、その系列の更新の提案（「更新を提案」）と、PR の取り込み（PR のタブの「取り込む」）ができます。系列の ChangeRequest は「変更」のタブに出ます
@@ -202,19 +203,19 @@ forge の `auth.method` が `entra` / `sigv4` / `token` / `pat` のとき、push
 ```powershell
 dm -p billing auth status
 dm -p billing auth login --cloud azure-corp                # 人のみ。デバイスコードをブラウザで入力する
-dm -p billing change review --app web-api --change CR-…    # 提案のブランチを push してレビュー用 PR を作る
+dm -p billing change review --system web-api --change CR-…    # 提案のブランチを push してレビュー用 PR を作る
 ```
 
 - `envs/<env>.toml` の `approval_sources = ["forge-pr"]` で、レビュー用 PR の承認（作成者・提案者を除き、提案のコミットに対するもの）を承認数に数えます。既定は `["signed-commit"]`（署名付き承認）です。
-- `deploy/<env>.toml` の `[target] mode = "pull-request"` は、`dm/<CR>/<env>` ブランチを push して `branch` への PR を作ります。マージはホスティング側で行い、`change verify` でマージを確認します。
-- `app.toml` のリモートに `url` を書くと、forge から組み立てる URL の代わりに使います。forge の `api_url` で API の場所を変えられます（GitHub Enterprise など）。
+- `deploy/<env>.toml` の `[git] mode = "pull-request"` は、`dm/<CR>/<env>` ブランチを push して `branch` への PR を作ります。マージはホスティング側で行い、`change verify` でマージを確認します。
+- `system.toml` の `[[source]]` のリモートや、`deploy/<env>.toml` の `[git]` に `url` を書くと、forge から組み立てる URL の代わりに使います。forge の `api_url` で API の場所を変えられます（GitHub Enterprise など）。
 - CI では、AWS は `AWS_ROLE_ARN` + `AWS_WEB_IDENTITY_TOKEN_FILE`、Azure は `AZURE_CLIENT_ID` + `AZURE_TENANT_ID` + `AZURE_FEDERATED_TOKEN_FILE` を使います。
 - Entra ID のリフレッシュトークンは OS のキーストア（Windows の資格情報マネージャー、Linux の Secret Service。`secret-tool` が必要）に保存します。使えないときと macOS では `state/credentials/` のファイルです。`clouds/<id>.toml` の `credential_store = "file"` でファイルにできます（[ADR-0010](docs/adr/0010-os-keystore.md)）。
 - 環境ブランチ・ミラーへの反映は fast-forward のときだけ行います。反映先が先に進んでいるときは、反映の可否に理由が表示されます（force push はしません）。
 
 ### コンテナイメージ（P3）
 
-`app.toml` に `[[image]]` を書くと、`change validate` で提案の作業コピーからイメージをビルドし（podman / docker）、trivy でスキャンして digest を記録します。
+`system.toml` に `[[image]]` を書くと、`change validate` で提案の作業コピーからイメージをビルドし（podman / docker）、trivy でスキャンして digest を記録します。
 `deploy/<env>.toml` の `[image]` で、その digest をレジストリへ送り、環境のタグを付けます。次の環境では同じ digest にタグを付けるだけで、作り直しません（[ADR-0011](docs/adr/0011-container-images.md)）。
 
 ```toml
@@ -222,22 +223,22 @@ dm -p billing change review --app web-api --change CR-…    # 提案のブラ�
 url = "https://123456789012.dkr.ecr.ap-northeast-1.amazonaws.com"
 auth = { method = "ecr", cloud = "aws-main", role = "deploy-publisher" }   # acr / token / none
 
-# apps/web-api/app.toml
+# systems/web-api/system.toml
 [[image]]
 id = "api"
-repo = "api"                    # ビルドするリポジトリ
+source = "api"                  # ビルドするソース管理のリポジトリ
 registry = "ecr-tokyo"
 repository = "billing/web-api"
 fail_on = "critical"            # 修正版のある脆弱性がこれ以上なら検証を失敗にする（none で無効）
 
-# apps/web-api/deploy/stage.toml
+# systems/web-api/deploy/stage.toml
 [image]
 image = "api"
 tags = ["{env}", "{env}-{commit}"]
 ```
 
 - podman / docker と trivy は PATH から探します（workspace.toml の `[tools.podman]` / `[tools.trivy]` でも指定できます）。
-- `[target]`（git）と `[image]` は併用でき、イメージを先に反映します。
+- `[git]` と `[image]` は併用でき、イメージを先に反映します。
 - GHCR など: `auth = { method = "token", env = "GHCR_TOKEN", user = "<ユーザー名>" }`。トークンサービスが別ホストのレジストリ（Docker Hub など）は `token_hosts` で許可します。
 
 ## 開発

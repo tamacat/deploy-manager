@@ -223,7 +223,7 @@ pub(crate) fn render_tags(t: &ImageTarget, app: &str, env: &str, cr: &ChangeRequ
 pub(crate) fn blockers(p: &Project, app: &App, cr: &ChangeRequest, env: &str, t: &ImageTarget) -> Vec<String> {
     let mut out = Vec::new();
     let Some(im) = app.def.images.iter().find(|i| i.id == t.image) else {
-        return vec![format!("イメージ {} は apps/{}/app.toml にありません", t.image, app.id)];
+        return vec![format!("イメージ {} は systems/{}/system.toml にありません", t.image, app.id)];
     };
     if !p.registries.contains_key(&im.registry) {
         out.push(format!("レジストリ {} がありません", im.registry));

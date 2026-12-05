@@ -170,7 +170,7 @@ fn inventory(v: &Value) -> String {
                 .collect();
             let errors = l["errors"].as_array().map(|e| e.len()).unwrap_or(0);
             vec![
-                s(&l["app"]),
+                s(&l["system"]),
                 s(&l["line"]),
                 s(&l["status"]),
                 format!("{head}{}", remotes.join(" ")),
@@ -182,7 +182,10 @@ fn inventory(v: &Value) -> String {
             ]
         })
         .collect();
-    out.push_str(&table(&["App", "系列", "状態", "HEAD", "最新リリース", "未リリース", "PR", "CI", "成果物"], rows));
+    out.push_str(&table(
+        &["システム", "系列", "状態", "HEAD", "最新リリース", "未リリース", "PR", "CI", "成果物"],
+        rows,
+    ));
 
     let mut repo_lines = Vec::new();
     for r in v["repos"].as_array().into_iter().flatten() {
@@ -204,7 +207,7 @@ fn inventory(v: &Value) -> String {
             notes.push(format!("エラー: {}", s(e)));
         }
         if !notes.is_empty() {
-            repo_lines.push(format!("  {}/{}: {}", s(&r["app"]), s(&r["repo"]), notes.join(" / ")));
+            repo_lines.push(format!("  {}/{}: {}", s(&r["system"]), s(&r["repo"]), notes.join(" / ")));
         }
     }
     if !repo_lines.is_empty() {
@@ -215,11 +218,11 @@ fn inventory(v: &Value) -> String {
     let mut details = Vec::new();
     for l in v["lines"].as_array().into_iter().flatten() {
         for e in l["errors"].as_array().into_iter().flatten() {
-            details.push(format!("  {}/{}: {}", s(&l["app"]), s(&l["line"]), s(e)));
+            details.push(format!("  {}/{}: {}", s(&l["system"]), s(&l["line"]), s(e)));
         }
         for a in l["artifacts"].as_array().into_iter().flatten() {
             for e in a["errors"].as_array().into_iter().flatten() {
-                details.push(format!("  {}/{} {}: {}", s(&l["app"]), s(&l["line"]), s(&a["id"]), s(e)));
+                details.push(format!("  {}/{} {}: {}", s(&l["system"]), s(&l["line"]), s(&a["id"]), s(e)));
             }
         }
     }
@@ -247,7 +250,7 @@ fn inventory(v: &Value) -> String {
 
 /// 場所（App/系列 または App/リポジトリ）と成果物。
 fn place(f: &Value) -> String {
-    let mut p = s(&f["app"]);
+    let mut p = s(&f["system"]);
     if let Some(l) = f["line"].as_str() {
         p.push('/');
         p.push_str(l);
@@ -331,12 +334,12 @@ fn inventory_check(v: &Value) -> String {
                     }
                 })
                 .collect();
-            vec![s(&l["app"]), s(&l["line"]), basis, arts.join(", ")]
+            vec![s(&l["system"]), s(&l["line"]), basis, arts.join(", ")]
         })
         .collect();
     if !rows.is_empty() {
         out.push_str("\n紐づけ:\n");
-        out.push_str(&table(&["App", "系列", "リリース / 元", "成果物"], rows));
+        out.push_str(&table(&["システム", "系列", "リリース / 元", "成果物"], rows));
     }
     out
 }
@@ -433,10 +436,10 @@ pub fn render(op: &str, v: &Value) -> String {
                         Some(e) => format!("読み込みエラー: {}", s(e)),
                         None => format!("エラー {} / 警告 {}", s(&p["errors"]), s(&p["warnings"])),
                     };
-                    vec![s(&p["id"]), s(&p["name"]), s(&p["environments"]), s(&p["apps"]), status]
+                    vec![s(&p["id"]), s(&p["name"]), s(&p["environments"]), s(&p["systems"]), status]
                 })
                 .collect();
-            table(&["ID", "名前", "環境", "App", "検証"], rows)
+            table(&["ID", "名前", "環境", "システム", "検証"], rows)
         }
         "project.validate" => {
             let mut out = format!(
@@ -451,7 +454,7 @@ pub fn render(op: &str, v: &Value) -> String {
             }
             out
         }
-        "app.list" => {
+        "system.list" => {
             let rows = v
                 .as_array()
                 .into_iter()
@@ -461,7 +464,13 @@ pub fn render(op: &str, v: &Value) -> String {
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .map(|r| format!("{}({})", s(&r["id"]), s(&r["role"])))
+                        .map(|r| {
+                            if r["role"] == "deploy" {
+                                format!("{}（デプロイ）", s(&r["id"]))
+                            } else {
+                                s(&r["id"])
+                            }
+                        })
                         .collect();
                     vec![s(&a["id"]), s(&a["name"]), s(&a["envs"]), repos.join(", ")]
                 })
@@ -478,7 +487,7 @@ pub fn render(op: &str, v: &Value) -> String {
                 .flatten()
                 .map(|h| {
                     let sc = &h["scope"];
-                    let mut scope = match (sc["app"].as_str(), sc["line"].as_str()) {
+                    let mut scope = match (sc["system"].as_str(), sc["line"].as_str()) {
                         (Some(a), Some(l)) => format!("{a}/{l}"),
                         (Some(a), None) => a.to_string(),
                         _ => "全体".to_string(),
@@ -508,7 +517,7 @@ pub fn render(op: &str, v: &Value) -> String {
                         .collect();
                     let branch = if l["branch"].is_null() { "(既定)".to_string() } else { s(&l["branch"]) };
                     vec![
-                        s(&l["app"]),
+                        s(&l["system"]),
                         s(&l["id"]),
                         s(&l["status"]),
                         format!("{}@{branch}", s(&l["repo"])),
@@ -518,7 +527,7 @@ pub fn render(op: &str, v: &Value) -> String {
                     ]
                 })
                 .collect();
-            table(&["App", "系列", "状態", "リポジトリ@ブランチ", "版", "リリースタグ", "成果物"], rows)
+            table(&["システム", "系列", "状態", "リポジトリ@ブランチ", "版", "リリースタグ", "成果物"], rows)
         }
         "repo.list" => {
             let mut out = String::new();
@@ -544,7 +553,7 @@ pub fn render(op: &str, v: &Value) -> String {
                 let _ = writeln!(
                     out,
                     "{}/{}  [{}]  {}（{managed}: {}）",
-                    s(&r["app"]),
+                    s(&r["system"]),
                     s(&r["repo"]),
                     s(&r["role"]),
                     state,
@@ -586,7 +595,7 @@ pub fn render(op: &str, v: &Value) -> String {
                         }
                         d
                     });
-                    vec![format!("{}/{}", s(&r["app"]), s(&r["repo"])), s(&r["action"]), detail]
+                    vec![format!("{}/{}", s(&r["system"]), s(&r["repo"])), s(&r["action"]), detail]
                 })
                 .collect();
             table(&["リポジトリ", "結果", "詳細"], rows)
@@ -615,7 +624,7 @@ pub fn render(op: &str, v: &Value) -> String {
                 } else {
                     "チェックサム未指定"
                 };
-                let _ = writeln!(out, "{}: {} 件（{}、{verified}）", s(&a["app"]), s(&a["findings"]), s(&a["tool"]));
+                let _ = writeln!(out, "{}: {} 件（{}、{verified}）", s(&a["system"]), s(&a["findings"]), s(&a["tool"]));
                 let kinds: Vec<String> =
                     a["by_kind"].as_object().into_iter().flatten().map(|(k, n)| format!("{k} {n}")).collect();
                 if !kinds.is_empty() {
@@ -644,7 +653,7 @@ pub fn render(op: &str, v: &Value) -> String {
             let mut out = String::new();
             for sc in v["scanned"].as_array().into_iter().flatten() {
                 for e in sc["errors"].as_array().into_iter().flatten() {
-                    let _ = writeln!(out, "注意 {}: {}", s(&sc["app"]), s(e));
+                    let _ = writeln!(out, "注意 {}: {}", s(&sc["system"]), s(e));
                 }
             }
             if let Some(ns) = v["not_scanned"].as_array().filter(|a| !a.is_empty()) {
@@ -661,7 +670,7 @@ pub fn render(op: &str, v: &Value) -> String {
                         f["epss"].as_f64().map(|e| format!("{:.1}%", (e * 1000.0).floor() / 10.0)).unwrap_or_default();
                     vec![
                         s(&f["id"]),
-                        s(&f["app"]),
+                        s(&f["system"]),
                         severity_mark(f["severity"].as_str().unwrap_or("")).into(),
                         s(&f["kind"]),
                         kev.into(),
@@ -671,7 +680,7 @@ pub fn render(op: &str, v: &Value) -> String {
                     ]
                 })
                 .collect();
-            out.push_str(&table(&["ID", "App", "深刻度", "種類", "KEV", "EPSS", "更新先", "内容"], rows));
+            out.push_str(&table(&["ID", "システム", "深刻度", "種類", "KEV", "EPSS", "更新先", "内容"], rows));
             let _ = writeln!(out, "{} 件中 {} 件を表示", s(&v["total"]), s(&v["shown"]));
             out
         }
@@ -688,22 +697,28 @@ pub fn render(op: &str, v: &Value) -> String {
                     ]);
                     continue;
                 }
-                for a in p["apps"].as_array().into_iter().flatten() {
+                for a in p["systems"].as_array().into_iter().flatten() {
                     if a["scanned_at"].is_null() {
-                        rows.push(vec![s(&p["project"]), s(&a["app"]), "-".into(), "-".into(), "未スキャン".into()]);
+                        rows.push(vec![s(&p["project"]), s(&a["system"]), "-".into(), "-".into(), "未スキャン".into()]);
                         continue;
                     }
                     let sev: Vec<String> = ["critical", "high", "medium", "low"]
                         .iter()
                         .filter_map(|k| a["by_severity"].get(*k).map(|n| format!("{} {n}", severity_mark(k))))
                         .collect();
-                    rows.push(vec![s(&p["project"]), s(&a["app"]), s(&a["findings"]), s(&a["kev"]), sev.join(" / ")]);
+                    rows.push(vec![
+                        s(&p["project"]),
+                        s(&a["system"]),
+                        s(&a["findings"]),
+                        s(&a["kev"]),
+                        sev.join(" / "),
+                    ]);
                 }
             }
-            table(&["プロジェクト", "App", "件数", "KEV", "深刻度"], rows)
+            table(&["プロジェクト", "システム", "件数", "KEV", "深刻度"], rows)
         }
         "diff.env" => {
-            let mut out = format!("{}: {} → {}（{}）\n", s(&v["app"]), s(&v["from"]), s(&v["to"]), s(&v["view"]));
+            let mut out = format!("{}: {} → {}（{}）\n", s(&v["system"]), s(&v["from"]), s(&v["to"]), s(&v["view"]));
             let rows: Vec<Vec<String>> = v["entries"]
                 .as_array()
                 .into_iter()
@@ -758,7 +773,7 @@ pub fn render(op: &str, v: &Value) -> String {
                 let _ = writeln!(
                     out,
                     "{}: {}",
-                    s(&a["app"]),
+                    s(&a["system"]),
                     if issues.is_empty() { "問題なし".into() } else { format!("{} 件", issues.len()) }
                 );
                 for i in issues {
@@ -789,7 +804,7 @@ pub fn render(op: &str, v: &Value) -> String {
                 .map(|c| {
                     vec![
                         s(&c["change"]),
-                        s(&c["app"]),
+                        s(&c["system"]),
                         s(&c["line"]),
                         s(&c["state"]),
                         s(&c["published"]),
@@ -801,7 +816,82 @@ pub fn render(op: &str, v: &Value) -> String {
             if rows.is_empty() {
                 return "ChangeRequest はありません\n".into();
             }
-            table(&["CHANGE", "APP", "LINE", "STATE", "PUBLISHED", "CREATED", "TITLE"], rows)
+            table(&["CHANGE", "SYSTEM", "LINE", "STATE", "PUBLISHED", "CREATED", "TITLE"], rows)
+        }
+        "project.structure" => {
+            let pr = &v["project"];
+            let mut out = format!("{}（{}）\n", s(&pr["name"]), s(&pr["id"]));
+            let m = &v["management"];
+            let _ = writeln!(
+                out,
+                "管理リポジトリ: {}  {}",
+                s(&pr["root"]),
+                if m["git"].as_bool() != Some(true) {
+                    "git リポジトリではない".to_string()
+                } else if m["own_repository"].as_bool() != Some(true) {
+                    format!("別のリポジトリ（{}）の中", s(&m["toplevel"]))
+                } else {
+                    format!("git {}", s(&m["branch"]))
+                }
+            );
+            out.push_str("\n設定の進み具合:\n");
+            for st in v["setup"].as_array().into_iter().flatten() {
+                let mark = match st["state"].as_str() {
+                    Some("done") => "✓",
+                    Some("todo") => "!",
+                    Some("skipped") => "-",
+                    _ => "·",
+                };
+                let _ = writeln!(out, "  {mark} {}: {}", s(&st["label"]), s(&st["detail"]));
+            }
+            out.push_str("\n構成:\n");
+            for a in v["systems"].as_array().into_iter().flatten() {
+                let _ = writeln!(out, "  {}（{}）", s(&a["name"]), s(&a["id"]));
+                let remote_of = |r: &Value| {
+                    let remote = r["remotes"][0]["url"].as_str().or(r["remotes"][0]["path"].as_str()).unwrap_or("-");
+                    let cloned =
+                        if r["checkout"]["cloned"].as_bool() == Some(true) { "取得済み" } else { "未取得" };
+                    format!("{remote}  {cloned}")
+                };
+                out.push_str("    ソース管理:\n");
+                for r in a["sources"].as_array().into_iter().flatten() {
+                    let _ = writeln!(out, "      {}  {}", s(&r["id"]), remote_of(r));
+                    for l in a["lines"].as_array().into_iter().flatten().filter(|l| l["repo"] == r["id"]) {
+                        let arts: Vec<String> =
+                            l["artifacts"].as_array().into_iter().flatten().map(|x| s(&x["id"])).collect();
+                        let _ = writeln!(
+                            out,
+                            "        系列 {} @{} {}{}",
+                            s(&l["id"]),
+                            s(&l["branch"]),
+                            s(&l["status"]),
+                            if arts.is_empty() { String::new() } else { format!("  成果物 {}", arts.join(", ")) }
+                        );
+                    }
+                }
+                if a["deployments"].as_array().is_some_and(|d| !d.is_empty()) {
+                    out.push_str("    デプロイ管理:\n");
+                }
+                for d in a["deployments"].as_array().into_iter().flatten() {
+                    let t = &d["target"];
+                    let to = if t.is_null() {
+                        "反映先なし".to_string()
+                    } else if t["mode"] == "tag" {
+                        format!("{} にタグ {}", s(&t["repo"]), s(&t["tag_pattern"]))
+                    } else {
+                        format!("{} の {}", s(&t["repo"]), s(&t["branch"]))
+                    };
+                    // ソースと別のリポジトリへ反映するときは、その連携先も出す
+                    let other = a["deploy_repos"].as_array().into_iter().flatten().find(|r| r["id"] == t["repo"]);
+                    let via = other.map(|r| format!("  {}", remote_of(r))).unwrap_or_default();
+                    let _ = writeln!(out, "      {} → {to}{via}", s(&d["env"]));
+                }
+            }
+            let issues = v["issues"].as_array().map_or(0, Vec::len);
+            if issues > 0 {
+                let _ = writeln!(out, "\n設定の誤り・注意 {issues} 件（project validate で一覧）");
+            }
+            out
         }
         "change.adopt" => {
             let pr = &v["pr"];
@@ -834,7 +924,7 @@ pub fn render(op: &str, v: &Value) -> String {
                 .flatten()
                 .map(|l| {
                     vec![
-                        s(&l["app"]),
+                        s(&l["system"]),
                         if l["ok"].as_bool() == Some(true) { "OK".into() } else { "NG".into() },
                         s(&l["entries"]),
                         if l["error"].is_null() {
@@ -845,7 +935,7 @@ pub fn render(op: &str, v: &Value) -> String {
                     ]
                 })
                 .collect();
-            table(&["APP", "CHAIN", "ENTRIES", "LAST / ERROR"], rows)
+            table(&["SYSTEM", "CHAIN", "ENTRIES", "LAST / ERROR"], rows)
         }
         "publish.run" if v["dry_run"].as_bool() == Some(true) => {
             let mut out = format!(

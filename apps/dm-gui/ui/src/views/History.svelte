@@ -10,7 +10,7 @@
   let rev = $state('');
   let syncing = $state(false);
 
-  call('app.list').then((list) => {
+  call('system.list').then((list) => {
     apps = list;
     pick(list[0]?.id ?? '');
   });
@@ -21,13 +21,13 @@
   }
 
   const repos = $derived(apps.find((a) => a.id === app)?.repos ?? []);
-  const loadLog = () => call('repo.log', { app, repo, limit: 100, ...(rev.trim() ? { rev: rev.trim() } : {}) });
+  const loadLog = () => call('repo.log', { system: app, repo, limit: 100, ...(rev.trim() ? { rev: rev.trim() } : {}) });
   const loadLedger = () => Promise.all([call('ledger.verify'), call('audit.verify')]);
 
   async function sync() {
     syncing = true;
     try {
-      await act('同期', 'repo.sync', { app });
+      await act('同期', 'repo.sync', { system: app });
     } catch {
       /* 通知済み */
     } finally {
@@ -40,11 +40,11 @@
   <header class="row spread wrap">
     <h1>履歴</h1>
     <div class="row wrap">
-      <select value={app} onchange={(e) => pick(e.currentTarget.value)} aria-label="App">
+      <select value={app} onchange={(e) => pick(e.currentTarget.value)} aria-label="システム">
         {#each apps as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
       </select>
       <select bind:value={repo} aria-label="リポジトリ">
-        {#each repos as r (r.id)}<option value={r.id}>{r.id}（{r.role}）</option>{/each}
+        {#each repos as r (r.id)}<option value={r.id}>{r.id}{r.role === 'deploy' ? '（デプロイ管理）' : ''}</option>{/each}
       </select>
       <input bind:value={rev} placeholder="ブランチ・タグ（既定 HEAD）" aria-label="rev" size="22" />
       <button disabled={syncing || !app} onclick={sync} title="ツールが管理する clone を fetch / fast-forward する">
@@ -89,11 +89,11 @@
         {#snippet children([ledger, audit])}
           <div class="flush">
             <table>
-              <thead><tr><th>App</th><th>台帳</th><th class="num">件数</th><th>最後の記録</th></tr></thead>
+              <thead><tr><th>システム</th><th>台帳</th><th class="num">件数</th><th>最後の記録</th></tr></thead>
               <tbody>
-                {#each ledger as l (l.app)}
+                {#each ledger as l (l.system)}
                   <tr>
-                    <td>{l.app}</td>
+                    <td>{l.system}</td>
                     <td><Badge tone={l.ok ? 'ok' : 'bad'}>{l.ok ? '正常' : '不整合'}</Badge></td>
                     <td class="num">{l.entries}</td>
                     <td class="small">

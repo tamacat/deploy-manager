@@ -1,7 +1,7 @@
-//! 更新履歴の台帳（`apps/<app>/ledger.jsonl`、追記のみ、ハッシュチェーン）。docs/design.md 5.6。
+//! 更新履歴の台帳（`systems/<system>/ledger.jsonl`、追記のみ、ハッシュチェーン）。docs/design.md 5.6。
 //!
 //! 監査ログ（[`crate::audit`]）が「ツールで行った操作」をワークスペースに記録するのに対し、
-//! 台帳は「App に何が起きたか（提案・検証・承認・publish）」を管理リポジトリに記録し、git で共有する。
+//! 台帳は「システムに何が起きたか（提案・検証・承認・publish）」を管理リポジトリに記録し、git で共有する。
 
 use crate::audit::Actor;
 use crate::error::{Error, Result};
@@ -18,6 +18,7 @@ pub struct LedgerEntry {
     pub prev: String,
     pub at: String,
     pub project: String,
+    /// システム ID。ハッシュの対象なので、記録の上の名前は `app` のまま（docs/adr/0013）
     pub app: String,
     pub env: Option<String>,
     pub actor: Actor,

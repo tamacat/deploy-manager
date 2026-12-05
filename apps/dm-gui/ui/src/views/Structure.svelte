@@ -1,0 +1,513 @@
+<script>
+  // 構成: プロジェクトの管理の枠組み（システム・リポジトリ・系列・成果物・環境・接続・ロール）と、
+  // 設定の進み具合・誤りを 1 か所で見る。project.structure を呼ぶだけ。
+  import Badge from '../components/Badge.svelte';
+  import Loader from '../components/Loader.svelte';
+  import Tabs from '../components/Tabs.svelte';
+  import { time } from '../lib/format.js';
+  import { lineStatusLabel, lineStatusTone } from '../lib/inventory.js';
+  import { call, go, ui } from '../lib/state.svelte.js';
+
+  let tab = $state('overview');
+
+  const load = () => call('project.structure');
+
+  // 設定の順序と、それぞれが何に使われるか
+  const usage = {
+    project: '管理リポジトリ（設定・変更の記録・承認・台帳を git で共有する）',
+    forges: 'リポジトリの clone、PR と CI の読み取り、反映の push に使う',
+    systems: '管理の単位。ソース管理（系列・成果物）と、環境ごとのデプロイ管理をまとめる',
+    repos: 'ソース管理（system.toml の [[source]]）は観測・スキャン・更新の提案の対象。デプロイ管理（deploy/<環境>.toml の [git]）は承認後に反映する先',
+    environments: '反映の順序（昇格）、必要な承認の数、反映できるロール',
+    lines: '版ごとのブランチ。状態の観測と更新の提案の単位',
+    artifacts: '系列から出る Maven の版・イメージ。リリースとの対応を検査する',
+    roles: '誰が提案・承認・反映できるか',
+  };
+  const stateMark = { done: '✓', todo: '!', skipped: '–', optional: '·' };
+  const stateTone = { done: 'ok', todo: 'bad', skipped: 'muted', optional: 'muted' };
+  const stateText = { done: '設定済み', todo: '要設定', skipped: '使わない', optional: '任意' };
+  const forgeLabel = {
+    github: 'GitHub',
+    'azure-devops': 'Azure DevOps',
+    codecommit: 'CodeCommit',
+    gitlab: 'GitLab',
+    bitbucket: 'Bitbucket',
+    generic: '汎用 git',
+  };
+  const authLabel = {
+    none: '認証なし',
+    entra: 'Entra ID',
+    sigv4: 'AWS IAM',
+    token: 'トークン',
+    'git-credential': 'git の資格情報',
+    ssh: 'SSH',
+  };
+  const supportTone = { available: 'ok', partial: 'warn', planned: 'muted', unsupported: 'muted' };
+  const capLabel = {
+    git: 'git',
+    pull_request: 'PR',
+    approval_read: '承認の読み取り',
+    branch_protection_read: 'ブランチ保護',
+    ci_status_read: 'CI',
+    commit_signature: '署名',
+  };
+
+  // 反映の書き方（どのブランチ・タグへ）。リポジトリは where で出す
+  const how = (t) => (t.mode === 'tag' ? `タグ ${t.tag_pattern ?? ''}` : `${t.mode === 'pull-request' ? 'PR で ' : ''}${t.branch ?? '既定のブランチ'}`);
+  // 反映先のリポジトリ: ソース管理のリポジトリか、デプロイ管理で連携した別のリポジトリ
+  const deployRepo = (a, t) => (t ? a.deploy_repos.find((r) => r.id === t.repo) : null);
+  const remoteText = (r) => r.remotes.map((m) => `${forgeLabel[m.forge_kind] ?? m.forge}: ${m.path}`).join(', ');
+  const usedText = (u) => [u.system, u.repo ?? u.line, u.artifact ?? u.image].filter(Boolean).join(' / ');
+</script>
+
+<div class="stack">
+  <Loader {load} deps={[ui.project, ui.tick]}>
+    {#snippet children(d)}
+      {@const s = d.summary}
+      <header class="row spread wrap">
+        <div>
+          <h1>{d.project.name ?? d.project.id} <span class="muted small mono">{d.project.id}</span></h1>
+          {#if d.project.description}<div class="muted">{d.project.description}</div>{/if}
+        </div>
+        <div class="row wrap">
+          {#if s.errors}<Badge tone="bad">誤り {s.errors}</Badge>{/if}
+          {#if s.warnings}<Badge tone="warn">注意 {s.warnings}</Badge>{/if}
+          {#if !s.errors && !s.warnings}<Badge tone="ok">設定の誤りなし</Badge>{/if}
+        </div>
+      </header>
+
+      <Tabs
+        tabs={[
+          { id: 'overview', label: '概要' },
+          { id: 'systems', label: 'システム', count: s.systems },
+          { id: 'envs', label: '環境', count: s.environments },
+          { id: 'conn', label: '接続', count: s.connections },
+          { id: 'roles', label: 'ロール', count: d.roles.assign.length },
+          { id: 'issues', label: '誤り・注意', count: d.issues.length },
+        ]}
+        bind:active={tab} />
+
+      {#if tab === 'overview'}
+        <div class="grid2">
+          <section class="card">
+            <header><h2>設定の進み具合</h2><span class="small muted">上から順に設定します</span></header>
+            <div class="flush">
+              <table>
+                <tbody>
+                  {#each d.setup as st, n (st.id)}
+                    <tr>
+                      <td class="num muted">{n + 1}</td>
+                      <td class="nowrap"><Badge tone={stateTone[st.state]}>{stateMark[st.state]} {stateText[st.state]}</Badge></td>
+                      <td>
+                        <div><strong>{st.label}</strong> <span class="small">{st.detail}</span></div>
+                        <div class="small muted">{usage[st.id]}</div>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="card">
+            <header><h2>管理リポジトリ</h2></header>
+            <div class="body">
+              <dl class="props">
+                <dt>場所</dt><dd class="mono small selectable">{d.project.root}</dd>
+                <dt>git</dt>
+                <dd>
+                  {#if !d.management.git}
+                    <Badge tone="bad">git リポジトリではない</Badge>
+                    <div class="small muted">変更・承認・台帳はコミットで記録するため、更新の操作には git が必要です</div>
+                  {:else if !d.management.own_repository}
+                    <Badge tone="warn">別のリポジトリの中</Badge>
+                    <div class="small muted mono selectable">{d.management.toplevel}</div>
+                  {:else}
+                    <Badge tone="ok">git</Badge>
+                    <span class="mono small">{d.management.branch ?? '—'}</span>
+                    {#if d.management.changes}<Badge tone="warn">未コミット {d.management.changes}</Badge>{/if}
+                  {/if}
+                </dd>
+                {#if d.management.git}
+                  <dt>最新のコミット</dt>
+                  <dd class="small"><span class="mono">{d.management.commit?.slice(0, 10)}</span> {time(d.management.date)} {d.management.subject}</dd>
+                  <dt>共有先</dt>
+                  <dd class="mono small selectable">
+                    {#each d.management.remotes as r (r.name)}<div>{r.name}: {r.url}</div>{:else}<span class="muted">なし（手元だけ）</span>{/each}
+                  </dd>
+                {/if}
+                <dt>ワークスペース</dt><dd class="mono small selectable">{d.workspace}</dd>
+              </dl>
+            </div>
+          </section>
+        </div>
+
+        <section class="card">
+          <header><h2>全体の構成</h2><span class="small muted">システム → ソース管理（リポジトリ → 系列 → 成果物）・デプロイ管理（環境ごとの反映先）</span></header>
+          <div class="body tree">
+            {#each d.systems as a (a.id)}
+              <div class="app">
+                <div class="row wrap">
+                  <strong>{a.name ?? a.id}</strong> <span class="mono small muted">{a.id}</span>
+                  {#if a.issues.length}<Badge tone={a.issues.some((i) => i.level === 'error') ? 'bad' : 'warn'}>誤り・注意 {a.issues.length}</Badge>{/if}
+                </div>
+                <div class="small muted section">ソース管理</div>
+                <ul>
+                  {#each a.sources as r (r.id)}
+                    <li>
+                      <span class="mono">{r.id}</span>
+                      <span class="small muted">{remoteText(r)}</span>
+                      {#if r.checkout?.cloned}<Badge tone="ok">手元にあり</Badge>{:else}<Badge tone="warn">未取得</Badge>{/if}
+                      {#if r.lines.length}
+                        <ul>
+                          {#each a.lines.filter((l) => l.repo === r.id) as l (l.id)}
+                            <li>
+                              <span class="mono">{l.id}</span>
+                              <span class="small muted">@{l.branch ?? '既定のブランチ'}</span>
+                              <Badge tone={lineStatusTone[l.status]}>{lineStatusLabel[l.status] ?? l.status}</Badge>
+                              {#if l.artifacts.length}<span class="small">成果物 {l.artifacts.map((x) => x.id).join(', ')}</span>{/if}
+                            </li>
+                          {/each}
+                        </ul>
+                      {/if}
+                    </li>
+                  {:else}
+                    <li class="bad-text small">ソース管理のリポジトリがありません</li>
+                  {/each}
+                </ul>
+                {#if a.deployments.length}
+                  <div class="small muted section">デプロイ管理</div>
+                  <ul>
+                    {#each a.deployments as dp (dp.env)}
+                      {@const other = deployRepo(a, dp.target)}
+                      <li class="small">
+                        <span class="mono">{dp.env}</span> →
+                        {#if !dp.target && !dp.image}
+                          <span class="muted">反映先なし</span>
+                        {/if}
+                        {#if dp.target}
+                          {#if other}
+                            <span>{remoteText(other)}</span>
+                          {:else}
+                            <span>ソース <span class="mono">{dp.target.repo}</span></span>
+                          {/if}
+                          <span class="muted">の {how(dp.target)}</span>
+                          {#if other}
+                            {#if other.checkout?.cloned}<Badge tone="ok">手元にあり</Badge>{:else}<Badge tone="warn">未取得</Badge>{/if}
+                          {/if}
+                        {/if}
+                        {#if dp.image}<span class="muted">· イメージ {dp.image.image}</span>{/if}
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+              </div>
+            {:else}
+              <div class="empty">システムがありません</div>
+            {/each}
+          </div>
+        </section>
+      {:else if tab === 'systems'}
+        {#each d.systems as a (a.id)}
+          <section class="card">
+            <header>
+              <div class="row wrap">
+                <h2>{a.name ?? a.id}</h2>
+                <span class="mono small muted">{a.id}</span>
+                {#if a.envs.length}<span class="small muted">環境: {a.envs.join(' → ')}</span>{/if}
+              </div>
+              <span class="mono small muted" title="設定ファイル">{a.dir}</span>
+            </header>
+            <div class="body stack">
+              {#if a.description}<div class="muted">{a.description}</div>{/if}
+              {#each a.issues as i, n (n)}
+                <div><Badge tone={i.level === 'error' ? 'bad' : 'warn'}>{i.level === 'error' ? '誤り' : '注意'}</Badge> <span class="mono small">{i.location}</span> {i.message}</div>
+              {/each}
+
+              <div>
+                <h3>ソース管理 <span class="small muted">system.toml の [[source]]</span></h3>
+                <table class="compact">
+                  <thead><tr><th>ID</th><th>リモート</th><th>ブランチ</th><th>更新</th><th>手元</th></tr></thead>
+                  <tbody>
+                    {#each a.sources as r (r.id)}
+                      <tr>
+                        <td class="mono">{r.id}</td>
+                        <td class="small">
+                          {#each r.remotes as m (m.name)}
+                            <div>
+                              <span class="mono">{m.name}</span>{#if m.primary} <Badge tone="muted">主</Badge>{/if}
+                              {forgeLabel[m.forge_kind] ?? m.forge}（{m.forge}）
+                              <div class="mono muted selectable">{m.url ?? m.path}</div>
+                            </div>
+                          {/each}
+                        </td>
+                        <td class="mono small">{r.branch ?? '既定'}</td>
+                        <td class="small">{r.updater ?? '—'}{#if r.update?.jdk} · JDK {r.update.jdk}{/if}</td>
+                        <td class="small">
+                          {#if r.checkout?.cloned}<Badge tone="ok">あり</Badge>{:else}<Badge tone="warn">未取得</Badge>{/if}
+                          {#if r.checkout && !r.checkout.managed}<div class="muted">作業コピーを使う</div>{/if}
+                          <div class="mono muted selectable">{r.checkout?.path}</div>
+                        </td>
+                      </tr>
+                    {:else}
+                      <tr><td colspan="5" class="bad-text small">ソース管理のリポジトリがありません</td></tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+
+              <div>
+                <h3>系列 {#if a.implicit_lines}<span class="small muted">（未設定。リポジトリの既定のブランチを 1 つの系列として扱う）</span>{/if}</h3>
+                <table class="compact">
+                  <thead><tr><th>ID</th><th>リポジトリ@ブランチ</th><th>状態</th><th>版の形</th><th>リリースのタグ</th><th>更新</th><th>成果物</th><th>反映する環境</th></tr></thead>
+                  <tbody>
+                    {#each a.lines as l (l.id)}
+                      <tr class="clickable" onclick={() => go('line', { app: a.id, line: l.id })} title="系列の状態を開く">
+                        <td class="mono">{l.id}</td>
+                        <td class="mono small">{l.repo}@{l.branch ?? '既定'}</td>
+                        <td><Badge tone={lineStatusTone[l.status]}>{lineStatusLabel[l.status] ?? l.status}</Badge></td>
+                        <td class="mono small">{l.versions ?? '—'}</td>
+                        <td class="mono small">{l.release_tag ?? '—'}</td>
+                        <td class="small">{l.updater ?? '—'}</td>
+                        <td class="small">
+                          {#each l.artifacts as x (x.id)}
+                            <div><span class="mono">{x.id}</span> <span class="muted">{x.kind === 'maven' ? `Maven ${x.coordinates ?? ''}` : `${x.registry}/${x.repository}`}</span></div>
+                          {:else}—{/each}
+                        </td>
+                        <td class="small">{l.envs.join(', ') || '—'}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+
+              {#if a.deployments.length}
+                <div>
+                  <h3>デプロイ管理 <span class="small muted">deploy/&lt;環境&gt;.toml</span></h3>
+                  <table class="compact">
+                    <thead><tr><th>環境</th><th>系列</th><th>git の反映先（[git]）</th><th>イメージ（[image]）</th><th>設定の overlay</th></tr></thead>
+                    <tbody>
+                      {#each a.deployments as dp (dp.env)}
+                        {@const other = deployRepo(a, dp.target)}
+                        <tr>
+                          <td class="mono">{dp.env}</td>
+                          <td class="mono small">{dp.line ?? '—'}</td>
+                          <td class="small">
+                            {#if !dp.target}
+                              <span class="muted">—</span>
+                            {:else if other}
+                              {#each other.remotes as m (m.name)}
+                                <div>{forgeLabel[m.forge_kind] ?? m.forge}（{m.forge}）<div class="mono muted selectable">{m.url ?? m.path}</div></div>
+                              {/each}
+                              <div>{how(dp.target)} {#if other.checkout?.cloned}<Badge tone="ok">手元にあり</Badge>{:else}<Badge tone="warn">未取得</Badge>{/if}</div>
+                            {:else}
+                              ソース <span class="mono">{dp.target.repo}</span> の {how(dp.target)}
+                            {/if}
+                          </td>
+                          <td class="small mono">{dp.image ? `${dp.image.image} → ${dp.image.tags?.join(', ')}` : '—'}</td>
+                          <td class="small"><span class="mono">{dp.overlay}</span> {#if !dp.overlay_exists}<Badge tone="muted">ディレクトリなし</Badge>{/if}</td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+            </div>
+          </section>
+        {:else}
+          <div class="card"><div class="empty">システムがありません</div></div>
+        {/each}
+      {:else if tab === 'envs'}
+        <section class="card">
+          <div class="flush">
+            {#if d.environments.length}
+              <table>
+                <thead><tr><th>順</th><th>環境</th><th>本番</th><th>必要な承認</th><th>反映できるロール</th><th>反映するシステム</th></tr></thead>
+                <tbody>
+                  {#each d.environments as e, n (e.id)}
+                    <tr>
+                      <td class="num muted">{n + 1}</td>
+                      <td><span class="mono">{e.id}</span> {e.name ?? ''}{#if e.description}<div class="small muted">{e.description}</div>{/if}</td>
+                      <td>{#if e.production}<Badge tone="bad">本番</Badge>{:else}—{/if}</td>
+                      <td>{e.approvals ? `${e.approvals} 人` : 'なし'}</td>
+                      <td class="small">{e.publish_roles.join(', ') || '制限なし'}</td>
+                      <td class="small">{e.systems.join(', ') || '—'}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <div class="empty">環境はありません。このプロジェクトは環境へ反映せず、状態の観測と更新の提案だけに使います。</div>
+            {/if}
+          </div>
+        </section>
+      {:else if tab === 'conn'}
+        <section class="card">
+          <header><h2>git ホスティング</h2><span class="small muted">forges/&lt;ID&gt;.toml</span></header>
+          <div class="flush">
+            {#if d.connections.forges.length}
+              <table>
+                <thead><tr><th>ID</th><th>種類・場所</th><th>認証</th><th>できること</th><th>使っているリポジトリ</th></tr></thead>
+                <tbody>
+                  {#each d.connections.forges as f (f.id)}
+                    <tr>
+                      <td class="mono">{f.id}{#if f.description}<div class="small muted">{f.description}</div>{/if}</td>
+                      <td class="small">{forgeLabel[f.kind] ?? f.kind}<div class="mono muted">{f.base_url ?? f.api_url ?? f.region ?? ''}</div></td>
+                      <td class="small">{authLabel[f.auth_method] ?? f.auth_method ?? '—'}{#if f.cloud}<div class="muted">クラウド {f.cloud}</div>{/if}</td>
+                      <td class="small caps">
+                        {#each f.capabilities as c (c.capability)}<Badge tone={supportTone[c.support]} title={c.support}>{capLabel[c.capability] ?? c.capability}</Badge>{/each}
+                      </td>
+                      <td class="small">{#each f.used_by as u, n (n)}<div>{usedText(u)}</div>{:else}<Badge tone="warn">未使用</Badge>{/each}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <div class="empty">git ホスティングとの接続がありません</div>
+            {/if}
+          </div>
+        </section>
+        <section class="card">
+          <header><h2>イメージのレジストリ・Maven の置き場</h2><span class="small muted">registries/・channels/</span></header>
+          <div class="flush">
+            {#if d.connections.registries.length || d.connections.channels.length}
+              <table>
+                <thead><tr><th>ID</th><th>種類</th><th>URL</th><th>使っている成果物</th></tr></thead>
+                <tbody>
+                  {#each d.connections.registries as r (r.id)}
+                    <tr>
+                      <td class="mono">{r.id}{#if r.description}<div class="small muted">{r.description}</div>{/if}</td>
+                      <td class="small">レジストリ</td>
+                      <td class="mono small">{r.url}</td>
+                      <td class="small">{r.used_by.length ? `${r.used_by.length} 件（${[...new Set(r.used_by.map((u) => u.system))].join(', ')}）` : '未使用'}</td>
+                    </tr>
+                  {/each}
+                  {#each d.connections.channels as c (c.id)}
+                    <tr>
+                      <td class="mono">{c.id}{#if c.description}<div class="small muted">{c.description}</div>{/if}</td>
+                      <td class="small">Maven</td>
+                      <td class="mono small">{c.url}</td>
+                      <td class="small">{c.used_by.length ? `${c.used_by.length} 件（${[...new Set(c.used_by.map((u) => u.system))].join(', ')}）` : '未使用'}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <div class="empty">ありません（成果物を観測しないなら不要です）</div>
+            {/if}
+          </div>
+        </section>
+        <section class="card">
+          <header><h2>クラウド</h2><span class="small muted">clouds/&lt;ID&gt;.toml。git ホスティングの認証に使う</span></header>
+          <div class="flush">
+            {#if d.connections.clouds.length}
+              <table>
+                <thead><tr><th>ID</th><th>種類</th><th>説明</th><th>使っている接続</th></tr></thead>
+                <tbody>
+                  {#each d.connections.clouds as c (c.id)}
+                    <tr>
+                      <td class="mono">{c.id}</td>
+                      <td class="small">{c.kind === 'aws' ? 'AWS' : 'Azure'}</td>
+                      <td class="small">{c.description ?? ''}</td>
+                      <td class="small mono">{c.used_by.join(', ') || '未使用'}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <div class="empty">ありません（AWS・Entra ID の認証を使うときに設定します）</div>
+            {/if}
+          </div>
+        </section>
+      {:else if tab === 'roles'}
+        <section class="card">
+          <header><h2>ロールの割り当て</h2><span class="small muted">roles.toml</span></header>
+          <div class="flush">
+            {#if d.roles.assign.length}
+              <table>
+                <thead><tr><th>対象</th><th>ロール</th></tr></thead>
+                <tbody>
+                  {#each d.roles.assign as r, n (n)}
+                    <tr><td class="mono">{r.principal}</td><td>{#each r.roles as x (x)}<Badge tone="muted">{x}</Badge> {/each}</td></tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <div class="empty">割り当てがありません。ロールによる制限をしません（だれでも提案・承認・反映の操作を呼べます）。</div>
+            {/if}
+          </div>
+        </section>
+      {:else if tab === 'issues'}
+        <section class="card">
+          <div class="flush">
+            {#if d.issues.length}
+              <table>
+                <tbody>
+                  {#each d.issues as i, n (n)}
+                    <tr>
+                      <td class="nowrap"><Badge tone={i.level === 'error' ? 'bad' : 'warn'}>{i.level === 'error' ? '誤り' : '注意'}</Badge></td>
+                      <td class="mono small">{i.location}</td>
+                      <td>{i.message}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <div class="empty">設定の誤り・注意はありません</div>
+            {/if}
+          </div>
+        </section>
+      {/if}
+    {/snippet}
+  </Loader>
+</div>
+
+<style>
+  .grid2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+  h3 {
+    margin-bottom: 6px;
+    font-size: 13px;
+    color: var(--fg-2);
+  }
+  table.compact td,
+  table.compact th {
+    padding: 4px 8px;
+    vertical-align: top;
+  }
+  .num {
+    width: 2em;
+    text-align: right;
+  }
+  .nowrap {
+    white-space: nowrap;
+  }
+  .tree .app {
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .tree .app:last-child {
+    border-bottom: 0;
+  }
+  .tree ul {
+    margin: 4px 0;
+    padding-left: 20px;
+  }
+  .tree li {
+    margin: 3px 0;
+  }
+  .tree .section {
+    margin-top: 6px;
+    padding-left: 4px;
+  }
+  .caps :global(.badge) {
+    margin: 0 2px 2px 0;
+  }
+  .bad-text {
+    color: var(--bad);
+  }
+</style>

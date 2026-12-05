@@ -20,6 +20,7 @@
 | v0.10 | 2026-12-04 | M2（検査と更新の履歴）を実装し、結果を追記（12.7）。`inventory.check` / `inventory.diff` / `inventory.history`。日時ごとのスナップショットを全体の状態として保存する |
 | v0.11 | 2026-12-05 | M3（観測を中心にした GUI）を実装し、結果を追記（12.7）。状態・系列の詳細・検査・変化の画面。ナビゲーションを観測・更新・その他に分けた |
 | v0.12 | 2026-12-05 | M4（系列ごとの更新、既存の PR の取り込み、上流の版の検出）を実装し、結果を追記（12.7）。`change.propose` の `line`、`change.adopt`、`upstream` の `source`・`source_tag`・`track` |
+| v0.13 | 2026-12-05 | 管理の構造を見直した（[ADR-0013](adr/0013-systems-and-linkage.md)、[計画の立て直し](review/2026-12-05-plan-reset.md)）。App をシステムと呼び、`systems/<id>/system.toml` に置く。リポジトリは役割を持たず、ソース管理（`[[source]]`）とデプロイ管理（`deploy/<env>.toml` の `[git]`）の連携情報として書く。構成の画面（`project.structure`）を追加。12.7 以前の記述は当時の形式（`apps/`・`[[repo]]`・`[target]`）のまま残す |
 
 ---
 
@@ -85,27 +86,33 @@ Workspace（ローカル / runner ごと。登録したプロジェクトの一�
     ├── Cloud 接続（AWS アカウント / Azure テナント。複数可）
     ├── Policy / Playbook / Role 割り当て
     ├── Registry・Channel（成果物の置き場。コンテナレジストリ、Maven リポジトリ）
-    └── App（アプリ / システム。束ねる単位。複数）
-        ├── Repo（git リポジトリ。複数可。リモートを複数持てる）
-        ├── Line（系列 = Repo × ブランチ。版ごとのブランチ・版ごとのリポジトリ）
-        │   ├── Artifact（系列から出る成果物。CI が作ったものを観測する）
-        │   └── Release（観測から作る。git のタグ・コミット ↔ 成果物の版・digest）
-        └── Deployment（= Line × Environment。環境へ反映する場合だけ）
-            ├── 反映先（push 先のリモート / ブランチ / タグ）
-            ├── 設定 overlay
-            └── 現在のリリース
+    └── System（システム。管理の単位。複数）
+        ├── ソース管理（system.toml）
+        │   ├── Source（連携する git リポジトリ。複数可。リモートを複数持てる）
+        │   └── Line（系列 = Source × ブランチ。版ごとのブランチ・版ごとのリポジトリ）
+        │       ├── Artifact（系列から出る成果物。CI が作ったものを観測する）
+        │       └── Release（観測から作る。git のタグ・コミット ↔ 成果物の版・digest）
+        └── デプロイ管理（deploy/<env>.toml。環境へ反映する場合だけ）
+            └── Deployment（= Line × Environment）
+                ├── 反映先（[git]: ソースのリポジトリか、別のリポジトリ。ブランチ / タグ / PR）
+                ├── イメージ（[image]）
+                ├── 設定 overlay
+                └── 現在のリリース
 ```
+
+リポジトリは管理の単位ではなく、ソース管理・デプロイ管理の**連携情報**として書く（[ADR-0013](adr/0013-systems-and-linkage.md)）。
+管理の枠組み（プロジェクト → システム → 環境）を先に決め、そこへ必要な連携を設定する。
 
 | 概念 | 説明 |
 |---|---|
 | Workspace | ツールを使う場所ごとの設定。登録したプロジェクトとそのローカル clone の場所、使う認証情報の参照を持つ。プロジェクトをまたぐ状態は持たない |
 | Project | 管理の単位であり、権限・認証情報・監査の境界。**1 プロジェクト = 1 管理リポジトリ**（[ADR-0007](adr/0007-project-hierarchy.md)）。プロジェクトごとに別の git ホスティング・別のクラウドアカウントを使ってよい |
 | Environment | プロジェクト共通の環境定義（名前、順序、承認ポリシー、使う Forge / Cloud 接続）。環境へ反映しないプロジェクト（OSS の配布物など）では無くてよい |
-| App | アプリ / システム。1 つ以上の Repo と成果物を持つ。どの環境に存在するかを選べる（全環境に存在する必要はない） |
-| Repo | git リポジトリ。役割（source / deploy）と、1 つ以上のリモート（Forge 接続 + パス）を持つ |
-| Line | 系列（バージョンの系統）= Repo × ブランチ。状態（active / maintained / dev / eol）、版の形、リリースタグの形、更新の設定（JDK など）、上流の版、成果物を持つ。書かなければ source リポジトリごとに 1 つ（[ADR-0012](adr/0012-lines-and-observed-artifacts.md)） |
+| System | システム（設定の上の名前。コードの型は `App`）。ソース管理とデプロイ管理を持つ。どの環境に存在するかを選べる（全環境に存在する必要はない） |
+| Source | ソース管理で連携する git リポジトリ（`[[source]]`）。1 つ以上のリモート（Forge 接続 + パス）を持つ。観測・スキャン・更新の提案の対象 |
+| Line | 系列（バージョンの系統）= Source × ブランチ。状態（active / maintained / dev / eol）、版の形、リリースタグの形、更新の設定（JDK など）、上流の版、成果物を持つ。書かなければソースのリポジトリごとに 1 つ（[ADR-0012](adr/0012-lines-and-observed-artifacts.md)） |
 | Artifact | 系列から出る成果物（Maven の座標、イメージのリポジトリとタグの形）。CI が作ったものを観測して git に紐づける |
-| Deployment | Line × Environment。反映先・設定 overlay・現在のリリースを持つ |
+| Deployment | Line × Environment（デプロイ管理）。反映先（ソースのリポジトリか、別のリポジトリとの連携）・イメージ・設定 overlay・現在のリリースを持つ |
 | Release | 「Repo × コミット（git タグ）」「成果物（版・digest 等）」「SBOM」「設定ハッシュ」の組。不変。観測から作る |
 | Finding | 検出事項（脆弱性、更新候補、EOL、悪意あるパッケージ、シークレット漏えい、環境ドリフト） |
 | ChangeRequest | Finding に対する変更。状態遷移を持つ作業単位 |
@@ -113,7 +120,7 @@ Workspace（ローカル / runner ごと。登録したプロジェクトの一�
 | Actor | 操作主体。`human` / `agent` / `ci` の種別と、プロジェクトごとのロールを持つ |
 | LedgerEntry | 更新履歴の 1 件。追記のみ、ハッシュチェーンで連結 |
 
-識別子はプロジェクト内で一意にし、外部からは `<project>/<app>/<env>` の形で参照する（例: `billing/web-api/prod`）。
+識別子はプロジェクト内で一意にし、外部からは `<project>/<system>/<env>` の形で参照する（例: `billing/web-api/prod`）。
 
 ### 3.2 ChangeRequest の状態遷移
 
@@ -145,7 +152,7 @@ Workspace（ローカル / runner ごと。登録したプロジェクトの一�
 
 - 遷移はすべて `dm-core` のみが行う。GUI / CLI / MCP は遷移を「要求」するだけ。
 - 遷移ごとにポリシー評価を行い、結果（許可 / 拒否と理由）を監査ログに残す。
-- ChangeRequest は 1 つの App に属する。複数 App にまたがる対応（共通ライブラリの脆弱性など）は、親の ChangeRequest でまとめて追跡する。
+- ChangeRequest は 1 つのシステムに属する。複数のシステムにまたがる対応（共通ライブラリの脆弱性など）は、親の ChangeRequest でまとめて追跡する。
 
 ### 3.3 Playbook
 
@@ -290,15 +297,15 @@ deploy-manager/
   roles.toml                           ロールの割り当て（プロジェクト内）
   playbooks/*.toml                     手順
   policies/*.toml                      ゲートの条件
-  apps/<app>/app.toml                  リポジトリ、系列と成果物、存在する環境
-  apps/<app>/deploy/<env>.toml         Deployment（反映先、使う overlay）
-  apps/<app>/config/base/              共通設定
-  apps/<app>/config/overlays/<env>/    環境ごとの上書き
-  apps/<app>/config.schema.toml        設定キーの属性
-  apps/<app>/releases/<release-id>.toml リリースの組
-  apps/<app>/sbom/<release-id>.cdx.json SBOM
-  apps/<app>/vex/*.json                影響なしの判断（OpenVEX / CycloneDX VEX）
-  apps/<app>/ledger.jsonl              更新履歴（追記のみ、ハッシュチェーン）
+  systems/<id>/system.toml             ソース管理（[[source]]、系列と成果物、イメージ）と、存在する環境
+  systems/<id>/deploy/<env>.toml       デプロイ管理（反映先 [git] / [image]、使う overlay）
+  systems/<id>/config/base/            共通設定
+  systems/<id>/config/overlays/<env>/  環境ごとの上書き
+  systems/<id>/config.schema.toml      設定キーの属性
+  systems/<id>/releases/<release-id>.toml リリースの組
+  systems/<id>/sbom/<release-id>.cdx.json SBOM
+  systems/<id>/vex/*.json              影響なしの判断（OpenVEX / CycloneDX VEX）
+  systems/<id>/ledger.jsonl            更新履歴（追記のみ、ハッシュチェーン）
   approvals/<change-id>/*.toml         ツール独自の承認記録（署名付き。9.3）
 ```
 
@@ -330,38 +337,45 @@ auth = { method = "sigv4", cloud = "aws-prod", role = "dm-publisher" }
 ```
 
 ```toml
-# apps/web-api/app.toml
+# systems/web-api/system.toml（ソース管理）
 name = "web-api"
 envs = ["dev", "test", "stage", "prod"]
 
-[[repo]]
+[[source]]
 id = "api"
-role = "source"                          # CI 側（開発の正）
 updater = "maven"
 remotes = [
   { name = "origin", forge = "azdo-main", path = "project-x/_git/web-api", primary = true },
 ]
+```
 
-[[repo]]
-id = "api-delivery"
-role = "deploy"                          # CD 側（パイプラインが監視する）
-remotes = [
-  { name = "aws", forge = "codecommit-tokyo", path = "web-api-delivery" },
-]
+```toml
+# systems/web-api/deploy/stage.toml（デプロイ管理。CD 用の別のリポジトリへ反映する）
+[git]
+forge = "codecommit-tokyo"
+path = "web-api-delivery"
+mode = "branch"
+branch = "env/stage"
+
+# systems/batch/deploy/dev.toml（ソースと同じリポジトリの環境ブランチへ反映する）
+[git]
+source = "batch"
+mode = "branch"
+branch = "release/dev"
 ```
 
 系列（版ごとのブランチ）と、そこから出る成果物の例（[ADR-0012](adr/0012-lines-and-observed-artifacts.md)。全体は `examples/projects/tamacat`）:
 
 ```toml
-# apps/httpd/app.toml
-[[repo]]
+# systems/httpd/system.toml
+[[source]]
 id = "httpd"
 updater = "maven"
 remotes = [{ name = "origin", forge = "github", path = "tamacat/tamacat-httpd", primary = true }]
 
 [[line]]
 id = "1.7"
-repo = "httpd"
+source = "httpd"
 branch = "v1.7"
 status = "active"                        # active | maintained | dev | eol
 versions = "1.7.*"                       # 成果物の版・タグをこの系列に振り分ける
@@ -383,19 +397,19 @@ tags = ["{version}", "1.7", "latest"]   # {version} {date} {upstream.<name>}。�
 ```
 
 - 版ごとに別リポジトリの場合は、リポジトリごとに系列を書く。上流の版（取り込んでいる Zabbix など）は `upstream = [{ name = "zabbix", path = "sources/zabbix-{version}" }]`（または `file` + `key`）で読む。
-- 環境へ反映する App で系列が複数あるときは、`deploy/<env>.toml` の `line` でどの系列を出すかを選ぶ。
+- 環境へ反映するシステムで系列が複数あるときは、`deploy/<env>.toml` の `line` でどの系列を出すかを選ぶ。
 - 1 つのリポジトリが複数のリモートを持てる（例: 開発は Azure Repos、CD 用に CodeCommit へミラー）。`primary` のリモートを正とし、他との差（未反映コミット）を検出する。
-- Repo の `role`:
-  - `source`: 開発のリポジトリ。更新の提案（ブランチ、PR）はここに対して行う
-  - `deploy`: CD が監視するリポジトリ（または同一リポジトリの特定ブランチ / タグ）。反映（publish）はここへの push
-- 同じプロジェクト内で、App ごと・環境ごとに異なるホスティングを使ってよい。
+- リポジトリに役割は書かない。どこに書いたかで使い方が決まる（[ADR-0013](adr/0013-systems-and-linkage.md)）:
+  - ソース管理（`[[source]]`）: 開発のリポジトリ。観測・スキャン・更新の提案（ブランチ、PR）はここに対して行う
+  - デプロイ管理（`deploy/<env>.toml` の `[git]`）: 反映（publish）の push 先。`source = "<id>"` でソースのリポジトリ（の環境ブランチ / タグ）、`forge` + `path`（+ `url`）で CD が監視する別のリポジトリ。同じ `forge` + `path` を書いた環境は 1 つのリポジトリとして扱う
+- 同じプロジェクト内で、システムごと・環境ごとに異なるホスティングを使ってよい。
 
 ### 5.3 環境依存設定と差分
 
 設定キーにスキーマで属性を付け、差分を 3 つのビューで見せる。
 
 ```toml
-# apps/web-api/config.schema.toml
+# systems/web-api/config.schema.toml
 [keys."db.url"]
 env_specific = true          # 環境ごとに違って当然
 [keys."db.password"]
@@ -410,7 +424,7 @@ must_equal = ["stage", "prod"]   # stage と prod で一致すべき
 | 正規化差分 | `env_specific` と `secret` を除外した差分 | **意図しない環境差（ドリフト）の検出** |
 | 昇格差分 | stage → prod で変わるもの（コミット、設定、依存、SBOM の差） | 本番向け反映前のレビュー |
 
-- 差分は同じ App の環境間で取る。プロジェクトをまたいだ比較は、同じ構成のアプリを複数プロジェクトで運用する場合に限り、読み取り専用の機能として後で検討する。
+- 差分は同じシステムの環境間で取る。プロジェクトをまたいだ比較は、同じ構成のアプリを複数プロジェクトで運用する場合に限り、読み取り専用の機能として後で検討する。
 
 ### 5.4 シークレット
 
@@ -428,10 +442,10 @@ must_equal = ["stage", "prod"]   # stage と prod で一致すべき
 
 | 反映の方式 | 内容 |
 |---|---|
-| ブランチへの push | `deploy` リポジトリの環境ブランチ（例: `env/stage`）へ fast-forward で push。force push は禁止 |
+| ブランチへの push | 反映先のリポジトリの環境ブランチ（例: `env/stage`）へ fast-forward で push。force push は禁止 |
 | タグの push | リリースタグ（例: `web-api/2026.12.03-1`）を作成して push。タグは署名付きを推奨 |
 | PR 経由 | `dm/<CR>/<env>` ブランチを push して反映先ブランチへの PR を作成し、ホスティング側のマージで反映（ブランチ保護を使う場合）。マージを確認したら `verified` |
-| ミラー | `source` の特定コミットを、別ホスティングの `deploy` リポジトリへそのまま push |
+| ミラー | ソースの特定コミットを、別ホスティングの反映先のリポジトリへそのまま push |
 | イメージ | 検証でビルドしたイメージ（digest）をレジストリへ送り、環境のタグを付ける。次の環境では同じ digest にタグを付けるだけ（[ADR-0011](adr/0011-container-images.md)）。git の反映先と併用でき、その場合はイメージを先に反映する |
 
 - push の前に、反映するコミットがリリースの組と一致することを検証する。
@@ -443,7 +457,7 @@ must_equal = ["stage", "prod"]   # stage と prod で一致すべき
 - リリースごとに CycloneDX の SBOM を保存する。
 - 保存済みの SBOM を定期的に software-update-checker-cli でチェックし、**新しく公開された脆弱性を既存リリースについても検出**する。
 - 対応しない判断（影響なし・到達しない等）は VEX として記録し、次回以降の検出から除く（CLI の `--ignore` に渡す）。
-- 台帳 `apps/<app>/ledger.jsonl` の 1 件:
+- 台帳 `systems/<id>/ledger.jsonl` の 1 件（記録の上のキーは、ハッシュの対象なので `app` のまま。[ADR-0013](adr/0013-systems-and-linkage.md)）:
 
 ```json
 {"seq":42,"prev":"sha256:…","at":"2026-12-03T01:23:45Z",
@@ -513,7 +527,7 @@ must_equal = ["stage", "prod"]   # stage と prod で一致すべき
 
 | 機能 | 内容 |
 |---|---|
-| リポジトリ一覧 | プロジェクト / App ごとのリポジトリ、リモート、ブランチ、未反映コミット、環境ごとの反映済みコミット |
+| リポジトリ一覧 | プロジェクト / システムごとのリポジトリ、リモート、ブランチ、未反映コミット、環境ごとの反映済みコミット |
 | リモート間の差 | 同じリポジトリの複数リモート（ミラー）の差 |
 | コミット履歴 | 作成者、署名検証、関連 ChangeRequest / CVE |
 | 変更差分 | コミット間、ブランチ間、**リリース間**（複数リポジトリをまとめて） |
@@ -599,7 +613,7 @@ apply    → ブランチ作成、コミット、（設定により）push と P
 
 - 承認の正は **ChangeRequest ごとの承認記録**。次のいずれか（ポリシーで指定）で満たす。
   1. ホスティングの PR 承認（`approval_read` を持つアダプタ）。承認者・日時・PR の URL を根拠として記録
-  2. ツール独自の承認記録: 承認者が GUI / CLI で承認すると、`apps/<app>/approvals/<change-id>/<approver>.toml` を **署名付きコミット**（SSH / GPG 署名）で管理リポジトリに追加する。`generic` を含むすべてのホスティングで使える
+  2. ツール独自の承認記録: 承認者が GUI / CLI で承認すると、`systems/<id>/approvals/<change-id>/<approver>.toml` を **署名付きコミット**（SSH / GPG 署名）で管理リポジトリに追加する。`generic` を含むすべてのホスティングで使える
 - 本番向けのゲートでは、承認者が人であること、必要数を満たすこと、提案者と承認者が別人であることを `dm-core` が検証する。
 - 管理リポジトリのブランチ保護が使えるホスティングでは、併用して改ざんを防ぐ。
 
@@ -631,7 +645,7 @@ apply    → ブランチ作成、コミット、（設定により）push と P
 | 項目 | 目標 |
 |---|---|
 | 対応 OS | Windows / macOS / Linux（GUI と CLI）、runner は Linux コンテナ |
-| 規模 | 1 Workspace あたり数十プロジェクト、1 プロジェクトあたり数十 App、App あたり数個の環境 |
+| 規模 | 1 Workspace あたり数十プロジェクト、1 プロジェクトあたり数十システム、システムあたり数個の環境 |
 | オフライン | キャッシュと保存済み SBOM で参照系は動く。外部通信を遮断できる |
 | 監査 | 全操作をハッシュチェーン付きの台帳と監査ログに記録。改ざん検知コマンドを提供 |
 | 外部サービスへの配慮 | software-update-checker の流量制御に従う。ホスティング API も同様に流量制御する |

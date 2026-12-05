@@ -1,4 +1,0 @@
-[target]
-repo = "web"
-mode = "branch"
-branch = "deploy/prod"

@@ -19,7 +19,7 @@
     }
   }
 
-  const where = (f) => (f.line != null ? `${f.app} / ${f.line}` : `${f.app}（${f.repo}）`);
+  const where = (f) => (f.line != null ? `${f.system} / ${f.line}` : `${f.system}（${f.repo}）`);
   const basisText = { release_tag: 'タグ', label: 'ラベル', time: '作成日時', version: '版' };
 
   function artState(a) {
@@ -42,16 +42,16 @@
           <div class="muted small">{d ? `${time(d.collected_at)} に収集した状態を検査（外部には問い合わせません）` : 'まだ収集していません'}</div>
         </div>
         {#if d}
-          <select bind:value={app} aria-label="App">
-            <option value="">すべての App</option>
-            {#each [...new Set(d.links.map((l) => l.app))] as a (a)}<option value={a}>{a}</option>{/each}
+          <select bind:value={app} aria-label="システム">
+            <option value="">すべてのシステム</option>
+            {#each [...new Set(d.links.map((l) => l.system))] as a (a)}<option value={a}>{a}</option>{/each}
           </select>
         {/if}
       </header>
       {#if !d}
         <div class="card"><div class="empty">「状態」で収集すると、検査の結果がここに出ます</div></div>
       {:else}
-        {@const fs = d.findings.filter((f) => !app || f.app === app)}
+        {@const fs = d.findings.filter((f) => !app || f.system === app)}
         <Tabs
           tabs={[
             { id: 'all', label: 'すべての指摘', count: fs.length },
@@ -67,11 +67,11 @@
             <header><h2>リリース・コミットと成果物</h2><span class="small muted">根拠: タグ（git のリリースタグ）/ ラベル（revision）/ 作成日時（HEAD より後か）</span></header>
             <div class="flush">
               <table>
-                <thead><tr><th>App / 系列</th><th>元</th><th>成果物</th></tr></thead>
+                <thead><tr><th>システム / 系列</th><th>元</th><th>成果物</th></tr></thead>
                 <tbody>
-                  {#each d.links.filter((l) => (!app || l.app === app) && l.artifacts?.length) as l (`${l.app}/${l.line}`)}
-                    <tr class="clickable" onclick={() => go('line', { app: l.app, line: l.line })}>
-                      <td class="nowrap"><strong>{l.app} / {l.line}</strong> <Badge tone={lineStatusTone[l.status]}>{lineStatusLabel[l.status] ?? l.status}</Badge></td>
+                  {#each d.links.filter((l) => (!app || l.system === app) && l.artifacts?.length) as l (`${l.system}/${l.line}`)}
+                    <tr class="clickable" onclick={() => go('line', { app: l.system, line: l.line })}>
+                      <td class="nowrap"><strong>{l.system} / {l.line}</strong> <Badge tone={lineStatusTone[l.status]}>{lineStatusLabel[l.status] ?? l.status}</Badge></td>
                       <td class="small">
                         {#if l.release}<span class="mono">{l.release.tag}</span> <span class="mono muted">{l.release.commit?.slice(0, 8)}</span>
                         {:else}HEAD <span class="mono">{l.head?.slice(0, 8)}</span>{/if}
@@ -103,7 +103,7 @@
                   <thead><tr><th>重さ</th><th>場所</th><th>内容</th></tr></thead>
                   <tbody>
                     {#each shown as f, n (n)}
-                      <tr class:clickable={f.line != null} onclick={() => f.line != null && go('line', { app: f.app, line: f.line })}>
+                      <tr class:clickable={f.line != null} onclick={() => f.line != null && go('line', { app: f.system, line: f.line })}>
                         <td class="nowrap"><Badge tone={severityTone[f.severity]}>{severityText[f.severity]}</Badge></td>
                         <td class="nowrap small">{where(f)}{#if f.artifact} <span class="muted">{f.artifact}</span>{/if}</td>
                         <td class="selectable">{f.message} <span class="code muted small">{f.code}</span></td>

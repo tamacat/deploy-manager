@@ -11,7 +11,7 @@
   let view = $state('normalized');
   let hideSame = $state(true);
 
-  call('app.list').then((list) => {
+  call('system.list').then((list) => {
     apps = list;
     pick(list[0]?.id ?? '');
   });
@@ -24,7 +24,7 @@
   }
 
   const envs = $derived(apps.find((a) => a.id === app)?.envs ?? []);
-  const load = () => call('diff.env', { app, from, to, view });
+  const load = () => call('diff.env', { system: app, from, to, view });
   const tone = { added: 'ok', removed: 'bad', changed: 'warn', same: 'muted' };
 </script>
 
@@ -32,7 +32,7 @@
   <header class="row spread wrap">
     <h1>環境差分</h1>
     <div class="row wrap">
-      <select value={app} onchange={(e) => pick(e.currentTarget.value)} aria-label="App">
+      <select value={app} onchange={(e) => pick(e.currentTarget.value)} aria-label="システム">
         {#each apps as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
       </select>
       <select bind:value={from} aria-label="比較元">

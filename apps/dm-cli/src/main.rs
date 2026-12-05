@@ -322,11 +322,12 @@ mod tests {
         assert_eq!(input, serde_json::json!({ "project": "billing", "kind": "vulnerability", "limit": 5 }));
 
         let Parsed::Run { input, .. } =
-            parse(args("diff env -p billing --app web-api --from stage --to=prod")).unwrap()
+            parse(args("diff env -p billing --system web-api --from stage --to=prod")).unwrap()
         else {
             panic!()
         };
         assert_eq!(input["to"], "prod");
+        assert_eq!(input["system"], "web-api");
         assert_eq!(input["project"], "billing");
 
         let Parsed::Run { input, .. } = parse(args("project init --id x --path y --no-register")).unwrap() else {

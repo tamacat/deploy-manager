@@ -29,7 +29,7 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "project.show",
-            summary: "プロジェクトの詳細（環境、git ホスティング接続、App、検証結果）",
+            summary: "プロジェクトの詳細（環境、git ホスティング接続、システム、検証結果）",
             access: Access::Read,
             ai: true,
             input: || object(vec![schema::project()]),
@@ -64,19 +64,19 @@ pub fn all() -> Vec<Op> {
             handler: project_init,
         },
         Op {
-            name: "app.list",
-            summary: "プロジェクトの App（アプリ / システム）の一覧",
+            name: "system.list",
+            summary: "プロジェクトのシステムの一覧",
             access: Access::Read,
             ai: true,
             input: || object(vec![schema::project()]),
             handler: app_list,
         },
         Op {
-            name: "app.show",
-            summary: "App の詳細（リポジトリ、環境ごとの反映先、設定キーの属性）",
+            name: "system.show",
+            summary: "システムの詳細（リポジトリ、環境ごとの反映先、設定キーの属性）",
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("app", "App ID", true)]),
+            input: || object(vec![schema::project(), string("system", "システム ID", true)]),
             handler: app_show,
         },
         Op {
@@ -84,15 +84,15 @@ pub fn all() -> Vec<Op> {
             summary: "系列（バージョンの系統 = リポジトリ × ブランチ）の一覧と、系列から出る成果物",
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("app", "App ID（省略時は全 App）", false)]),
+            input: || object(vec![schema::project(), string("system", "システム ID（省略時は全システム）", false)]),
             handler: line_list,
         },
         Op {
             name: "env.list",
-            summary: "環境の一覧（App を指定すると、その App の環境ごとの反映先）",
+            summary: "環境の一覧（システムを指定すると、そのシステムの環境ごとの反映先）",
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("app", "App ID", false)]),
+            input: || object(vec![schema::project(), string("system", "システム ID", false)]),
             handler: env_list,
         },
         Op {
@@ -100,7 +100,7 @@ pub fn all() -> Vec<Op> {
             summary: "リポジトリの一覧（リモート URL、git ホスティングの capability、作業コピーの状態）",
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("app", "App ID（省略時は全 App）", false)]),
+            input: || object(vec![schema::project(), string("system", "システム ID（省略時は全システム）", false)]),
             handler: repo_list,
         },
         Op {
@@ -111,7 +111,7 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID（省略時は全 App）", false),
+                    string("system", "システム ID（省略時は全システム）", false),
                     string("repo", "リポジトリ ID（app と一緒に指定）", false),
                 ])
             },
@@ -125,7 +125,7 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID", true),
+                    string("system", "システム ID", true),
                     string("repo", "リポジトリ ID", true),
                     string("rev", "ブランチ・タグ・コミット（省略時は HEAD）", false),
                     integer("limit", "件数（既定 20）", 1, 1000),
@@ -138,7 +138,7 @@ pub fn all() -> Vec<Op> {
             summary: "依存をスキャンする（software-update-checker-cli）。結果は保存され finding.list で参照できる",
             access: Access::LocalWrite,
             ai: true,
-            input: || object(vec![schema::project(), string("app", "App ID（省略時は全 App）", false)]),
+            input: || object(vec![schema::project(), string("system", "システム ID（省略時は全システム）", false)]),
             handler: scan_run,
         },
         Op {
@@ -149,7 +149,7 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID（省略時は全 App）", false),
+                    string("system", "システム ID（省略時は全システム）", false),
                     enumeration(
                         "kind",
                         "種類",
@@ -183,7 +183,9 @@ pub fn all() -> Vec<Op> {
             summary: "環境の設定（base + overlay を重ねた結果。シークレットは伏せる）",
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("app", "App ID", true), string("env", "環境", true)]),
+            input: || {
+                object(vec![schema::project(), string("system", "システム ID", true), string("env", "環境", true)])
+            },
             handler: config_show,
         },
         Op {
@@ -194,7 +196,7 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID", true),
+                    string("system", "システム ID", true),
                     string("from", "比較元の環境", true),
                     string("to", "比較先の環境", true),
                     enumeration("view", "ビュー（既定: normalized）", &["raw", "normalized"], false),
@@ -207,7 +209,7 @@ pub fn all() -> Vec<Op> {
             summary: "設定の検査（must_equal の不一致、シークレットの平文）",
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("app", "App ID（省略時は全 App）", false)]),
+            input: || object(vec![schema::project(), string("system", "システム ID（省略時は全システム）", false)]),
             handler: config_check,
         },
         Op {
@@ -236,7 +238,7 @@ pub(crate) fn load(ctx: &Context, input: &Value) -> Result<Project> {
 }
 
 fn target_apps<'a>(project: &'a Project, input: &Value) -> Result<Vec<&'a App>> {
-    match opt(input, "app") {
+    match opt(input, "system") {
         Some(id) => Ok(vec![project.app(id)?]),
         None => Ok(project.apps.iter().collect()),
     }
@@ -291,7 +293,7 @@ fn project_list(ctx: &Context, _: &Value) -> Result<Value> {
                 "name": p.def.name,
                 "path": p.root.display().to_string(),
                 "environments": p.envs.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
-                "apps": p.apps.iter().map(|a| a.id.clone()).collect::<Vec<_>>(),
+                "systems": p.apps.iter().map(|a| a.id.clone()).collect::<Vec<_>>(),
                 "errors": p.issues.iter().filter(|i| i.level == "error").count(),
                 "warnings": p.issues.iter().filter(|i| i.level == "warning").count(),
             }),
@@ -328,7 +330,7 @@ fn project_show(ctx: &Context, input: &Value) -> Result<Value> {
             "capabilities": to_value(&dm_forge::capabilities(f.kind)),
         })).collect::<Vec<_>>(),
         "clouds": p.clouds.iter().map(|(id, c)| json!({ "id": id, "kind": to_value(&c.kind), "description": c.description })).collect::<Vec<_>>(),
-        "apps": p.apps.iter().map(|a| json!({
+        "systems": p.apps.iter().map(|a| json!({
             "id": a.id,
             "name": a.def.name,
             "envs": a.envs,
@@ -408,8 +410,14 @@ fn project_init(ctx: &Context, input: &Value) -> Result<Value> {
         "# git ホスティング接続\n\n`<forge-id>.toml` を置く。例:\n\n```toml\nkind = \"azure-devops\"   # github | gitlab | azure-devops | codecommit | bitbucket | gitea | generic\nbase_url = \"https://dev.azure.com/example-org\"\nauth = { method = \"entra\" }\n```\n".into(),
     )?;
     write(
-        "apps/README.md",
-        "# App（アプリ / システム）\n\n`<app>/app.toml`、`<app>/deploy/<env>.toml`、`<app>/config/base/`、`<app>/config/overlays/<env>/`、`<app>/config.schema.toml` を置く。\n".into(),
+        "systems/README.md",
+        "# システム（管理の単位）
+
+- `<system>/system.toml` … ソース管理の連携（`[[source]]`）、系列（`[[line]]`）、成果物
+- `<system>/deploy/<env>.toml` … 環境ごとのデプロイ管理の連携（`[git]`、`[image]`）
+- `<system>/config/base/`、`<system>/config/overlays/<env>/`、`<system>/config.schema.toml` … 環境ごとの設定
+"
+        .into(),
     )?;
     write(
         "roles.toml",
@@ -466,7 +474,7 @@ fn app_list(ctx: &Context, input: &Value) -> Result<Value> {
     ))
 }
 
-fn deploy_json(a: &App, env: &str) -> Value {
+pub(crate) fn deploy_json(a: &App, env: &str) -> Value {
     match a.deploys.get(env) {
         None => {
             json!({ "env": env, "target": null, "overlay": env, "overlay_exists": a.config_overlay_dir(env).is_dir() })
@@ -485,8 +493,8 @@ fn deploy_json(a: &App, env: &str) -> Value {
 
 fn app_show(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let a = p.app(req(input, "app")?)?;
-    let prefix = format!("apps/{}", a.id);
+    let a = p.app(req(input, "system")?)?;
+    let prefix = format!("systems/{}", a.id);
     Ok(json!({
         "id": a.id,
         "name": a.def.name,
@@ -501,9 +509,9 @@ fn app_show(ctx: &Context, input: &Value) -> Result<Value> {
     }))
 }
 
-fn line_json(a: &App, l: &dm_core::model::LineDef) -> Value {
+pub(crate) fn line_json(a: &App, l: &dm_core::model::LineDef) -> Value {
     json!({
-        "app": a.id,
+        "system": a.id,
         "id": l.id,
         "name": l.name,
         "description": l.description,
@@ -524,7 +532,7 @@ fn line_json(a: &App, l: &dm_core::model::LineDef) -> Value {
 
 fn line_list(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let only = opt(input, "app");
+    let only = opt(input, "system");
     if let Some(id) = only {
         p.app(id)?;
     }
@@ -539,7 +547,7 @@ fn line_list(ctx: &Context, input: &Value) -> Result<Value> {
 
 fn env_list(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let app = opt(input, "app").map(|id| p.app(id)).transpose()?;
+    let app = opt(input, "system").map(|id| p.app(id)).transpose()?;
     Ok(Value::Array(
         p.envs
             .iter()
@@ -607,7 +615,7 @@ fn repo_list(ctx: &Context, input: &Value) -> Result<Value> {
                 })
                 .collect();
             out.push(json!({
-                "app": a.id,
+                "system": a.id,
                 "repo": r.id,
                 "role": to_value(&r.role),
                 "branch": r.branch,
@@ -629,7 +637,7 @@ fn repo_list(ctx: &Context, input: &Value) -> Result<Value> {
 fn repo_sync(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let only_repo = opt(input, "repo");
-    if only_repo.is_some() && opt(input, "app").is_none() {
+    if only_repo.is_some() && opt(input, "system").is_none() {
         return Err(Error::invalid("repo を指定するときは app も指定してください"));
     }
     let tool = git_tool(ctx);
@@ -637,7 +645,7 @@ fn repo_sync(ctx: &Context, input: &Value) -> Result<Value> {
     for a in target_apps(&p, input)? {
         for r in a.def.repos.iter().filter(|r| only_repo.is_none_or(|id| id == r.id)) {
             let checkout = ctx.ws.checkout(p.id(), &a.id, &r.id)?;
-            let mut v = json!({ "app": a.id, "repo": r.id, "path": checkout.path.display().to_string() });
+            let mut v = json!({ "system": a.id, "repo": r.id, "path": checkout.path.display().to_string() });
             if !checkout.managed {
                 v["action"] = json!("skipped");
                 v["message"] = json!("local_repos で指定した作業コピーは変更しません");
@@ -672,9 +680,10 @@ fn repo_sync(ctx: &Context, input: &Value) -> Result<Value> {
 
 fn repo_log(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let a = p.app(req(input, "app")?)?;
+    let a = p.app(req(input, "system")?)?;
     let repo_id = req(input, "repo")?;
-    a.repo(repo_id).ok_or_else(|| Error::not_found(format!("App {} にリポジトリ {repo_id} はありません", a.id)))?;
+    a.repo(repo_id)
+        .ok_or_else(|| Error::not_found(format!("システム {} にリポジトリ {repo_id} はありません", a.id)))?;
     let checkout = ctx.ws.checkout(p.id(), &a.id, repo_id)?;
     let tool = git_tool(ctx);
     if !dm_git::is_work_tree(&tool, &checkout.path) {
@@ -703,7 +712,7 @@ fn scan_run(ctx: &Context, input: &Value) -> Result<Value> {
     for a in target_apps(&p, input)? {
         let s = dm_scan::scan_app(&ctx.ws, &p, a)?;
         out.push(json!({
-            "app": a.id,
+            "system": a.id,
             "scanned_at": s.scanned_at,
             "tool": s.tool,
             "tool_verified": s.tool_verified,
@@ -720,7 +729,7 @@ fn scan_run(ctx: &Context, input: &Value) -> Result<Value> {
 fn finding_brief(f: &Finding) -> Value {
     json!({
         "id": f.id,
-        "app": f.app,
+        "system": f.app,
         "repo": f.repo,
         "source": f.source,
         "kind": f.kind,
@@ -758,7 +767,7 @@ fn finding_list(ctx: &Context, input: &Value) -> Result<Value> {
                         )
                     })
                     .collect();
-                scanned.push(json!({ "app": a.id, "scanned_at": s.scanned_at, "tool": s.tool, "errors": errors }));
+                scanned.push(json!({ "system": a.id, "scanned_at": s.scanned_at, "tool": s.tool, "errors": errors }));
                 all.extend(s.findings);
             }
         }
@@ -802,11 +811,11 @@ fn finding_summary(ctx: &Context, _: &Value) -> Result<Value> {
         let mut apps = Vec::new();
         for a in &p.apps {
             match dm_scan::load_app_scan(&ctx.ws, p.id(), &a.id)? {
-                None => apps.push(json!({ "app": a.id, "scanned_at": null })),
+                None => apps.push(json!({ "system": a.id, "scanned_at": null })),
                 Some(s) => {
                     let top = s.findings.first().map(|f| f.title.clone());
                     apps.push(json!({
-                        "app": a.id,
+                        "system": a.id,
                         "scanned_at": s.scanned_at,
                         "findings": s.findings.len(),
                         "by_kind": count_by(&s.findings, |f| f.kind.as_str()),
@@ -817,7 +826,7 @@ fn finding_summary(ctx: &Context, _: &Value) -> Result<Value> {
                 }
             }
         }
-        out.push(json!({ "project": p.id(), "apps": apps }));
+        out.push(json!({ "project": p.id(), "systems": apps }));
     }
     Ok(Value::Array(out))
 }
@@ -826,16 +835,16 @@ fn finding_summary(ctx: &Context, _: &Value) -> Result<Value> {
 
 fn config_show(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let a = p.app(req(input, "app")?)?;
+    let a = p.app(req(input, "system")?)?;
     let env = req(input, "env")?;
     p.env(env)?;
     let (entries, warnings) = dm_config::show(a, env)?;
-    Ok(json!({ "app": a.id, "env": env, "entries": entries, "warnings": warnings }))
+    Ok(json!({ "system": a.id, "env": env, "entries": entries, "warnings": warnings }))
 }
 
 fn diff_env(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let a = p.app(req(input, "app")?)?;
+    let a = p.app(req(input, "system")?)?;
     let view =
         dm_config::View::parse(opt(input, "view").unwrap_or("normalized")).unwrap_or(dm_config::View::Normalized);
     Ok(to_value(&dm_config::diff(a, req(input, "from")?, req(input, "to")?, view)?))
@@ -845,7 +854,7 @@ fn config_check(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let mut out = Vec::new();
     for a in target_apps(&p, input)? {
-        out.push(json!({ "app": a.id, "issues": dm_config::check(a)? }));
+        out.push(json!({ "system": a.id, "issues": dm_config::check(a)? }));
     }
     Ok(Value::Array(out))
 }

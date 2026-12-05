@@ -21,7 +21,7 @@ struct Findings(Vec<Value>);
 
 impl Findings {
     fn push(&mut self, severity: &str, code: &str, at: &At, artifact: Option<&str>, message: String) {
-        let mut v = json!({ "severity": severity, "code": code, "app": at.app, "message": message });
+        let mut v = json!({ "severity": severity, "code": code, "system": at.app, "message": message });
         if let Some(l) = at.line {
             v["line"] = json!(l);
         }
@@ -85,7 +85,7 @@ pub fn check(snapshot: &Value) -> Value {
 }
 
 fn check_repo(r: &Value, f: &mut Findings) {
-    let at = At { app: str_of(&r["app"]), line: None, repo: r["repo"].as_str() };
+    let at = At { app: str_of(&r["system"]), line: None, repo: r["repo"].as_str() };
     for e in r["errors"].as_array().into_iter().flatten() {
         f.push("error", "collect_error", &at, None, format!("収集できません: {}", first_line(str_of(e))));
     }
@@ -131,8 +131,8 @@ fn check_repo(r: &Value, f: &mut Findings) {
 /// 系列を検査し、リリースと成果物の対応を返す。
 fn check_line(l: &Value, f: &mut Findings) -> Value {
     let status = str_of(&l["status"]);
-    let at = At { app: str_of(&l["app"]), line: l["line"].as_str(), repo: l["repo"].as_str() };
-    let mut link = json!({ "app": l["app"], "line": l["line"], "status": l["status"] });
+    let at = At { app: str_of(&l["system"]), line: l["line"].as_str(), repo: l["repo"].as_str() };
+    let mut link = json!({ "system": l["system"], "line": l["line"], "status": l["status"] });
     for e in l["errors"].as_array().into_iter().flatten() {
         f.push(weigh(status, "error"), "collect_error", &at, None, first_line(str_of(e)).to_string());
     }
@@ -501,7 +501,7 @@ mod tests {
     fn release_line_findings() {
         let snap = json!({
             "lines": [{
-                "app": "httpd", "line": "1.7", "repo": "httpd", "status": "active",
+                "system": "httpd", "line": "1.7", "repo": "httpd", "status": "active",
                 "head": { "commit": "aaaa1111bbbb", "date": "2026-11-21T01:00:00Z" },
                 "ci": { "state": "failure", "failed": ["build"] },
                 "release": { "tag": "v1.7.1", "version": "1.7.1", "commit": "cccc", "commits_since": 3 },
@@ -518,7 +518,7 @@ mod tests {
                       "latest": { "tag": "1.7.0", "created": "2026-11-01T00:00:00Z", "labels": {} } }
                 ]
             }],
-            "repos": [{ "app": "httpd", "repo": "httpd", "branches": [
+            "repos": [{ "system": "httpd", "repo": "httpd", "branches": [
                 { "name": "dependabot/x", "kind": "bot", "stale": true },
                 { "name": "v1.5", "kind": "line", "stale": true }
             ], "pull_requests": [] }]
@@ -556,7 +556,7 @@ mod tests {
         // zabbix の形: git のタグが無く、上流の版と日付のタグ。ラベルは source だけ
         let line = |status: &str, created: &str| {
             json!({
-                "app": "zabbix", "line": "7.0", "repo": "z70", "status": status,
+                "system": "zabbix", "line": "7.0", "repo": "z70", "status": status,
                 "head": { "commit": "abcdef0123", "date": "2026-12-02T12:00:00Z" },
                 "ci": { "state": "failure", "failed": ["build"] },
                 "upstream": [{ "name": "zabbix", "value": "7.0.32" }],

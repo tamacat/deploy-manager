@@ -9,11 +9,11 @@
   let minSeverity = $state('');
   let selected = $state(null);
 
-  const apps = call('app.list').catch(() => []);
+  const apps = call('system.list').catch(() => []);
 
   function load() {
     const input = { limit: 500 };
-    if (app) input.app = app;
+    if (app) input.system = app;
     if (kind) input.kind = kind;
     if (minSeverity) input.min_severity = minSeverity;
     return call('finding.list', input);
@@ -29,8 +29,8 @@
     <h1>Finding</h1>
     <div class="row wrap">
       {#await apps then list}
-        <select bind:value={app} aria-label="App">
-          <option value="">すべての App</option>
+        <select bind:value={app} aria-label="システム">
+          <option value="">すべてのシステム</option>
           {#each list as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
         </select>
       {/await}
@@ -52,15 +52,15 @@
           <div class="meta small muted">
             {d.shown} / {d.total} 件
             {#if d.not_scanned?.length}· 未スキャン: {d.not_scanned.join(', ')}{/if}
-            {#each d.scanned ?? [] as s (s.app)}
-              {#each s.errors ?? [] as e, i (i)}<div class="scan-error">{s.app}: {e}</div>{/each}
+            {#each d.scanned ?? [] as s (s.system)}
+              {#each s.errors ?? [] as e, i (i)}<div class="scan-error">{s.system}: {e}</div>{/each}
             {/each}
           </div>
           <div class="flush">
             {#if d.findings.length}
               <table>
                 <thead>
-                  <tr><th>深刻度</th><th>種類</th><th>コンポーネント</th><th>現在 → 修正</th><th>内容</th><th class="num">EPSS</th><th>App</th></tr>
+                  <tr><th>深刻度</th><th>種類</th><th>コンポーネント</th><th>現在 → 修正</th><th>内容</th><th class="num">EPSS</th><th>システム</th></tr>
                 </thead>
                 <tbody>
                   {#each d.findings as f (f.id)}
@@ -74,7 +74,7 @@
                       <td class="mono small nowrap">{f.version ?? '—'} → <span class="fix">{f.fix ?? '—'}</span></td>
                       <td class="title">{f.title}</td>
                       <td class="num small">{f.epss != null ? (f.epss * 100).toFixed(1) + '%' : '—'}</td>
-                      <td class="small nowrap">{f.app}/{f.repo}</td>
+                      <td class="small nowrap">{f.system}/{f.repo}</td>
                     </tr>
                   {/each}
                 </tbody>

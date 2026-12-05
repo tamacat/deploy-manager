@@ -1,0 +1,4 @@
+[git]
+source = "web"
+mode = "branch"
+branch = "deploy/prod"

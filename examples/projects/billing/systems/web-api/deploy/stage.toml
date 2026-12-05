@@ -1,0 +1,5 @@
+[git]
+forge = "codecommit-tokyo"
+path = "billing-web-api-delivery"
+mode = "branch"
+branch = "env/stage"

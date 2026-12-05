@@ -26,7 +26,7 @@ fn change(
     from: Value,
     to: Value,
 ) -> Value {
-    let mut v = json!({ "app": app, "kind": kind, "message": message, "from": from, "to": to });
+    let mut v = json!({ "system": app, "kind": kind, "message": message, "from": from, "to": to });
     if let Some(l) = line {
         v["line"] = l.clone();
     }
@@ -41,7 +41,7 @@ fn index<'a>(snap: &'a Value, list: &str, key: &str) -> BTreeMap<(String, String
         .as_array()
         .into_iter()
         .flatten()
-        .map(|x| ((str_of(&x["app"]).to_string(), str_of(&x[key]).to_string()), x))
+        .map(|x| ((str_of(&x["system"]).to_string(), str_of(&x[key]).to_string()), x))
         .collect()
 }
 
@@ -52,7 +52,7 @@ pub fn diff(from: &Value, to: &Value) -> Vec<Value> {
     for (k, b) in &lb {
         let Some(a) = la.get(k) else {
             out.push(change(
-                &b["app"],
+                &b["system"],
                 Some(&b["line"]),
                 None,
                 "line_added",
@@ -67,7 +67,7 @@ pub fn diff(from: &Value, to: &Value) -> Vec<Value> {
     for (k, a) in &la {
         if !lb.contains_key(k) {
             out.push(change(
-                &a["app"],
+                &a["system"],
                 Some(&a["line"]),
                 None,
                 "line_removed",
@@ -87,7 +87,7 @@ pub fn diff(from: &Value, to: &Value) -> Vec<Value> {
 }
 
 fn diff_line(a: &Value, b: &Value, out: &mut Vec<Value>) {
-    let (app, line) = (&b["app"], Some(&b["line"]));
+    let (app, line) = (&b["system"], Some(&b["line"]));
     let mut push = |kind: &str, message: String, from: Value, to: Value| {
         out.push(change(app, line, None, kind, message, from, to))
     };
@@ -241,7 +241,7 @@ fn diff_repo(a: &Value, b: &Value, out: &mut Vec<Value>) {
     };
     if !added.is_empty() {
         out.push(change(
-            &b["app"],
+            &b["system"],
             None,
             Some(&b["repo"]),
             "branches_added",
@@ -252,7 +252,7 @@ fn diff_repo(a: &Value, b: &Value, out: &mut Vec<Value>) {
     }
     if !removed.is_empty() {
         out.push(change(
-            &b["app"],
+            &b["system"],
             None,
             Some(&b["repo"]),
             "branches_removed",
@@ -265,7 +265,7 @@ fn diff_repo(a: &Value, b: &Value, out: &mut Vec<Value>) {
         && ta != tb
     {
         out.push(change(
-            &b["app"],
+            &b["system"],
             None,
             Some(&b["repo"]),
             "tags",
@@ -284,7 +284,7 @@ mod tests {
     fn diffs_lines_and_repos() {
         let a = json!({
             "lines": [
-                { "app": "h", "line": "1.7", "head": { "commit": "aaaaaaaa1" }, "release": { "tag": "v1.7.0" },
+                { "system": "h", "line": "1.7", "head": { "commit": "aaaaaaaa1" }, "release": { "tag": "v1.7.0" },
                   "ci": { "state": "success" }, "pull_requests": [{ "id": "5", "title": "bump" }],
                   "upstream": [{ "name": "z", "value": "7.0.31", "latest": "7.0.31" }],
                   "artifacts": [
@@ -292,13 +292,13 @@ mod tests {
                     { "id": "img", "kind": "image", "version_tags": [{ "tag": "1.7.0" }],
                       "moving_tags": [{ "tag": "latest", "digest": "d0", "points_to": ["1.7.0"] }] }
                   ] },
-                { "app": "h", "line": "old" }
+                { "system": "h", "line": "old" }
             ],
-            "repos": [{ "app": "h", "repo": "r", "branches": [{ "name": "main" }, { "name": "dependabot/a" }], "tags": 3 }]
+            "repos": [{ "system": "h", "repo": "r", "branches": [{ "name": "main" }, { "name": "dependabot/a" }], "tags": 3 }]
         });
         let b = json!({
             "lines": [
-                { "app": "h", "line": "1.7", "head": { "commit": "bbbbbbbb2", "subject": "fix" }, "release": { "tag": "v1.7.1" },
+                { "system": "h", "line": "1.7", "head": { "commit": "bbbbbbbb2", "subject": "fix" }, "release": { "tag": "v1.7.1" },
                   "ci": { "state": "failure" }, "pull_requests": [{ "id": "6", "title": "docs" }],
                   "upstream": [{ "name": "z", "value": "7.0.32", "latest": "7.0.33" }],
                   "artifacts": [
@@ -306,9 +306,9 @@ mod tests {
                     { "id": "img", "kind": "image", "version_tags": [{ "tag": "1.7.1" }],
                       "moving_tags": [{ "tag": "latest", "digest": "d1", "points_to": ["1.7.1"] }] }
                   ] },
-                { "app": "h", "line": "2.0" }
+                { "system": "h", "line": "2.0" }
             ],
-            "repos": [{ "app": "h", "repo": "r", "branches": [{ "name": "main" }, { "name": "v2.0" }], "tags": 4 }]
+            "repos": [{ "system": "h", "repo": "r", "branches": [{ "name": "main" }, { "name": "v2.0" }], "tags": 4 }]
         });
         let d = diff(&a, &b);
         let kinds: Vec<&str> = d.iter().map(|c| str_of(&c["kind"])).collect();

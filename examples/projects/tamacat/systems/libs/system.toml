@@ -1,0 +1,82 @@
+# ライブラリ。Maven の置き場（tamacat-mvn）へ出し、httpd などが使う（リポジトリをまたいだ依存）。
+name = "ライブラリ"
+
+[[source]]
+id = "core"
+updater = "maven"
+remotes = [{ name = "origin", forge = "github", path = "tamacat/tamacat-core", primary = true }]
+
+[[source]]
+id = "dao"
+updater = "maven"
+remotes = [{ name = "origin", forge = "github", path = "tamacat/tamacat-dao", primary = true }]
+
+[[source]]
+id = "logging"
+updater = "maven"
+remotes = [{ name = "origin", forge = "github", path = "tamacat/tamacat-logging", primary = true }]
+
+[[source]]
+id = "tomcat-custom"
+updater = "maven"
+remotes = [{ name = "origin", forge = "github", path = "tamacat/tomcat-custom", primary = true }]
+
+[[line]]
+id = "core-1.x"
+source = "core"
+branch = "master"
+status = "maintained"
+versions = "1.*"
+
+[[line.artifact]]
+id = "jar"
+kind = "maven"
+channel = "tamacat-mvn"
+coordinates = "org.tamacat:tamacat-core"
+
+[[line]]
+id = "core-2.0"
+source = "core"
+branch = "v2.0"
+status = "dev"
+versions = "2.*"
+
+[[line]]
+id = "dao-1.x"
+source = "dao"
+branch = "master"
+status = "maintained"
+versions = "1.*"
+
+[[line.artifact]]
+id = "jar"
+kind = "maven"
+channel = "tamacat-mvn"
+coordinates = "org.tamacat:tamacat-dao"
+
+[[line]]
+id = "logging"
+source = "logging"
+branch = "main"
+status = "active"
+release_tag = "v{version}"
+
+[[line.artifact]]
+id = "jar"
+kind = "maven"
+channel = "tamacat-mvn"
+coordinates = "org.tamacat:tamacat-logging"
+
+# Tomcat の版に追従する（<Tomcat の版>-<連番>）
+[[line]]
+id = "tomcat-11"
+source = "tomcat-custom"
+branch = "main"
+status = "active"
+versions = "11.0.*"
+
+[[line.artifact]]
+id = "embed"
+kind = "maven"
+channel = "tamacat-mvn"
+coordinates = "org.tamacat:tomcat-secure-embed"

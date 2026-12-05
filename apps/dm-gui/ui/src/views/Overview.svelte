@@ -11,13 +11,13 @@
   async function load() {
     const [summary, apps, changes, validation, ledger] = await Promise.all([
       call('finding.summary'),
-      call('app.list'),
+      call('system.list'),
       call('change.list'),
       call('project.validate'),
       call('ledger.verify').catch((e) => ({ error: e.message })),
     ]);
-    const s = summary.find((x) => x.project === ui.project) ?? { apps: [] };
-    return { summary: s, apps, changes, validation, ledger };
+    const s = summary.find((x) => x.project === ui.project) ?? { systems: [] };
+    return { summary: s, systems: apps, changes, validation, ledger };
   }
 
   async function scan() {
@@ -40,7 +40,7 @@
       <h1>{project?.name ?? ui.project}</h1>
       <div class="muted small">{project?.environments?.join(' → ')}</div>
     </div>
-    <button class="primary" disabled={scanning} onclick={scan} title="software-update-checker-cli で全 App をスキャンする">
+    <button class="primary" disabled={scanning} onclick={scan} title="software-update-checker-cli で全システムをスキャンする">
       {scanning ? 'スキャン中…' : 'スキャン'}
     </button>
   </header>
@@ -61,10 +61,10 @@
       {/if}
 
       <section class="apps">
-        {#each d.apps as a (a.id)}
-          {@const s = d.summary.apps.find((x) => x.app === a.id)}
-          {@const cs = d.changes.filter((c) => c.app === a.id && open(c))}
-          {@const lg = Array.isArray(d.ledger) ? d.ledger.find((l) => l.app === a.id) : null}
+        {#each d.systems as a (a.id)}
+          {@const s = d.summary.systems.find((x) => x.system === a.id)}
+          {@const cs = d.changes.filter((c) => c.system === a.id && open(c))}
+          {@const lg = Array.isArray(d.ledger) ? d.ledger.find((l) => l.system === a.id) : null}
           <article class="card app">
             <header>
               <div class="grow">
@@ -103,12 +103,12 @@
         <div class="flush">
           {#if d.changes.filter(open).length}
             <table>
-              <thead><tr><th>ChangeRequest</th><th>App</th><th>題名</th><th>状態</th><th>反映済み</th><th>作成</th></tr></thead>
+              <thead><tr><th>ChangeRequest</th><th>システム</th><th>題名</th><th>状態</th><th>反映済み</th><th>作成</th></tr></thead>
               <tbody>
                 {#each d.changes.filter(open) as c (c.change)}
-                  <tr class="clickable" onclick={() => go('change', { app: c.app, change: c.change })}>
+                  <tr class="clickable" onclick={() => go('change', { app: c.system, change: c.change })}>
                     <td class="mono">{c.change}</td>
-                    <td>{c.app}</td>
+                    <td>{c.system}</td>
                     <td>{c.title}</td>
                     <td><Badge tone={stateTone[c.state]}>{stateLabel[c.state]}</Badge></td>
                     <td class="small">{c.published.join(', ') || '—'}</td>

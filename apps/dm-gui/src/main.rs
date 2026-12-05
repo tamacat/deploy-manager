@@ -177,7 +177,7 @@ mod tests {
         assert_eq!(e.kind, "denied");
         let e = run_op(&g, "nope.nope", &json!({})).unwrap_err();
         assert_eq!(e.kind, "not_found");
-        let e = run_op(&g, "app.show", &json!({ "project": "billing" })).unwrap_err();
+        let e = run_op(&g, "system.show", &json!({ "project": "billing" })).unwrap_err();
         assert_eq!(e.kind, "invalid", "{}", e.message);
     }
 

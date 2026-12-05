@@ -26,10 +26,10 @@
 
   async function load() {
     const [inv, check, diff, crs] = await Promise.all([
-      call('inventory.show', { app, line }),
-      call('inventory.check', { app, line }).catch(() => null),
-      call('inventory.diff', { app, line }).catch(() => null),
-      call('change.list', { app, line }).catch(() => []),
+      call('inventory.show', { system: app, line }),
+      call('inventory.check', { system: app, line }).catch(() => null),
+      call('inventory.diff', { system: app, line }).catch(() => null),
+      call('change.list', { system: app, line }).catch(() => []),
     ]);
     const l = inv.lines[0];
     const repo = (inv.repos ?? []).find((r) => r.repo === l.repo);
@@ -44,7 +44,7 @@
   async function collect() {
     collecting = true;
     try {
-      await act(`${app}/${line} の収集`, 'inventory.collect', { app, line });
+      await act(`${app}/${line} の収集`, 'inventory.collect', { system: app, line });
     } catch {
       /* 通知済み */
     } finally {
@@ -60,13 +60,13 @@
   }
 
   async function doPropose() {
-    opened(await act(`${app}/${line} の更新の提案`, 'change.propose', { app, line }, { inDialog: true }));
+    opened(await act(`${app}/${line} の更新の提案`, 'change.propose', { system: app, line }, { inDialog: true }));
   }
 
   async function adopt(pr) {
     adopting = pr;
     try {
-      opened(await act(`PR #${pr} の取り込み`, 'change.adopt', { app, line, pr }));
+      opened(await act(`PR #${pr} の取り込み`, 'change.adopt', { system: app, line, pr }));
     } catch {
       /* 通知済み */
     } finally {

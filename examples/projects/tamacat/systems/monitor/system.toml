@@ -1,0 +1,8 @@
+# tamacat-monitor。成果物はまだ出していない。[[line]] を書かないので、リポジトリごとの系列（monitor）を 1 つ持つ
+name = "tamacat-monitor"
+
+[[source]]
+id = "monitor"
+branch = "main"
+updater = "maven"
+remotes = [{ name = "origin", forge = "github", path = "tamacat/tamacat-monitor", primary = true }]

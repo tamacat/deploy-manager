@@ -1,5 +1,5 @@
 <script>
-  // 状態: App × 系列ごとの HEAD・リリース・CI・PR・成果物・指摘（inventory.show と inventory.check）
+  // 状態: システム × 系列ごとの HEAD・リリース・CI・PR・成果物・指摘（inventory.show と inventory.check）
   import Badge from '../components/Badge.svelte';
   import Loader from '../components/Loader.svelte';
   import { short, time } from '../lib/format.js';
@@ -45,7 +45,7 @@
     started = Date.now();
     const timer = setInterval(() => (now = Date.now()), 1000);
     try {
-      await act('状態の収集', 'inventory.collect', app ? { app } : {});
+      await act('状態の収集', 'inventory.collect', app ? { system: app } : {});
     } catch {
       /* 通知済み */
     } finally {
@@ -56,11 +56,11 @@
 
   function visible(d) {
     return (d.inv.lines ?? []).filter((l) => {
-      if (app && l.app !== app) return false;
+      if (app && l.system !== app) return false;
       if (status === 'live' && !['active', 'maintained'].includes(l.status)) return false;
       if (status && status !== 'live' && l.status !== status) return false;
       if (onlyIssues) {
-        const fs = d.groups.lines.get(key(l.app, l.line)) ?? [];
+        const fs = d.groups.lines.get(key(l.system, l.line)) ?? [];
         if (!fs.some((f) => f.severity !== 'info')) return false;
       }
       return true;
@@ -84,7 +84,7 @@ ${name}`;
     return out;
   }
 
-  const apps = (d) => [...new Set((d.inv?.lines ?? []).map((l) => l.app))];
+  const apps = (d) => [...new Set((d.inv?.lines ?? []).map((l) => l.system))];
   const repoBranches = (r) => {
     const b = r.branches ?? [];
     return {
@@ -133,8 +133,8 @@ ${name}`;
         </div>
       {:else}
         <div class="row wrap filters">
-          <select bind:value={app} aria-label="App">
-            <option value="">すべての App</option>
+          <select bind:value={app} aria-label="システム">
+            <option value="">すべてのシステム</option>
             {#each apps(d) as a (a)}<option value={a}>{a}</option>{/each}
           </select>
           <select bind:value={status} aria-label="系列の状態">
@@ -151,16 +151,16 @@ ${name}`;
             {#if rows.length}
               <table class="lines">
                 <thead>
-                  <tr><th>App</th><th>系列</th><th>指摘</th><th>HEAD</th><th>最新リリース</th><th>CI</th><th>PR</th><th>成果物</th></tr>
+                  <tr><th>システム</th><th>系列</th><th>指摘</th><th>HEAD</th><th>最新リリース</th><th>CI</th><th>PR</th><th>成果物</th></tr>
                 </thead>
                 <tbody>
-                  {#each rows as l, i (key(l.app, l.line))}
-                    {@const fs = d.groups.lines.get(key(l.app, l.line)) ?? []}
+                  {#each rows as l, i (key(l.system, l.line))}
+                    {@const fs = d.groups.lines.get(key(l.system, l.line)) ?? []}
                     {@const c = countBy(fs)}
-                    {@const first = i === 0 || rows[i - 1].app !== l.app}
+                    {@const first = i === 0 || rows[i - 1].system !== l.system}
                     {@const prs = l.pull_requests ?? []}
-                    <tr class="clickable" class:group={first && i > 0} onclick={() => go('line', { app: l.app, line: l.line })}>
-                      <td class="app">{first ? l.app : ''}</td>
+                    <tr class="clickable" class:group={first && i > 0} onclick={() => go('line', { app: l.system, line: l.line })}>
+                      <td class="app">{first ? l.system : ''}</td>
                       <td class="nowrap">
                         <strong>{l.line}</strong>
                         <Badge tone={lineStatusTone[l.status]}>{lineStatusLabel[l.status] ?? l.status}</Badge>
@@ -224,14 +224,14 @@ ${name}`;
           <div class="flush">
             <table>
               <thead>
-                <tr><th>App</th><th>リポジトリ</th><th>既定のブランチ</th><th class="num">ブランチ</th><th class="num">ボット</th><th class="num">放置（90 日）</th><th class="num">タグ</th><th class="num">系列以外への PR</th><th>指摘</th></tr>
+                <tr><th>システム</th><th>リポジトリ</th><th>既定のブランチ</th><th class="num">ブランチ</th><th class="num">ボット</th><th class="num">放置（90 日）</th><th class="num">タグ</th><th class="num">系列以外への PR</th><th>指摘</th></tr>
               </thead>
               <tbody>
-                {#each (d.inv.repos ?? []).filter((r) => !app || r.app === app) as r (key(r.app, r.repo))}
+                {#each (d.inv.repos ?? []).filter((r) => !app || r.system === app) as r (key(r.system, r.repo))}
                   {@const b = repoBranches(r)}
-                  {@const fs = d.groups.repos.get(key(r.app, r.repo)) ?? []}
+                  {@const fs = d.groups.repos.get(key(r.system, r.repo)) ?? []}
                   <tr>
-                    <td>{r.app}</td>
+                    <td>{r.system}</td>
                     <td class="mono">{r.repo}</td>
                     <td class="mono small">{r.default_branch ?? '—'}</td>
                     <td class="num">{b.total}</td>

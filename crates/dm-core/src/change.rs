@@ -7,7 +7,7 @@
 //! ```
 //!
 //! 遷移の可否はこのモジュールだけが判断する。ChangeRequest は管理リポジトリの
-//! `apps/<app>/changes/<id>.json` に保存する。
+//! `systems/<system>/changes/<id>.json` に保存する。
 
 use crate::audit::Actor;
 use crate::error::{Error, Result};
@@ -203,6 +203,7 @@ pub struct FindingRef {
 pub struct ChangeRequest {
     pub id: String,
     pub project: String,
+    #[serde(rename = "system", alias = "app")]
     pub app: String,
     pub repo: String,
     /// 系列（`[[line]]` の id。系列を指定して提案・取り込みしたとき）
@@ -232,7 +233,7 @@ pub struct ChangeRequest {
     /// 取り込んだ既存の PR（`change.adopt`。ボット・自動更新が作ったものなど）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adopted: Option<PullRequestRef>,
-    /// レビュー用に source リポジトリへ作った PR（`change.review`）
+    /// レビュー用に ソースのリポジトリへ作った PR（`change.review`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<PullRequestRef>,
     #[serde(default)]

@@ -1,0 +1,4 @@
+[git]
+source = "batch"
+mode = "pull-request"
+branch = "release/prod"

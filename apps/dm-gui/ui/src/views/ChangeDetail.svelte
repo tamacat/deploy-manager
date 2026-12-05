@@ -23,19 +23,19 @@
 
   async function load() {
     const [cr, envs, appInfo] = await Promise.all([
-      call('change.show', { app, change: id }),
+      call('change.show', { system: app, change: id }),
       call('env.list'),
-      call('app.show', { app }),
+      call('system.show', { system: app }),
     ]);
     return { cr, envs, appInfo };
   }
 
-  const loadDiff = () => call('change.diff', { app, change: id, ...(diffFile ? { file: diffFile } : {}) });
+  const loadDiff = () => call('change.diff', { system: app, change: id, ...(diffFile ? { file: diffFile } : {}) });
 
   async function simple(label, name, extra = {}) {
     busy = name;
     try {
-      await act(label, name, { app, change: id, ...extra });
+      await act(label, name, { system: app, change: id, ...extra });
     } catch {
       /* 通知済み */
     } finally {
@@ -45,15 +45,15 @@
 
   const doApprove = () =>
     act('承認', 'change.approve', {
-      app,
+      system: app,
       change: id,
       ...(approve.comment.trim() ? { comment: approve.comment.trim() } : {}),
       ...(approve.unsigned ? { unsigned: true } : {}),
     }, { inDialog: true });
 
-  const doPublish = () => act(`${publish.env} への反映`, 'publish.run', { app, change: id, env: publish.env }, { inDialog: true });
+  const doPublish = () => act(`${publish.env} への反映`, 'publish.run', { system: app, change: id, env: publish.env }, { inDialog: true });
 
-  const doClose = () => act('取り下げ', 'change.close', { app, change: id, ...(reason.trim() ? { reason: reason.trim() } : {}) }, { inDialog: true });
+  const doClose = () => act('取り下げ', 'change.close', { system: app, change: id, ...(reason.trim() ? { reason: reason.trim() } : {}) }, { inDialog: true });
 
   function openPublish(d, gate) {
     const env = d.envs.find((e) => e.id === gate.env) ?? { id: gate.env };
@@ -96,7 +96,7 @@
           </div>
           <h1>{cr.title}</h1>
           <div class="muted small">
-            {cr.app} / {cr.repo}{#if cr.line}{` · 系列 ${cr.line}`}{/if} · 提案 {actor(cr.proposer)} · {time(cr.created_at)} ·
+            {cr.system} / {cr.repo}{#if cr.line}{` · 系列 ${cr.line}`}{/if} · 提案 {actor(cr.proposer)} · {time(cr.created_at)} ·
             <span class="mono">{cr.base_branch ?? ''}@{short(cr.base_commit)} → {cr.branch}@{short(cr.head_commit)}</span>
           </div>
           {#if cr.adopted}

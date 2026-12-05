@@ -10,17 +10,17 @@
   let proposing = $state(false);
   let propose = $state({ app: '', title: '' });
 
-  const apps = call('app.list').catch(() => []);
+  const apps = call('system.list').catch(() => []);
 
   function load() {
     const input = {};
-    if (app) input.app = app;
+    if (app) input.system = app;
     if (st) input.state = st;
     return call('change.list', input);
   }
 
   async function doPropose() {
-    const input = { app: propose.app };
+    const input = { system: propose.app };
     if (propose.title.trim()) input.title = propose.title.trim();
     const v = await act('提案', 'change.propose', input, { inDialog: true });
     if (v?.created && v.change) go('change', { app: propose.app, change: v.change });
@@ -33,8 +33,8 @@
     <h1>変更（ChangeRequest）</h1>
     <div class="row wrap">
       {#await apps then list}
-        <select bind:value={app} aria-label="App">
-          <option value="">すべての App</option>
+        <select bind:value={app} aria-label="システム">
+          <option value="">すべてのシステム</option>
           {#each list as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
         </select>
         <select bind:value={st} aria-label="状態">
@@ -58,13 +58,13 @@
           {#if list.length}
             <table>
               <thead>
-                <tr><th>ChangeRequest</th><th>App / リポジトリ</th><th>題名</th><th>状態</th><th>反映済みの環境</th><th>提案者</th><th>作成</th></tr>
+                <tr><th>ChangeRequest</th><th>システム / リポジトリ</th><th>題名</th><th>状態</th><th>反映済みの環境</th><th>提案者</th><th>作成</th></tr>
               </thead>
               <tbody>
                 {#each list as c (c.change)}
-                  <tr class="clickable" onclick={() => go('change', { app: c.app, change: c.change })}>
+                  <tr class="clickable" onclick={() => go('change', { app: c.system, change: c.change })}>
                     <td class="mono">{c.change}</td>
-                    <td class="small">{c.app} / {c.repo}{#if c.line} <Badge tone="muted">系列 {c.line}</Badge>{/if}{#if c.adopted} <Badge tone="accent">PR #{c.adopted.id}</Badge>{/if}</td>
+                    <td class="small">{c.system} / {c.repo}{#if c.line} <Badge tone="muted">系列 {c.line}</Badge>{/if}{#if c.adopted} <Badge tone="accent">PR #{c.adopted.id}</Badge>{/if}</td>
                     <td>{c.title}</td>
                     <td><Badge tone={stateTone[c.state]}>{stateLabel[c.state] ?? c.state}</Badge></td>
                     <td class="small">{c.published.join(' → ') || '—'}</td>
@@ -89,7 +89,7 @@
     数分かかることがあります。元の作業コピーには書き込みません。
   </p>
   {#await apps then list}
-    <label class="field">App
+    <label class="field">システム
       <select bind:value={propose.app}>
         {#each list as a (a.id)}<option value={a.id}>{a.name}（{a.id}）</option>{/each}
       </select>

@@ -5,10 +5,10 @@
 //! ```
 //!
 //! 管理リポジトリ（プロジェクトのルート）に次を記録し、操作ごとにコミットする。
-//! - `apps/<app>/changes/<CR>.json` … ChangeRequest
-//! - `apps/<app>/approvals/<CR>/<approver>.toml` … 承認（署名付きコミットで追加する）
-//! - `apps/<app>/ledger.jsonl` … 更新履歴の台帳（ハッシュチェーン）
-//! - `apps/<app>/sbom/<CR>.cdx.json` … 反映した内容の SBOM
+//! - `systems/<system>/changes/<CR>.json` … ChangeRequest
+//! - `systems/<system>/approvals/<CR>/<approver>.toml` … 承認（署名付きコミットで追加する）
+//! - `systems/<system>/ledger.jsonl` … 更新履歴の台帳（ハッシュチェーン）
+//! - `systems/<system>/sbom/<CR>.cdx.json` … 反映した内容の SBOM
 //!
 //! 提案の作業コピーはワークスペースの `state/projects/<p>/work/<CR>/<repo>`（元の作業コピーには書き込まない）。
 
@@ -44,8 +44,8 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID", true),
-                    string("repo", "リポジトリ ID（省略時は updater のある source リポジトリ）", false),
+                    string("system", "システム ID", true),
+                    string("repo", "リポジトリ ID（省略時は updater のある ソースのリポジトリ）", false),
                     string("line", "系列 ID（系列のブランチと、系列の updater・update（JDK など）で提案する）", false),
                     string("title", "題名", false),
                 ])
@@ -60,10 +60,14 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID", true),
+                    string("system", "システム ID", true),
                     string("pr", "PR の番号", true),
                     string("line", "系列 ID（省略時は PR の宛先のブランチから決める）", false),
-                    string("repo", "リポジトリ ID（line を指定しないとき。省略時は App の source リポジトリ）", false),
+                    string(
+                        "repo",
+                        "リポジトリ ID（line を指定しないとき。省略時は システムの ソースのリポジトリ）",
+                        false,
+                    ),
                 ])
             },
             handler: change_adopt,
@@ -73,7 +77,7 @@ pub fn all() -> Vec<Op> {
             summary: "提案を検証する（作業コピーを再スキャンし、解消・残存・新規の脆弱性を記録する）",
             access: Access::LocalWrite,
             ai: true,
-            input: || object(vec![schema::project(), string("app", "App ID", true), cr()]),
+            input: || object(vec![schema::project(), string("system", "システム ID", true), cr()]),
             handler: change_validate,
         },
         Op {
@@ -84,7 +88,7 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID（省略時は全 App）", false),
+                    string("system", "システム ID（省略時は全システム）", false),
                     string("line", "系列 ID（app と一緒に指定）", false),
                     enumeration(
                         "state",
@@ -101,7 +105,7 @@ pub fn all() -> Vec<Op> {
             summary: "ChangeRequest の詳細（更新内容、検証結果、承認、環境ごとの publish の可否）",
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("app", "App ID", true), cr()]),
+            input: || object(vec![schema::project(), string("system", "システム ID", true), cr()]),
             handler: change_show,
         },
         Op {
@@ -112,7 +116,7 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID", true),
+                    string("system", "システム ID", true),
                     cr(),
                     string("file", "このファイルだけのパッチにする", false),
                 ])
@@ -127,7 +131,7 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID", true),
+                    string("system", "システム ID", true),
                     cr(),
                     string("comment", "コメント", false),
                     boolean("unsigned", "署名せずにコミットする（allow_unsigned_approvals の環境でだけ数える）"),
@@ -141,7 +145,12 @@ pub fn all() -> Vec<Op> {
             access: Access::LocalWrite,
             ai: false,
             input: || {
-                object(vec![schema::project(), string("app", "App ID", true), cr(), string("reason", "理由", false)])
+                object(vec![
+                    schema::project(),
+                    string("system", "システム ID", true),
+                    cr(),
+                    string("reason", "理由", false),
+                ])
             },
             handler: change_close,
         },
@@ -153,7 +162,7 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID", true),
+                    string("system", "システム ID", true),
                     cr(),
                     string("env", "環境", true),
                     boolean("dry_run", "確認だけ行い、push しない"),
@@ -163,10 +172,10 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "change.review",
-            summary: "提案をレビュー用の PR にする（提案のブランチを source リポジトリへ push し、元のブランチへの PR を作る）",
+            summary: "提案をレビュー用の PR にする（提案のブランチを ソースのリポジトリへ push し、元のブランチへの PR を作る）",
             access: Access::RemoteWrite,
             ai: true,
-            input: || object(vec![schema::project(), string("app", "App ID", true), cr()]),
+            input: || object(vec![schema::project(), string("system", "システム ID", true), cr()]),
             handler: change_review,
         },
         Op {
@@ -174,26 +183,26 @@ pub fn all() -> Vec<Op> {
             summary: "反映先のリモートの ref が反映したコミットを指しているか確認する",
             access: Access::LocalWrite,
             ai: true,
-            input: || object(vec![schema::project(), string("app", "App ID", true), cr()]),
+            input: || object(vec![schema::project(), string("system", "システム ID", true), cr()]),
             handler: change_verify,
         },
         Op {
             name: "ledger.verify",
-            summary: "更新履歴の台帳（apps/<app>/ledger.jsonl）のハッシュチェーンを検証する",
+            summary: "更新履歴の台帳（systems/<system>/ledger.jsonl）のハッシュチェーンを検証する",
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("app", "App ID（省略時は全 App）", false)]),
+            input: || object(vec![schema::project(), string("system", "システム ID（省略時は全システム）", false)]),
             handler: ledger_verify,
         },
         Op {
             name: "vex.add",
-            summary: "VEX（脆弱性の影響有無の判断）を記録する（apps/<app>/vex/openvex.json）",
+            summary: "VEX（脆弱性の影響有無の判断）を記録する（systems/<system>/vex/openvex.json）",
             access: Access::LocalWrite,
             ai: false,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID", true),
+                    string("system", "システム ID", true),
                     string("vulnerability", "脆弱性 ID（CVE / GHSA など）", true),
                     enumeration("status", "状態", &["not_affected", "affected", "fixed", "under_investigation"], true),
                     enumeration(
@@ -244,7 +253,7 @@ fn load_cr(app: &App, id: &str) -> Result<ChangeRequest> {
     }
     let path = cr_path(app, id);
     if !path.is_file() {
-        return Err(Error::not_found(format!("App {} に ChangeRequest {id} はありません", app.id)));
+        return Err(Error::not_found(format!("システム {} に ChangeRequest {id} はありません", app.id)));
     }
     let text = fs::read_to_string(&path).map_err(|e| Error::io_at(&path, e))?;
     serde_json::from_str(&text).map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
@@ -320,13 +329,13 @@ fn save_and_commit(
 fn source_repo<'a>(app: &'a App, input: &Value) -> Result<&'a RepoDef> {
     match opt(input, "repo") {
         Some(id) => {
-            app.repo(id).ok_or_else(|| Error::not_found(format!("App {} にリポジトリ {id} はありません", app.id)))
+            app.repo(id).ok_or_else(|| Error::not_found(format!("システム {} にリポジトリ {id} はありません", app.id)))
         }
         None => {
             let cands: Vec<&RepoDef> = app.def.repos.iter().filter(|r| r.updater.is_some()).collect();
             match cands.as_slice() {
                 [one] => Ok(one),
-                [] => Err(Error::invalid(format!("App {} に updater を指定したリポジトリがありません", app.id))),
+                [] => Err(Error::invalid(format!("システム {} に updater を指定したリポジトリがありません", app.id))),
                 _ => Err(Error::invalid("updater のあるリポジトリが複数あります。repo を指定してください")),
             }
         }
@@ -355,7 +364,7 @@ fn propose_target<'a>(app: &'a App, input: &Value) -> Result<ProposeTarget<'a>> 
             settings: repo.update.clone(),
         });
     };
-    let l = app.line(lid).ok_or_else(|| Error::not_found(format!("App {} に系列 {lid} はありません", app.id)))?;
+    let l = app.line(lid).ok_or_else(|| Error::not_found(format!("システム {} に系列 {lid} はありません", app.id)))?;
     if let Some(r) = opt(input, "repo")
         && r != l.repo
     {
@@ -438,7 +447,7 @@ fn is_security(kind: FindingKind) -> bool {
 
 fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let app = p.app(req(input, "app")?)?;
+    let app = p.app(req(input, "system")?)?;
     let target = propose_target(app, input)?;
     let repo = target.repo;
     let updater = target.updater.clone();
@@ -604,30 +613,30 @@ fn classify(from: &str, to: &str) -> String {
 
 fn change_adopt(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let app = p.app(req(input, "app")?)?;
+    let app = p.app(req(input, "system")?)?;
     let pr_id = req(input, "pr")?.trim_start_matches('#').to_string();
     if pr_id.is_empty() || !pr_id.chars().all(|c| c.is_ascii_digit()) {
         return Err(Error::invalid(format!("PR の番号 {pr_id:?} が不正です")));
     }
     // リポジトリ（系列を指定したら系列のもの）
     let line_in = match opt(input, "line") {
-        Some(id) => {
-            Some(app.line(id).ok_or_else(|| Error::not_found(format!("App {} に系列 {id} はありません", app.id)))?)
-        }
+        Some(id) => Some(
+            app.line(id).ok_or_else(|| Error::not_found(format!("システム {} に系列 {id} はありません", app.id)))?,
+        ),
         None => None,
     };
     let repo = match (line_in, opt(input, "repo")) {
         (Some(l), _) => {
             app.repo(&l.repo).ok_or_else(|| Error::not_found(format!("リポジトリ {} がありません", l.repo)))?
         }
-        (None, Some(id)) => {
-            app.repo(id).ok_or_else(|| Error::not_found(format!("App {} にリポジトリ {id} はありません", app.id)))?
-        }
+        (None, Some(id)) => app
+            .repo(id)
+            .ok_or_else(|| Error::not_found(format!("システム {} にリポジトリ {id} はありません", app.id)))?,
         (None, None) => {
             let srcs: Vec<&RepoDef> =
                 app.def.repos.iter().filter(|r| r.role == dm_core::model::RepoRole::Source).collect();
             if srcs.len() != 1 {
-                return Err(Error::invalid("source リポジトリが複数あります。line か repo を指定してください"));
+                return Err(Error::invalid("ソースのリポジトリが複数あります。line か repo を指定してください"));
             }
             srcs[0]
         }
@@ -838,7 +847,7 @@ fn change_adopt(ctx: &Context, input: &Value) -> Result<Value> {
 
 fn change_validate(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let app = p.app(req(input, "app")?)?;
+    let app = p.app(req(input, "system")?)?;
     let mut cr = load_cr(app, req(input, "change")?)?;
     if !matches!(cr.state, State::Proposed | State::Validated | State::Approved) {
         return Err(Error::denied(format!("{}: 状態 {} の提案は検証できません", cr.id, cr.state.as_str())));
@@ -956,13 +965,13 @@ fn change_validate(ctx: &Context, input: &Value) -> Result<Value> {
 
 fn change_list(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let apps: Vec<&App> = match opt(input, "app") {
+    let apps: Vec<&App> = match opt(input, "system") {
         Some(id) => vec![p.app(id)?],
         None => p.apps.iter().collect(),
     };
     let state = opt(input, "state");
     let line = opt(input, "line");
-    if line.is_some() && opt(input, "app").is_none() {
+    if line.is_some() && opt(input, "system").is_none() {
         return Err(Error::invalid("line を指定するときは app も指定してください"));
     }
     let mut out = Vec::new();
@@ -980,7 +989,7 @@ fn change_list(ctx: &Context, input: &Value) -> Result<Value> {
                         && line.is_none_or(|l| cr.line.as_deref() == Some(l)) =>
                 {
                     out.push(json!({
-                        "app": app.id,
+                        "system": app.id,
                         "change": cr.id,
                         "state": cr.state,
                         "title": cr.title,
@@ -993,7 +1002,7 @@ fn change_list(ctx: &Context, input: &Value) -> Result<Value> {
                     }))
                 }
                 Ok(_) => {}
-                Err(e) => out.push(json!({ "app": app.id, "change": id, "error": e.message })),
+                Err(e) => out.push(json!({ "system": app.id, "change": id, "error": e.message })),
             }
         }
     }
@@ -1002,7 +1011,7 @@ fn change_list(ctx: &Context, input: &Value) -> Result<Value> {
 
 fn change_show(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let app = p.app(req(input, "app")?)?;
+    let app = p.app(req(input, "system")?)?;
     let cr = load_cr(app, req(input, "change")?)?;
     let tool = git_tool(ctx);
     let git_ok = dm_git::is_work_tree(&tool, &p.root);
@@ -1025,12 +1034,12 @@ const MAX_PATCH: usize = 512 * 1024;
 
 fn change_diff(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let app = p.app(req(input, "app")?)?;
+    let app = p.app(req(input, "system")?)?;
     let cr = load_cr(app, req(input, "change")?)?;
     let head =
         cr.head_commit.clone().ok_or_else(|| Error::invalid(format!("{}: 提案のコミットがありません", cr.id)))?;
     let tool = git_tool(ctx);
-    // 提案の作業コピー、なければ source リポジトリの作業コピー（`repo sync` 済みでレビュー用 PR のブランチを取得したもの）
+    // 提案の作業コピー、なければ ソースのリポジトリの作業コピー（`repo sync` 済みでレビュー用 PR のブランチを取得したもの）
     let mut dirs = vec![PathBuf::from(&cr.workdir)];
     if let Ok(c) = ctx.ws.checkout(p.id(), &app.id, &cr.repo) {
         dirs.push(c.path);
@@ -1040,7 +1049,7 @@ fn change_diff(ctx: &Context, input: &Value) -> Result<Value> {
         .find(|d| dm_git::is_work_tree(&tool, d) && dm_git::has_commit(&tool, d, &head) && dm_git::has_commit(&tool, d, &cr.base_commit))
         .ok_or_else(|| {
             Error::not_found(format!(
-                "{}: 提案のコミット {head} が手元にありません（提案の作業コピーがないか、source リポジトリに未取得です）",
+                "{}: 提案のコミット {head} が手元にありません（提案の作業コピーがないか、ソースのリポジトリに未取得です）",
                 cr.id
             ))
         })?;
@@ -1178,7 +1187,7 @@ fn change_approve(ctx: &Context, input: &Value) -> Result<Value> {
         return Err(Error::denied("承認は人だけが行えます"));
     }
     let p = load(ctx, input)?;
-    let app = p.app(req(input, "app")?)?;
+    let app = p.app(req(input, "system")?)?;
     let mut cr = load_cr(app, req(input, "change")?)?;
     // 反映途中（published）でも承認できる（承認の必要な環境の手前まで反映してから承認する運用）
     if !matches!(cr.state, State::Validated | State::Approved | State::Published) {
@@ -1271,8 +1280,8 @@ fn change_approve(ctx: &Context, input: &Value) -> Result<Value> {
                     "-q",
                     "HEAD",
                     "--",
-                    &format!("apps/{}/changes/{}.json", app.id, cr.id),
-                    &format!("apps/{}/ledger.jsonl", app.id),
+                    &format!("systems/{}/changes/{}.json", app.id, cr.id),
+                    &format!("systems/{}/ledger.jsonl", app.id),
                 ],
             );
             return Err(Error::tool(format!(
@@ -1297,7 +1306,7 @@ fn change_close(ctx: &Context, input: &Value) -> Result<Value> {
         return Err(Error::denied("取り下げは人だけが行えます"));
     }
     let p = load(ctx, input)?;
-    let app = p.app(req(input, "app")?)?;
+    let app = p.app(req(input, "system")?)?;
     let mut cr = load_cr(app, req(input, "change")?)?;
     let tool = ensure_mgmt_repo(ctx, &p)?;
     let reason = opt(input, "reason").map(str::to_string);
@@ -1339,7 +1348,7 @@ fn gates(
     };
     let required = env_def.def.approvals;
     if !app.envs.iter().any(|e| e == env) {
-        blockers.push(format!("App {} は環境 {env} を使いません", app.id));
+        blockers.push(format!("システム {} は環境 {env} を使いません", app.id));
     }
     if !matches!(cr.state, State::Validated | State::Approved | State::Published) {
         blockers.push(format!("状態が {} です（検証済みの提案だけ反映できます）", cr.state.as_str()));
@@ -1399,7 +1408,7 @@ fn gates(
     }
     match deploy.and_then(|d| d.target.as_ref()) {
         None if deploy.is_some_and(|d| d.image.is_some()) => {}
-        None => blockers.push(format!("apps/{}/deploy/{env}.toml に [target] も [image] もありません", app.id)),
+        None => blockers.push(format!("systems/{}/deploy/{env}.toml に [git] も [image] もありません", app.id)),
         Some(t) if t.mode == PublishMode::PullRequest => {
             match target_of(p, app, &t.repo, t.remote.as_deref()) {
                 Ok(tg) if !p.forges.get(&tg.forge).is_some_and(|f| dm_forge::api::supports_pull_requests(f.kind)) => {
@@ -1410,7 +1419,7 @@ fn gates(
             }
             if t.branch.is_none() {
                 blockers.push(format!(
-                    "apps/{}/deploy/{env}.toml の [target] に branch（PR の向き先）がありません",
+                    "systems/{}/deploy/{env}.toml の [git] に branch（PR の向き先）がありません",
                     app.id
                 ));
             }
@@ -1503,7 +1512,7 @@ struct Target {
 
 fn target_of(p: &Project, app: &App, repo_id: &str, remote: Option<&str>) -> Result<Target> {
     let repo = app.repo(repo_id).ok_or_else(|| {
-        Error::invalid(format!("deploy の [target] の repo {repo_id} が App {} にありません", app.id))
+        Error::invalid(format!("デプロイ管理の反映先のリポジトリ {repo_id} がシステム {} にありません", app.id))
     })?;
     let specs = crate::ops::remote_specs(p, repo)?;
     let spec = match remote {
@@ -1620,7 +1629,7 @@ fn pr_body(cr: &ChangeRequest, env: Option<&str>) -> String {
 
 fn publish_run(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let app = p.app(req(input, "app")?)?;
+    let app = p.app(req(input, "system")?)?;
     let mut cr = load_cr(app, req(input, "change")?)?;
     let env = req(input, "env")?;
     let tool = git_tool(ctx);
@@ -1656,7 +1665,7 @@ fn publish_run(ctx: &Context, input: &Value) -> Result<Value> {
         None => None,
     };
     if git.is_none() && image.is_none() {
-        return Err(Error::invalid(format!("apps/{}/deploy/{env}.toml に [target] も [image] もありません", app.id)));
+        return Err(Error::invalid(format!("systems/{}/deploy/{env}.toml に [git] も [image] もありません", app.id)));
     }
 
     // 以降はリモートへの反映後。記録に失敗しても push は取り消さない（エラーで知らせる）
@@ -1761,7 +1770,7 @@ fn publish_git(
     let (git_ref, refspec, release) = match target.mode {
         PublishMode::Branch | PublishMode::Mirror => {
             let branch = target.branch.clone().ok_or_else(|| {
-                Error::invalid(format!("apps/{}/deploy/{env}.toml の [target] に branch がありません", app.id))
+                Error::invalid(format!("systems/{}/deploy/{env}.toml の [git] に branch がありません", app.id))
             })?;
             if !valid_ref_name(&branch) {
                 return Err(Error::invalid(format!("ブランチ名 {branch:?} は使えません")));
@@ -1822,7 +1831,7 @@ fn publish_git(
 
 fn change_verify(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let app = p.app(req(input, "app")?)?;
+    let app = p.app(req(input, "system")?)?;
     let mut cr = load_cr(app, req(input, "change")?)?;
     let tool = ensure_mgmt_repo(ctx, &p)?;
     let mut results = Vec::new();
@@ -1897,7 +1906,7 @@ fn change_verify(ctx: &Context, input: &Value) -> Result<Value> {
 
 fn change_review(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let app = p.app(req(input, "app")?)?;
+    let app = p.app(req(input, "system")?)?;
     let mut cr = load_cr(app, req(input, "change")?)?;
     if !matches!(cr.state, State::Validated | State::Approved | State::Published) {
         return Err(Error::denied(format!(
@@ -1966,7 +1975,7 @@ fn change_review(ctx: &Context, input: &Value) -> Result<Value> {
 
 fn ledger_verify(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let apps: Vec<&App> = match opt(input, "app") {
+    let apps: Vec<&App> = match opt(input, "system") {
         Some(id) => vec![p.app(id)?],
         None => p.apps.iter().collect(),
     };
@@ -1974,8 +1983,8 @@ fn ledger_verify(ctx: &Context, input: &Value) -> Result<Value> {
     for app in apps {
         let path = ledger_path(app);
         match ledger::verify(&path) {
-            Ok(entries) => out.push(json!({ "app": app.id, "ok": true, "entries": entries.len(), "last": entries.last().map(|e| json!({ "seq": e.seq, "at": e.at, "op": e.op, "change": e.change, "result": e.result })) })),
-            Err(e) => out.push(json!({ "app": app.id, "ok": false, "error": e.message })),
+            Ok(entries) => out.push(json!({ "system": app.id, "ok": true, "entries": entries.len(), "last": entries.last().map(|e| json!({ "seq": e.seq, "at": e.at, "op": e.op, "change": e.change, "result": e.result })) })),
+            Err(e) => out.push(json!({ "system": app.id, "ok": false, "error": e.message })),
         }
     }
     Ok(Value::Array(out))
@@ -1986,7 +1995,7 @@ fn vex_add(ctx: &Context, input: &Value) -> Result<Value> {
         return Err(Error::denied("VEX の記録は人だけが行えます"));
     }
     let p = load(ctx, input)?;
-    let app = p.app(req(input, "app")?)?;
+    let app = p.app(req(input, "system")?)?;
     let tool = ensure_mgmt_repo(ctx, &p)?;
     let vuln = req(input, "vulnerability")?;
     if !vuln.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')) {
@@ -2055,7 +2064,7 @@ fn vex_add(ctx: &Context, input: &Value) -> Result<Value> {
         &format!("dm: vex.add {} {vuln} → {status}", app.id),
         false,
     )?;
-    Ok(json!({ "app": app.id, "file": path.display().to_string(), "statement": st, "management_commit": commit }))
+    Ok(json!({ "system": app.id, "file": path.display().to_string(), "statement": st, "management_commit": commit }))
 }
 
 #[cfg(test)]

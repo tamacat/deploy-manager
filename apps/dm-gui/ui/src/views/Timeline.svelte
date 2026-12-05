@@ -24,10 +24,10 @@
 
   const scopeText = (s) => {
     if (!s) return '—';
-    const t = s.app ? (s.line ? `${s.app} / ${s.line}` : s.app) : '全体';
+    const t = s.system ? (s.line ? `${s.system} / ${s.line}` : s.system) : '全体';
     return s.network === false ? `${t}（git のみ）` : t;
   };
-  const place = (c) => (c.line != null ? `${c.app} / ${c.line}` : c.repo ? `${c.app}（${c.repo}）` : c.app);
+  const place = (c) => (c.line != null ? `${c.system} / ${c.line}` : c.repo ? `${c.system}（${c.repo}）` : c.system);
   const groups = [
     ['', 'すべて'],
     ['release', 'リリース・成果物'],
@@ -96,7 +96,7 @@
                         {#each cs as c, n (n)}
                           {@const first = n === 0 || place(cs[n - 1]) !== place(c)}
                           <tr class:clickable={c.line != null} class:group={first && n > 0}
-                            onclick={() => c.line != null && go('line', { app: c.app, line: c.line })}>
+                            onclick={() => c.line != null && go('line', { app: c.system, line: c.line })}>
                             <td class="nowrap small">{first ? place(c) : ''}</td>
                             <td class="nowrap"><Badge tone={changeKindTone[c.kind] ?? 'muted'}>{changeKindLabel[c.kind] ?? c.kind}</Badge></td>
                             <td class="selectable">{c.message}</td>

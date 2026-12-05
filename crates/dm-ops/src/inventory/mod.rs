@@ -57,7 +57,7 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID（省略時は全 App）", false),
+                    string("system", "システム ID（省略時は全システム）", false),
                     string("line", "系列 ID（app と一緒に指定）", false),
                     boolean("no_fetch", "git の fetch をしない（手元の clone の状態で集める）"),
                     boolean("no_network", "git ホスティング・レジストリ・Maven に問い合わせない"),
@@ -73,7 +73,7 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID", false),
+                    string("system", "システム ID", false),
                     string("line", "系列 ID（app と一緒に指定）", false),
                 ])
             },
@@ -87,7 +87,7 @@ pub fn all() -> Vec<Op> {
             input: || {
                 object(vec![
                     schema::project(),
-                    string("app", "App ID", false),
+                    string("system", "システム ID", false),
                     string("line", "系列 ID（app と一緒に指定）", false),
                     string("snapshot", "スナップショット（inventory.history の snapshot。省略時は最新）", false),
                 ])
@@ -104,7 +104,7 @@ pub fn all() -> Vec<Op> {
                     schema::project(),
                     string("from", "比べる元のスナップショット（省略時は to の 1 つ前）", false),
                     string("to", "比べる先のスナップショット（省略時は最新）", false),
-                    string("app", "App ID", false),
+                    string("system", "システム ID", false),
                     string("line", "系列 ID（app と一緒に指定）", false),
                 ])
             },
@@ -254,7 +254,7 @@ impl<'a> Session<'a> {
 
 fn collect(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
-    let (only_app, only_line) = (opt(input, "app"), opt(input, "line"));
+    let (only_app, only_line) = (opt(input, "system"), opt(input, "line"));
     if only_line.is_some() && only_app.is_none() {
         return Err(Error::invalid("line を指定するときは app も指定してください"));
     }
@@ -265,7 +265,7 @@ fn collect(ctx: &Context, input: &Value) -> Result<Value> {
     if let (Some(a), Some(l)) = (apps.first(), only_line)
         && a.line(l).is_none()
     {
-        return Err(Error::not_found(format!("App {} に系列 {l} はありません", a.id)));
+        return Err(Error::not_found(format!("システム {} に系列 {l} はありません", a.id)));
     }
     let fetch = !input.get("no_fetch").and_then(Value::as_bool).unwrap_or(false);
     let network = !input.get("no_network").and_then(Value::as_bool).unwrap_or(false);
@@ -303,7 +303,7 @@ fn collect(ctx: &Context, input: &Value) -> Result<Value> {
     let snapshot = json!({
         "project": p.id(),
         "collected_at": collected_at,
-        "scope": { "app": only_app, "line": only_line, "fetch": fetch, "network": network },
+        "scope": { "system": only_app, "line": only_line, "fetch": fetch, "network": network },
         "repos": repos,
         "lines": lines,
         "warnings": s.warnings.borrow().clone(),
@@ -366,15 +366,36 @@ fn read_snapshot(dir: &Path, p: &Project, name: Option<&str>) -> Result<Value> {
             }
             let path = dir.join(format!("{n}.json"));
             let text = fs::read_to_string(&path).map_err(|e| Error::io_at(&path, e))?;
-            serde_json::from_str(&text).map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
+            serde_json::from_str(&text).map(upgrade).map_err(|e| Error::invalid(format!("{}: {e}", path.display())))
         }
     }
 }
 
-/// App・系列で絞る。
+/// 以前の形式（システムを `app` と書いた）のスナップショットを、今の形式に読み替える。
+fn upgrade(mut v: Value) -> Value {
+    for key in ["lines", "repos"] {
+        for e in v.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            if let Some(o) = e.as_object_mut()
+                && !o.contains_key("system")
+                && let Some(app) = o.remove("app")
+            {
+                o.insert("system".into(), app);
+            }
+        }
+    }
+    if let Some(scope) = v.get_mut("scope").and_then(Value::as_object_mut)
+        && !scope.contains_key("system")
+        && let Some(app) = scope.remove("app")
+    {
+        scope.insert("system".into(), app);
+    }
+    v
+}
+
+/// システム・系列で絞る。
 fn filter(mut v: Value, only_app: Option<&str>, only_line: Option<&str>) -> Result<Value> {
     let keep = |e: &Value| {
-        only_app.is_none_or(|a| e["app"] == a) && only_line.is_none_or(|l| e.get("line").is_none_or(|x| x == l))
+        only_app.is_none_or(|a| e["system"] == a) && only_line.is_none_or(|l| e.get("line").is_none_or(|x| x == l))
     };
     for key in ["repos", "lines"] {
         if let Some(list) = v[key].as_array_mut() {
@@ -401,7 +422,7 @@ fn filter(mut v: Value, only_app: Option<&str>, only_line: Option<&str>) -> Resu
 
 /// app・line の指定を確かめる。
 fn scope_input<'a>(p: &Project, input: &'a Value) -> Result<(Option<&'a str>, Option<&'a str>)> {
-    let (only_app, only_line) = (opt(input, "app"), opt(input, "line"));
+    let (only_app, only_line) = (opt(input, "system"), opt(input, "line"));
     if only_line.is_some() && only_app.is_none() {
         return Err(Error::invalid("line を指定するときは app も指定してください"));
     }
@@ -484,19 +505,19 @@ fn write_json(path: &Path, v: &Value) -> Result<()> {
 }
 
 fn read_latest(dir: &Path) -> Option<Value> {
-    fs::read_to_string(dir.join("latest.json")).ok().and_then(|t| serde_json::from_str(&t).ok())
+    fs::read_to_string(dir.join("latest.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).map(upgrade)
 }
 
-/// 前回の結果の、今回集めた範囲（App・系列）を置き換える。
+/// 前回の結果の、今回集めた範囲（システム・系列）を置き換える。
 fn merge(mut prev: Value, now: &Value, app: &str, line: Option<&str>) -> Value {
     let lines_now: Vec<Value> = now["lines"].as_array().cloned().unwrap_or_default();
     let repos_now: Vec<Value> = now["repos"].as_array().cloned().unwrap_or_default();
     if let Some(list) = prev["lines"].as_array_mut() {
-        list.retain(|l| !(l["app"] == app && line.is_none_or(|id| l["line"] == id)));
+        list.retain(|l| !(l["system"] == app && line.is_none_or(|id| l["line"] == id)));
         list.extend(lines_now);
     }
     if let Some(list) = prev["repos"].as_array_mut() {
-        list.retain(|r| !(r["app"] == app && repos_now.iter().any(|n| n["repo"] == r["repo"])));
+        list.retain(|r| !(r["system"] == app && repos_now.iter().any(|n| n["repo"] == r["repo"])));
         list.extend(repos_now);
     }
     prev["collected_at"] = now["collected_at"].clone();
@@ -521,7 +542,7 @@ fn branch_kind(name: &str, line_branches: &[String], default: Option<&str>) -> &
 fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bool) -> (Value, Vec<Value>) {
     let tool = git_tool(s.ctx);
     let mut errors: Vec<String> = Vec::new();
-    let mut repo_v = json!({ "app": a.id, "repo": r.id, "role": r.role });
+    let mut repo_v = json!({ "system": a.id, "repo": r.id, "role": r.role });
     let checkout = match s.ctx.ws.checkout(s.p.id(), &a.id, &r.id) {
         Ok(c) => c,
         Err(e) => {
@@ -649,7 +670,7 @@ fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bo
     for l in lines {
         let branch = a.line_branch(l).map(str::to_string).or_else(|| default_branch.clone());
         let mut v = json!({
-            "app": a.id, "line": l.id, "repo": r.id, "branch": branch, "status": l.status,
+            "system": a.id, "line": l.id, "repo": r.id, "branch": branch, "status": l.status,
         });
         let mut lerr: Vec<String> = Vec::new();
         let Some(branch) = branch else {
@@ -792,7 +813,7 @@ fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bo
 }
 
 fn line_error(a: &App, l: &LineDef, msg: &str) -> Value {
-    json!({ "app": a.id, "line": l.id, "repo": l.repo, "branch": a.line_branch(l), "status": l.status, "errors": [msg] })
+    json!({ "system": a.id, "line": l.id, "repo": l.repo, "branch": a.line_branch(l), "status": l.status, "errors": [msg] })
 }
 
 /// 上流の版を系列の先頭のコミットから読む。

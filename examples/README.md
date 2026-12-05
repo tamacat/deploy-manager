@@ -8,7 +8,7 @@ examples/
   projects/billing/       管理リポジトリの例（Azure DevOps で開発、CodeCommit へ反映）
   projects/portal/        管理リポジトリの例（GitHub）
   projects/tamacat/       管理リポジトリの例（GitHub の tamacat の OSS。環境なし、系列と成果物）
-  sources/                App のソースの代わり（local_repos で作業コピーとして指定）
+  sources/                システムのソースの代わり（local_repos で作業コピーとして指定）
   state/                  実行すると作られる（clone、スキャン結果、監査ログ）。git では管理しない
 ```
 
@@ -20,7 +20,7 @@ examples/
 $env:DM_WORKSPACE = "examples/workspace.toml"
 cargo run -p dm-cli -- project list
 cargo run -p dm-cli -- -p billing project validate
-cargo run -p dm-cli -- -p billing diff env --app web-api --from stage --to prod
+cargo run -p dm-cli -- -p billing diff env --system web-api --from stage --to prod
 cargo run -p dm-cli -- -p billing scan run          # software-update-checker-cli が必要
 cargo run -p dm-cli -- -p billing finding list
 ```
@@ -30,7 +30,7 @@ cargo run -p dm-cli -- -p billing finding list
 ## 依存の更新と反映（P1a）
 
 `examples/projects/` は git リポジトリではないため、`change.*` / `publish.run` はそのままでは使えません（ChangeRequest・承認・台帳をコミットで記録するため）。
-試すときは `projects/billing` を別の場所にコピーして `git init` し、`apps/web-api/app.toml` の `api-delivery` のリモートを、
+試すときは `projects/billing` を別の場所にコピーして `git init` し、`systems/web-api/deploy/*.toml` の `[git]`（反映先の CodeCommit のリポジトリ）を、
 手元の bare リポジトリを指す `generic` の forge（例: `forges/local.toml` に `kind = "generic"`、`base_url = "<bare リポジトリの親ディレクトリ>"`）に向けてください。
 本番（`prod`）とステージング（`stage`）は承認が必要です。承認者の公開鍵を管理リポジトリ直下の `allowed_signers` に書きます。
 
@@ -50,12 +50,12 @@ cargo run -p dm-cli -- -p billing auth status
 $env:DM_WORKSPACE = "examples/workspace.toml"
 cargo run -p dm-cli -- -p tamacat project validate
 cargo run -p dm-cli -- -p tamacat line list
-cargo run -p dm-cli -- -p tamacat app show --app zabbix
+cargo run -p dm-cli -- -p tamacat system show --system zabbix
 ```
 
 実際の状態を集めるには `inventory collect` を使います（GitHub・Docker Hub・Maven の置き場を読み取るだけで、書き込みはしません）。全リポジトリを clone するため、初回は数分かかり、数百 MB のディスクを使います。clone と結果は `examples/state/` に置かれます。
 
 ```powershell
-cargo run -p dm-cli -- -p tamacat inventory collect --app httpd
+cargo run -p dm-cli -- -p tamacat inventory collect --system httpd
 cargo run -p dm-cli -- -p tamacat inventory show
 ```

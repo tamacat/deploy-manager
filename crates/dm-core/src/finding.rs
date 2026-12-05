@@ -137,6 +137,7 @@ pub struct Finding {
     pub priority: u32,
     pub title: String,
     pub project: String,
+    #[serde(rename = "system", alias = "app")]
     pub app: String,
     pub repo: String,
     /// リポジトリ内の入力ファイル（`pom.xml` など）

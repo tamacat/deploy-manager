@@ -1,6 +1,6 @@
 //! 環境ごとの設定（docs/design.md 5.3、5.4）。
 //!
-//! - `apps/<app>/config/base/` に `config/overlays/<env>/` を重ねて、環境の設定を作る
+//! - `systems/<system>/config/base/` に `config/overlays/<env>/` を重ねて、環境の設定を作る
 //! - キーの属性（`config.schema.toml`）で、環境依存（`env_specific`）・シークレット（`secret`）・
 //!   一致すべき環境（`must_equal`）を判定する
 //! - 環境差分を「素の差分」「正規化差分（環境依存とシークレットを除く）」で返す
@@ -113,10 +113,10 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// App の環境の設定を作る（base + overlay）。
+/// システムの環境の設定を作る（base + overlay）。
 pub fn resolve(app: &App, env: &str) -> Result<ConfigSet> {
     if !app.envs.iter().any(|e| e == env) {
-        return Err(Error::not_found(format!("App {} に環境 {env} はありません", app.id)));
+        return Err(Error::not_found(format!("システム {} に環境 {env} はありません", app.id)));
     }
     let mut set = ConfigSet::default();
     load_dir(&app.config_base_dir(), "base", &mut set)?;
@@ -258,6 +258,7 @@ pub struct DiffEntry {
 
 #[derive(Serialize, Debug, Clone)]
 pub struct EnvDiff {
+    #[serde(rename = "system", alias = "app")]
     pub app: String,
     pub from: String,
     pub to: String,
@@ -387,10 +388,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("dm-config-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         write(&root, "project.toml", "id = \"demo\"\nenvironments = [\"dev\", \"stage\", \"prod\"]\n");
-        write(&root, "apps/api/app.toml", "");
+        write(&root, "systems/api/system.toml", "");
         write(
             &root,
-            "apps/api/config.schema.toml",
+            "systems/api/config.schema.toml",
             r#"
 [keys."db.url"]
 env_specific = true
@@ -404,17 +405,17 @@ env_specific = false
         );
         write(
             &root,
-            "apps/api/config/base/app.properties",
+            "systems/api/config/base/app.properties",
             "db.url=jdbc:dev\ndb.password=aws-sm://dev/db\nfeature.x=on\npool=10\n",
         );
-        write(&root, "apps/api/config/base/nginx.conf", "worker 1;\n");
-        write(&root, "apps/api/config/overlays/stage/app.properties", "db.url=jdbc:stage\nfeature.x=off\n");
+        write(&root, "systems/api/config/base/nginx.conf", "worker 1;\n");
+        write(&root, "systems/api/config/overlays/stage/app.properties", "db.url=jdbc:stage\nfeature.x=off\n");
         write(
             &root,
-            "apps/api/config/overlays/prod/app.properties",
+            "systems/api/config/overlays/prod/app.properties",
             "db.url=jdbc:prod\ndb.password=hunter2\npool=50\nextra=1\n",
         );
-        write(&root, "apps/api/config/overlays/prod/nginx.conf", "worker 8;\n");
+        write(&root, "systems/api/config/overlays/prod/nginx.conf", "worker 8;\n");
         root
     }
 

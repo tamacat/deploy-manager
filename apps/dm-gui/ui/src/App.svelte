@@ -13,9 +13,16 @@
   import LineDetail from './views/LineDetail.svelte';
   import Checks from './views/Checks.svelte';
   import Timeline from './views/Timeline.svelte';
+  import Structure from './views/Structure.svelte';
 
-  // 観測（状態の把握）を先に、更新（スキャン・変更・反映）を後に並べる
+  // 設定（管理の枠組み）を先に、観測（状態の把握）、更新（スキャン・変更・反映）の順に並べる
   const NAV = [
+    {
+      group: '設定',
+      items: [
+        { id: 'structure', label: '構成', icon: 'M4 4h6v6H4zM14 4h6v6h-6zM9 14h6v6H9zM7 10v2h10v-2M12 12v2' },
+      ],
+    },
     {
       group: '観測',
       items: [
@@ -71,7 +78,7 @@
 
     <label class="project">
       <span>プロジェクト</span>
-      <select bind:value={ui.project} onchange={() => go('inventory')} disabled={!ui.projects.length}>
+      <select bind:value={ui.project} onchange={() => go('structure')} disabled={!ui.projects.length}>
         {#each ui.projects as p (p.id)}
           <option value={p.id}>{p.name}（{p.id}）</option>
         {/each}
@@ -122,7 +129,8 @@
     {:else if ui.project}
       {#key ui.project}
         <div class="page">
-          {#if ui.view === 'inventory'}<Inventory />
+          {#if ui.view === 'structure'}<Structure />
+          {:else if ui.view === 'inventory'}<Inventory />
           {:else if ui.view === 'line'}<LineDetail app={ui.line.app} line={ui.line.line} />
           {:else if ui.view === 'checks'}<Checks />
           {:else if ui.view === 'timeline'}<Timeline />

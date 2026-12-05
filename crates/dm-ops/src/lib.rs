@@ -16,6 +16,7 @@ mod image;
 mod inventory;
 mod ops;
 mod schema;
+mod structure;
 
 use dm_core::audit::{self, Actor, AuditRecord};
 use dm_core::workspace::Workspace;
@@ -98,6 +99,7 @@ pub fn registry() -> Vec<Op> {
     all.extend(change::all());
     all.extend(auth::all());
     all.extend(inventory::all());
+    all.extend(structure::all());
     all
 }
 

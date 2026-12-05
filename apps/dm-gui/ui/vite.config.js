@@ -73,6 +73,9 @@ function devBridge(env) {
           } catch {
             return send(res, 400, { error: { kind: 'invalid', message: 'JSON ではありません' } });
           }
+          if (typeof call?.name !== 'string' || !call.name.includes('.')) {
+            return send(res, 400, { error: { kind: 'invalid', message: 'name（操作の名前）がありません' } });
+          }
           if (call.name === 'git.credential') return send(res, 403, { error: { kind: 'denied', message: 'GUI からは使えません' } });
           const child = spawn(bin, args(call.name, call.input), {
             windowsHide: true,

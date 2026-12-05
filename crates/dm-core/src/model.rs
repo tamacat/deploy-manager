@@ -134,14 +134,15 @@ pub struct RegistryFile {
     pub auth: toml::Table,
 }
 
-/// リポジトリの役割（docs/design.md 5.2）。
+/// リポジトリの使われ方（内部の区別。設定には書かない）。ソース管理（`[[source]]`）に書いたものが
+/// `Source`、デプロイ管理（`deploy/<env>.toml` の `[git]`）にだけ書いたものが `Deploy`（docs/adr/0013）。
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum RepoRole {
-    /// 開発のリポジトリ。更新の提案はここに対して行う
+    /// ソース管理のリポジトリ。観測・スキャン・更新の提案の対象
     #[default]
     Source,
-    /// CD が監視するリポジトリ。publish はここへの push
+    /// デプロイ管理のリポジトリ（CD が監視する）。反映はここへの push
     Deploy,
 }
 
@@ -162,12 +163,13 @@ pub struct RemoteDef {
     pub primary: bool,
 }
 
-/// `apps/<app>/app.toml` の `[[repo]]`
+/// `systems/<system>/system.toml` の `[[source]]`（ソース管理の連携）。デプロイ管理のリポジトリも、
+/// 読み込みのときにこの形にする（`role = Deploy`）。
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct RepoDef {
     pub id: String,
-    #[serde(default)]
+    #[serde(skip)]
     pub role: RepoRole,
     /// 既定のブランチ（省略時はリモートの既定ブランチ）
     pub branch: Option<String>,
@@ -183,7 +185,7 @@ pub struct RepoDef {
     pub remotes: Vec<RemoteDef>,
 }
 
-/// 更新アダプタの設定（`[repo.update]`）。
+/// 更新アダプタの設定（`[source.update]`）。
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateSettings {
@@ -213,21 +215,22 @@ pub struct RolesFile {
     pub assign: Vec<RoleAssign>,
 }
 
-/// `apps/<app>/app.toml`
+/// `systems/<system>/system.toml`（システム = 管理の単位）
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct AppFile {
     /// 表示名
     pub name: Option<String>,
     pub description: Option<String>,
-    /// この App が存在する環境。省略時はプロジェクトの全環境
+    /// このシステムが使う環境。省略時はプロジェクトの全環境
     pub envs: Option<Vec<String>>,
-    #[serde(rename = "repo", default)]
+    /// ソース管理の連携（ソースのある git リポジトリ）。読み込みのあと、デプロイ管理のリポジトリも加える
+    #[serde(rename = "source", default)]
     pub repos: Vec<RepoDef>,
     /// コンテナイメージ（docs/adr/0011）
     #[serde(rename = "image", default)]
     pub images: Vec<ImageDef>,
-    /// 系列（docs/adr/0012）。省略時は source リポジトリごとに 1 つの系列とみなす
+    /// 系列（docs/adr/0012）。省略時はソースのリポジトリごとに 1 つの系列とみなす
     #[serde(rename = "line", default)]
     pub lines: Vec<LineDef>,
 }
@@ -247,7 +250,7 @@ pub enum LineStatus {
     Eol,
 }
 
-/// `apps/<app>/app.toml` の `[[line]]`。系列（バージョンの系統）= リポジトリ × ブランチ（docs/adr/0012）。
+/// `systems/<system>/system.toml` の `[[line]]`。系列（バージョンの系統）= ソースのリポジトリ × ブランチ（docs/adr/0012）。
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct LineDef {
@@ -255,7 +258,8 @@ pub struct LineDef {
     pub id: String,
     pub name: Option<String>,
     pub description: Option<String>,
-    /// リポジトリ（同じ App の `[[repo]]` の id）
+    /// ソースのリポジトリ（同じシステムの `[[source]]` の id）
+    #[serde(rename = "source")]
     pub repo: String,
     /// ブランチ（省略時はリポジトリの `branch`、それも無ければリモートの既定ブランチ）
     pub branch: Option<String>,
@@ -267,7 +271,7 @@ pub struct LineDef {
     pub release_tag: Option<String>,
     /// 更新アダプタ（省略時はリポジトリの `updater`）
     pub updater: Option<String>,
-    /// 更新アダプタの設定（あればリポジトリの `[repo.update]` の代わりに使う。系列ごとに JDK が違う場合など）
+    /// 更新アダプタの設定（あればリポジトリの `[source.update]` の代わりに使う。系列ごとに JDK が違う場合など）
     pub update: Option<UpdateSettings>,
     /// 取り込んでいる上流の版（例: Zabbix 本体）。まずは新しい版の検出に使う
     #[serde(default)]
@@ -339,12 +343,13 @@ pub struct ChannelFile {
     pub url: String,
 }
 
-/// `apps/<app>/app.toml` の `[[image]]`。提案の検証でビルド・スキャンし、反映でレジストリへ送る。
+/// `systems/<system>/system.toml` の `[[image]]`。提案の検証でビルド・スキャンし、反映でレジストリへ送る。
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ImageDef {
     pub id: String,
-    /// ビルドするリポジトリ（同じ App の `[[repo]]` の id）
+    /// ビルドするソースのリポジトリ（同じシステムの `[[source]]` の id）
+    #[serde(rename = "source")]
     pub repo: String,
     /// リポジトリからの相対パス（既定: `Dockerfile`）
     pub dockerfile: Option<String>,
@@ -368,11 +373,33 @@ pub enum PublishMode {
     Mirror,
 }
 
-/// Deployment の反映先。
+/// デプロイ管理の git の連携（`deploy/<env>.toml` の `[git]`）。ソースと同じリポジトリなら `source`、
+/// 別のリポジトリなら `forge` と `path`（と必要なら `url`）を書く。
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct GitDeploy {
+    /// ソースと同じリポジトリへ反映する（`[[source]]` の id）
+    pub source: Option<String>,
+    /// 反映先のリポジトリの git ホスティング（`forges/<id>.toml`）
+    pub forge: Option<String>,
+    /// git ホスティング内のパス
+    pub path: Option<String>,
+    /// push に使う URL（省略時は git ホスティングと path から作る）
+    pub url: Option<String>,
+    /// `source` のリモート名（省略時は primary）
+    pub remote: Option<String>,
+    pub mode: PublishMode,
+    /// `branch` / `pull-request` / `mirror` の対象ブランチ
+    pub branch: Option<String>,
+    /// `tag` のタグ名の形（例: `web-api/{date}-{seq}`）
+    pub tag_pattern: Option<String>,
+}
+
+/// 反映先（内部の形。`[git]` を読み込みのときにこの形にする）。
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct PublishTarget {
-    /// push 先のリポジトリ（同じ App の `[[repo]]` の id）
+    /// push 先のリポジトリ（システムのリポジトリの id）
     pub repo: String,
     /// push 先のリモート名（省略時は primary）
     pub remote: Option<String>,
@@ -394,7 +421,7 @@ pub struct ImageTarget {
     pub tags: Vec<String>,
 }
 
-/// `apps/<app>/deploy/<env>.toml`
+/// `systems/<system>/deploy/<env>.toml`（環境ごとのデプロイ管理）
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct DeployFile {
@@ -403,13 +430,16 @@ pub struct DeployFile {
     pub line: Option<String>,
     /// 使う設定 overlay（`config/overlays/<name>`）。省略時は環境名
     pub overlay: Option<String>,
-    /// git の反映先
+    /// git の反映先の連携
+    pub git: Option<GitDeploy>,
+    /// git の反映先（`git` から作る内部の形）
+    #[serde(skip)]
     pub target: Option<PublishTarget>,
     /// イメージの反映先（`target` と両方あるときは、イメージを先に反映する）
     pub image: Option<ImageTarget>,
 }
 
-/// 設定キーの属性（`apps/<app>/config.schema.toml` の `[keys."<pattern>"]`）。
+/// 設定キーの属性（`systems/<system>/config.schema.toml` の `[keys."<pattern>"]`）。
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct KeyAttr {
@@ -425,7 +455,7 @@ pub struct KeyAttr {
     pub must_equal: Vec<String>,
 }
 
-/// `apps/<app>/config.schema.toml`
+/// `systems/<system>/config.schema.toml`
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct SchemaFile {

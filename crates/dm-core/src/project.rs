@@ -9,11 +9,11 @@
 //!   registries/<registry-id>.toml
 //!   channels/<channel-id>.toml
 //!   roles.toml
-//!   apps/<app>/app.toml
-//!   apps/<app>/deploy/<env>.toml
-//!   apps/<app>/config.schema.toml
-//!   apps/<app>/config/base/
-//!   apps/<app>/config/overlays/<env>/
+//!   systems/<system>/system.toml           システム（ソース管理の連携・系列・成果物）
+//!   systems/<system>/deploy/<env>.toml     環境ごとのデプロイ管理の連携
+//!   systems/<system>/config.schema.toml
+//!   systems/<system>/config/base/
+//!   systems/<system>/config/overlays/<env>/
 //! ```
 //!
 //! 形式の誤り（TOML の構文、未知のキー）は読み込みエラーにする。
@@ -56,15 +56,15 @@ pub struct Env {
 #[derive(Debug, Clone)]
 pub struct App {
     pub id: String,
-    /// `apps/<app>/` の絶対パス
+    /// `systems/<system>/` の絶対パス
     pub dir: PathBuf,
     pub def: AppFile,
     /// 環境 ID → Deployment
     pub deploys: BTreeMap<String, DeployFile>,
     pub schema: SchemaFile,
-    /// この App が存在する環境（プロジェクトの環境の順序に並べたもの）
+    /// このシステム が存在する環境（プロジェクトの環境の順序に並べたもの）
     pub envs: Vec<String>,
-    /// 系列。`[[line]]` が無ければ source リポジトリごとに 1 つ（ID はリポジトリ ID）
+    /// 系列。`[[line]]` が無ければ ソースのリポジトリごとに 1 つ（ID はリポジトリ ID）
     pub lines: Vec<LineDef>,
 }
 
@@ -118,7 +118,7 @@ impl Project {
         self.apps
             .iter()
             .find(|a| a.id == id)
-            .ok_or_else(|| Error::not_found(format!("プロジェクト {} に App {id} はありません", self.id())))
+            .ok_or_else(|| Error::not_found(format!("プロジェクト {} にシステム {id} はありません", self.id())))
     }
     pub fn env(&self, id: &str) -> Result<&Env> {
         self.envs
@@ -228,11 +228,18 @@ impl Project {
         }
         let roles: RolesFile = read_optional_toml(&root, "roles.toml")?.unwrap_or_default();
 
-        // App
+        // システム
         let env_ids: Vec<String> = envs.iter().map(|e| e.id.clone()).collect();
         let mut apps = Vec::new();
-        for (id, dir) in list_dirs(&root.join("apps"))? {
-            if !dir.join("app.toml").is_file() {
+        // 以前の形式（apps/<id>/app.toml）は読まない。移行を促す（docs/adr/0013）
+        if list_dirs(&root.join("apps"))?.iter().any(|(_, d)| d.join("app.toml").is_file()) {
+            issues.push(Issue::error(
+                "apps",
+                "以前の形式（apps/<id>/app.toml）です。systems/<id>/system.toml へ移してください（[[repo]] → [[source]]、反映先は deploy/<env>.toml の [git]。docs/adr/0013）",
+            ));
+        }
+        for (id, dir) in list_dirs(&root.join("systems"))? {
+            if !dir.join("system.toml").is_file() {
                 continue;
             }
             let refs = Refs { env_ids: &env_ids, forges: &forges, registries: &registries, channels: &channels };
@@ -243,7 +250,7 @@ impl Project {
     }
 }
 
-/// App の検証で参照するプロジェクトの定義。
+/// システムの検証で参照するプロジェクトの定義。
 struct Refs<'a> {
     env_ids: &'a [String],
     forges: &'a BTreeMap<String, ForgeFile>,
@@ -300,11 +307,11 @@ pub fn placeholders(pattern: &str) -> Option<Vec<&str>> {
 
 fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Issue>) -> Result<App> {
     let Refs { env_ids, forges, registries, .. } = *refs;
-    let rel = format!("apps/{id}");
+    let rel = format!("systems/{id}");
     if !is_valid_id(id) {
-        issues.push(Issue::error(&rel, format!("App ID {id:?} は使えません")));
+        issues.push(Issue::error(&rel, format!("システム ID {id:?} は使えません")));
     }
-    let def: AppFile = read_toml(root, &format!("{rel}/app.toml"))?;
+    let mut def: AppFile = read_toml(root, &format!("{rel}/system.toml"))?;
 
     // 存在する環境（プロジェクトの順序に並べる）
     let envs: Vec<String> = match &def.envs {
@@ -312,18 +319,20 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
         Some(list) => {
             for e in list {
                 if !env_ids.contains(e) {
-                    issues
-                        .push(Issue::error(format!("{rel}/app.toml"), format!("環境 {e} はプロジェクトにありません")));
+                    issues.push(Issue::error(
+                        format!("{rel}/system.toml"),
+                        format!("環境 {e} はプロジェクトにありません"),
+                    ));
                 }
             }
             env_ids.iter().filter(|e| list.contains(e)).cloned().collect()
         }
     };
 
-    // リポジトリ
+    // ソース管理のリポジトリ
     let mut repo_ids = BTreeSet::new();
     for r in &def.repos {
-        let loc = format!("{rel}/app.toml#repo.{}", r.id);
+        let loc = format!("{rel}/system.toml#source.{}", r.id);
         if !is_valid_id(&r.id) {
             issues.push(Issue::error(&loc, format!("リポジトリ ID {:?} は使えません", r.id)));
         }
@@ -364,12 +373,12 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
     // イメージ
     let mut image_ids = BTreeSet::new();
     for im in &def.images {
-        let loc = format!("{rel}/app.toml#image.{}", im.id);
+        let loc = format!("{rel}/system.toml#image.{}", im.id);
         if !is_valid_id(&im.id) || !image_ids.insert(im.id.clone()) {
             issues.push(Issue::error(&loc, format!("イメージ ID {:?} が使えないか重複しています", im.id)));
         }
         if !repo_ids.contains(&im.repo) {
-            issues.push(Issue::error(&loc, format!("repo {} はこの App にありません", im.repo)));
+            issues.push(Issue::error(&loc, format!("source {} はこのシステムのソース管理にありません", im.repo)));
         }
         if !registries.contains_key(&im.registry) {
             issues.push(Issue::error(
@@ -402,27 +411,30 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
     // 系列
     let lines = load_lines(&rel, &def, refs, issues);
 
-    // Deployment
-    let deploys: BTreeMap<String, DeployFile> = read_dir_tomls(dir, "deploy").map_err(|e| prefix_err(&rel, e))?;
-    for (env, d) in &deploys {
+    // デプロイ管理（環境ごと）
+    let mut deploys: BTreeMap<String, DeployFile> = read_dir_tomls(dir, "deploy").map_err(|e| prefix_err(&rel, e))?;
+    let mut deploy_repos: Vec<RepoDef> = Vec::new();
+    for (env, d) in deploys.iter_mut() {
         let loc = format!("{rel}/deploy/{env}.toml");
         if !envs.contains(env) {
-            issues.push(Issue::error(&loc, format!("環境 {env} はこの App の envs にありません")));
+            issues.push(Issue::error(&loc, format!("環境 {env} はこのシステムの envs にありません")));
         }
         match &d.line {
             Some(l) if !lines.iter().any(|x| &x.id == l) => {
-                issues.push(Issue::error(&loc, format!("line {l} はこの App の系列にありません")))
+                issues.push(Issue::error(&loc, format!("line {l} はこのシステムの系列にありません")))
             }
-            None if lines.len() > 1 && (d.target.is_some() || d.image.is_some()) => issues.push(Issue::warning(
+            None if lines.len() > 1 && (d.git.is_some() || d.image.is_some()) => issues.push(Issue::warning(
                 &loc,
-                "この App には系列が複数あります。どの系列を出すかを line に書いてください",
+                "このシステムには系列が複数あります。どの系列を出すかを line に書いてください",
             )),
             _ => {}
         }
         if let Some(it) = &d.image {
             if !image_ids.contains(&it.image) {
-                issues
-                    .push(Issue::error(&loc, format!("image.image {} はこの App の [[image]] にありません", it.image)));
+                issues.push(Issue::error(
+                    &loc,
+                    format!("image.image {} はこのシステムの [[image]] にありません", it.image),
+                ));
             }
             for t in &it.tags {
                 if t.is_empty() || !t.chars().all(|c| c.is_ascii_alphanumeric() || "._-{}".contains(c)) {
@@ -430,17 +442,18 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
                 }
             }
         }
-        let Some(t) = &d.target else { continue };
-        match def.repos.iter().find(|r| r.id == t.repo) {
-            None => issues.push(Issue::error(&loc, format!("target.repo {} はこの App にありません", t.repo))),
-            Some(r) => {
-                if let Some(name) = &t.remote
-                    && !r.remotes.iter().any(|rm| &rm.name == name)
-                {
-                    issues.push(Issue::error(&loc, format!("target.remote {name} はリポジトリ {} にありません", r.id)));
-                }
-            }
-        }
+        let Some(g) = &d.git else { continue };
+        let Some((repo, remote)) = deploy_repo(g, &def.repos, &mut deploy_repos, refs, &loc, issues) else {
+            continue;
+        };
+        d.target = Some(PublishTarget {
+            repo,
+            remote,
+            mode: g.mode,
+            branch: g.branch.clone(),
+            tag_pattern: g.tag_pattern.clone(),
+        });
+        let t = &g;
         match t.mode {
             PublishMode::Tag if t.tag_pattern.is_none() => {
                 issues.push(Issue::error(&loc, "mode = \"tag\" には tag_pattern が必要です"))
@@ -459,7 +472,7 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
             if !envs.contains(e) {
                 issues.push(Issue::error(
                     format!("{rel}/config.schema.toml"),
-                    format!("keys.{pattern:?} の must_equal の環境 {e} はこの App にありません"),
+                    format!("keys.{pattern:?} の must_equal の環境 {e} はこのシステムにありません"),
                 ));
             }
         }
@@ -481,10 +494,92 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
         }
     }
 
+    def.repos.extend(deploy_repos);
     Ok(App { id: id.to_string(), dir: dir.to_path_buf(), def, deploys, schema, envs, lines })
 }
 
-/// 系列を検証し、`[[line]]` が無ければ source リポジトリごとの系列を作る。
+/// デプロイ管理の `[git]` を、システムのリポジトリ（id）とリモート名にする。ソース管理と同じリポジトリなら
+/// それを使い、別のリポジトリなら反映先のリポジトリとして加える（同じものは 1 つにまとめる）。
+fn deploy_repo(
+    g: &GitDeploy,
+    sources: &[RepoDef],
+    deploy_repos: &mut Vec<RepoDef>,
+    refs: &Refs,
+    loc: &str,
+    issues: &mut Vec<Issue>,
+) -> Option<(String, Option<String>)> {
+    match (&g.source, &g.forge, &g.path) {
+        (Some(src), None, None) if g.url.is_none() => {
+            let Some(r) = sources.iter().find(|r| &r.id == src) else {
+                issues.push(Issue::error(loc, format!("git.source {src} はこのシステムのソース管理にありません")));
+                return None;
+            };
+            if let Some(name) = &g.remote
+                && !r.remotes.iter().any(|rm| &rm.name == name)
+            {
+                issues.push(Issue::error(loc, format!("git.remote {name} はリポジトリ {} にありません", r.id)));
+            }
+            Some((r.id.clone(), g.remote.clone()))
+        }
+        (None, Some(forge), Some(path)) => {
+            if !refs.forges.contains_key(forge) {
+                issues.push(Issue::error(loc, format!("git ホスティング {forge} がありません（forges/{forge}.toml）")));
+            }
+            if g.remote.is_some() {
+                issues.push(Issue::warning(loc, "git.remote は source を書いたときだけ使います"));
+            }
+            // ソース管理と同じリポジトリなら、そのリポジトリ・リモートへ反映する
+            for r in sources {
+                if let Some(rm) = r.remotes.iter().find(|rm| &rm.forge == forge && &rm.path == path) {
+                    return Some((r.id.clone(), Some(rm.name.clone())));
+                }
+            }
+            if let Some(r) = deploy_repos.iter().find(|r| r.remotes[0].forge == *forge && r.remotes[0].path == *path) {
+                return Some((r.id.clone(), None));
+            }
+            let base: String = path
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' { c } else { '-' })
+                .collect::<String>()
+                .trim_matches(['-', '_'])
+                .to_string();
+            let base = if base.is_empty() { "deploy".to_string() } else { base };
+            let taken = |id: &str| sources.iter().chain(deploy_repos.iter()).any(|r| r.id == id);
+            let mut id = base.clone();
+            let mut n = 2;
+            while taken(&id) {
+                id = format!("{base}-{n}");
+                n += 1;
+            }
+            deploy_repos.push(RepoDef {
+                id: id.clone(),
+                role: RepoRole::Deploy,
+                branch: None,
+                updater: None,
+                update: UpdateSettings::default(),
+                scan: Vec::new(),
+                remotes: vec![RemoteDef {
+                    name: "origin".into(),
+                    forge: forge.clone(),
+                    path: path.clone(),
+                    url: g.url.clone(),
+                    primary: true,
+                }],
+            });
+            Some((id, None))
+        }
+        _ => {
+            issues.push(Issue::error(loc, "[git] には source か、forge と path を書いてください（どちらか一方）"));
+            None
+        }
+    }
+}
+
+/// 系列を検証し、`[[line]]` が無ければ ソースのリポジトリごとの系列を作る。
 fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) -> Vec<LineDef> {
     if def.lines.is_empty() {
         return def
@@ -510,7 +605,7 @@ fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) ->
     let mut ids = BTreeSet::new();
     let mut refs_seen = BTreeSet::new();
     for l in &def.lines {
-        let loc = format!("{rel}/app.toml#line.{}", l.id);
+        let loc = format!("{rel}/system.toml#line.{}", l.id);
         if !is_valid_line_id(&l.id) || !ids.insert(l.id.clone()) {
             issues.push(Issue::error(
                 &loc,
@@ -518,7 +613,9 @@ fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) ->
             ));
         }
         match def.repos.iter().find(|r| r.id == l.repo) {
-            None => issues.push(Issue::error(&loc, format!("repo {} はこの App にありません", l.repo))),
+            None => {
+                issues.push(Issue::error(&loc, format!("source {} はこのシステムのソース管理にありません", l.repo)))
+            }
             Some(r) => {
                 let branch = l.branch.as_deref().or(r.branch.as_deref()).unwrap_or("");
                 if !refs_seen.insert((l.repo.clone(), branch.to_string())) {
@@ -753,23 +850,36 @@ mod tests {
         write(&root, "forges/git.toml", "kind = \"generic\"\nbase_url = \"https://git.example.com\"\n");
         write(
             &root,
-            "apps/api/app.toml",
+            "systems/api/system.toml",
             r#"
 envs = ["dev", "prod", "qa"]
-[[repo]]
+[[source]]
 id = "src"
 remotes = [{ name = "origin", forge = "git", path = "api.git", primary = true },
            { name = "mirror", forge = "nope", path = "api.git" }]
 "#,
         );
-        write(&root, "apps/api/deploy/prod.toml", "[target]\nrepo = \"src\"\nmode = \"branch\"\n");
-        write(&root, "apps/api/config/overlays/staging/app.properties", "a=1\n");
+        write(&root, "systems/api/deploy/prod.toml", "[git]\nsource = \"src\"\nmode = \"branch\"\n");
+        // ソースと別のリポジトリへの反映（デプロイ管理の連携）
+        write(
+            &root,
+            "systems/api/deploy/dev.toml",
+            "[git]\nforge = \"git\"\npath = \"group/api-delivery.git\"\nmode = \"branch\"\nbranch = \"env/dev\"\n",
+        );
+        write(&root, "systems/api/config/overlays/staging/app.properties", "a=1\n");
 
         let p = Project::load(&root).unwrap();
         assert_eq!(p.id(), "demo");
         assert_eq!(p.envs.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["dev", "prod"]);
         let app = p.app("api").unwrap();
         assert_eq!(app.envs, ["dev", "prod"]);
+        // dev は別のリポジトリ（反映先として加わる）、prod はソースと同じリポジトリ
+        let dev = app.deploys["dev"].target.as_ref().unwrap();
+        assert_eq!(dev.repo, "api-delivery-git");
+        let delivery = app.repo("api-delivery-git").unwrap();
+        assert_eq!((delivery.role, delivery.remotes[0].path.as_str()), (RepoRole::Deploy, "group/api-delivery.git"));
+        assert_eq!(app.deploys["prod"].target.as_ref().unwrap().repo, "src");
+        assert_eq!(app.lines.len(), 1, "反映先のリポジトリは系列にならない");
         let msgs: Vec<&str> = p.issues.iter().map(|i| i.message.as_str()).collect();
         assert!(msgs.iter().any(|m| m.contains("環境 qa はプロジェクトにありません")), "{msgs:?}");
         assert!(msgs.iter().any(|m| m.contains("Forge 接続 nope がありません")), "{msgs:?}");
@@ -803,15 +913,15 @@ remotes = [{ name = "origin", forge = "git", path = "api.git", primary = true },
         write(&root, "channels/mvn.toml", "kind = \"maven\"\nurl = \"https://repo.example.com/maven2/\"\n");
         write(
             &root,
-            "apps/httpd/app.toml",
+            "systems/httpd/system.toml",
             r#"
-[[repo]]
+[[source]]
 id = "httpd"
 remotes = [{ name = "origin", forge = "github", path = "o/httpd", primary = true }]
 
 [[line]]
 id = "1.7"
-repo = "httpd"
+source = "httpd"
 branch = "v1.7"
 status = "maintained"
 versions = "1.7.*"
@@ -833,30 +943,30 @@ tags = ["{version}", "1.7", "latest"]
 
 [[line]]
 id = "2.0"
-repo = "httpd"
+source = "httpd"
 branch = "v2.0"
 status = "dev"
 "#,
         );
         write(
             &root,
-            "apps/bad/app.toml",
+            "systems/bad/system.toml",
             r#"
-[[repo]]
+[[source]]
 id = "src"
 
 [[line]]
 id = "Main"
-repo = "src"
+source = "src"
 release_tag = "release"
 
 [[line]]
 id = "other"
-repo = "nope"
+source = "nope"
 
 [[line]]
 id = "x"
-repo = "src"
+source = "src"
 upstream = [{ name = "zbx", file = "../.env", key = "V", source = "git@example:z.git" }, { name = "php", path = "sources/php", source_tag = "php-" }]
 
 [[line.artifact]]
@@ -873,8 +983,24 @@ channel = "central"
 coordinates = "only-artifact"
 "#,
         );
-        write(&root, "apps/plain/app.toml", "[[repo]]\nid = \"api\"\n[[repo]]\nid = \"delivery\"\nrole = \"deploy\"\n");
+        write(&root, "systems/plain/system.toml", "[[source]]\nid = \"api\"\n");
+        // 設定に役割は書けない（ソース管理・デプロイ管理のどちらに書いたかで決まる）
+        write(&root, "systems/roled/system.toml", "[[source]]\nid = \"api\"\nrole = \"deploy\"\n");
 
+        let err = Project::load(&root).unwrap_err();
+        assert!(err.message.contains("role"), "{err}");
+        fs::remove_dir_all(root.join("systems/roled")).unwrap();
+        // 以前の形式が残っていれば移行を促す
+        write(
+            &root,
+            "apps/old/app.toml",
+            "[[repo]]
+id = \"api\"
+",
+        );
+        let p = Project::load(&root).unwrap();
+        assert!(p.issues.iter().any(|i| i.location == "apps" && i.level == "error"), "{:?}", p.issues);
+        fs::remove_dir_all(root.join("apps")).unwrap();
         let p = Project::load(&root).unwrap();
         assert!(p.envs.is_empty());
         let httpd = p.app("httpd").unwrap();
@@ -884,17 +1010,17 @@ coordinates = "only-artifact"
         assert_eq!(l17.status, LineStatus::Maintained);
         assert_eq!(l17.update.as_ref().and_then(|u| u.jdk), Some(25));
         assert_eq!(l17.artifacts.len(), 2);
-        assert!(!p.issues.iter().any(|i| i.location.starts_with("apps/httpd")), "{:?}", p.issues);
-        // [[line]] の無い App は source リポジトリごとに系列を持つ
+        assert!(!p.issues.iter().any(|i| i.location.starts_with("systems/httpd")), "{:?}", p.issues);
+        // [[line]] の無いシステムはソースのリポジトリごとに系列を持つ
         let plain = p.app("plain").unwrap();
         assert_eq!(plain.lines.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["api"]);
 
         let msgs: Vec<&str> =
-            p.issues.iter().filter(|i| i.location.starts_with("apps/bad")).map(|i| i.message.as_str()).collect();
+            p.issues.iter().filter(|i| i.location.starts_with("systems/bad")).map(|i| i.message.as_str()).collect();
         for want in [
             "系列 ID \"Main\"",
             "release_tag \"release\"",
-            "repo nope はこの App にありません",
+            "source nope はこのシステムのソース管理にありません",
             "ブランチ \"\" を使う系列が複数あります",
             "upstream の file \"../.env\"",
             "upstream の path \"sources/php\"",
