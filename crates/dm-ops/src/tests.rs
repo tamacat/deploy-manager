@@ -367,8 +367,19 @@ fn links_forges_and_sources() {
     let t = run(&c, "source.test", json!({ "project": "link", "system": "app", "source": "app" }));
     assert_eq!(t["ok"], true, "{t}");
 
-    // 2 つ目は 1 つ目の後ろ（[[line]] より前）に入る。コメントは残る
+    // 更新の提案は、JDK が決まっていなければ clone の前に断る（どこで決めるかを示す）
+    let err = execute(&c, "change.propose", &json!({ "project": "link", "system": "app" })).unwrap_err();
+    assert!(err.message.contains("リポジトリ app のビルドに使う JDK"), "{err}");
+    let v = run(&c, "source.update", json!({ "project": "link", "system": "app", "source": "app", "jdk": "21" }));
+    assert_eq!(v["changed"], json!(["jdk"]), "{v}");
     let f = root.join("systems/app/system.toml");
+    assert!(std::fs::read_to_string(&f).unwrap().contains("update = { jdk = 21 }"));
+    let err = execute(&c, "change.propose", &json!({ "project": "link", "system": "app" })).unwrap_err();
+    assert!(err.message.contains("JDK 21 の場所がありません"), "{err}");
+    run(&c, "source.update", json!({ "project": "link", "system": "app", "source": "app", "jdk": "" }));
+    assert!(!std::fs::read_to_string(&f).unwrap().contains("jdk"));
+
+    // 2 つ目は 1 つ目の後ろ（[[line]] より前）に入る。コメントは残る
     let text = std::fs::read_to_string(&f).unwrap();
     std::fs::write(&f, format!("{text}\n# 系列\n[[line]]\nid = \"main\"\nsource = \"app\"\n")).unwrap();
     git(&root, &["commit", "-q", "-am", "系列"]);
@@ -727,6 +738,29 @@ fn configures_lines_artifacts_and_stores() {
     let sys = read("systems/app/system.toml");
     assert!(!sys.contains("update =") && sys.contains("status = \"maintained\""), "{sys}");
     assert_eq!(subject(), "dm: システム app の系列 1.7 を変更");
+    // 上流の版（1 つ）: 1 行の配列で書き、名前を空にすると消す
+    let v = run(
+        &c,
+        "line.update",
+        pj(
+            json!({ "system": "app", "line": "2.0", "upstream_name": "zabbix", "upstream_path": "sources/zabbix-{version}", "upstream_source": "https://github.com/zabbix/zabbix.git" }),
+        ),
+    );
+    assert_eq!(v["changed"], json!(["upstream"]), "{v}");
+    let sys = read("systems/app/system.toml");
+    assert!(
+        sys.contains("upstream = [{ name = \"zabbix\", path = \"sources/zabbix-{version}\", source = \"https://github.com/zabbix/zabbix.git\" }]"),
+        "{sys}"
+    );
+    run(
+        &c,
+        "line.update",
+        pj(json!({ "system": "app", "line": "2.0", "upstream_file": "VERSION", "upstream_key": "ZBX" })),
+    );
+    let sys = read("systems/app/system.toml");
+    assert!(sys.contains("file = \"VERSION\"") && !sys.contains("path = \"sources"), "{sys}");
+    run(&c, "line.update", pj(json!({ "system": "app", "line": "2.0", "upstream_name": "" })));
+    assert!(!read("systems/app/system.toml").contains("upstream"));
 
     // 削除: 使われている置き場は削除しない
     let e = execute(&c, "registry.delete", &pj(json!({ "registry": "hub" }))).unwrap_err();
@@ -894,6 +928,29 @@ fn publish_gates() {
     assert_eq!(list[0]["state"], "validated", "{list}");
     let ledger = run(&bob, "ledger.verify", json!({ "project": "billing", "system": "web-api" }));
     assert_eq!(ledger[0]["ok"], true);
+
+    // 1 人で保守するプロジェクト: 提案者自身の承認を認める設定
+    let set = run(&bob, "project.update", json!({ "project": "billing", "self_approval": true }));
+    assert_eq!(set["changed"], json!(["self_approval"]), "{set}");
+    let toml = std::fs::read_to_string(ws_dir(&bob).join("billing/project.toml")).unwrap();
+    assert!(toml.contains("self_approval = true"), "{toml}");
+    let mut unsigned = input.clone();
+    unsigned["unsigned"] = true.into();
+    let ok = run(&bob, "change.approve", unsigned);
+    assert_eq!(ok["self_approval"], true, "{ok}");
+    assert_eq!(ok["state"], "approved", "{ok}");
+    let show = run(&bob, "change.show", input.clone());
+    assert_eq!(show["self_approval_allowed"], true);
+    assert!(show["approvals"][0]["problem"].is_null(), "{show}");
+    assert!(show["history"].to_string().contains("提案者自身の承認"), "{show}");
+    // 設定を戻すと、その承認は数えない
+    run(&bob, "project.update", json!({ "project": "billing", "self_approval": false }));
+    let show = run(&bob, "change.show", input);
+    assert!(show["approvals"][0]["problem"].to_string().contains("提案者自身"), "{show}");
+}
+
+fn ws_dir(ctx: &Context) -> PathBuf {
+    ctx.ws.file.parent().unwrap().to_path_buf()
 }
 
 fn file_url(p: &Path) -> String {

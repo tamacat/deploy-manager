@@ -20,7 +20,7 @@
     generic: 'repo.git',
   };
 
-  const blank = () => ({ id: '', forge: forges[0]?.id ?? '', path: '', url: '', branch: '', updater: '' });
+  const blank = () => ({ id: '', forge: forges[0]?.id ?? '', path: '', url: '', branch: '', updater: '', jdk: '' });
   let f = $state(blank());
   let probe = $state(null);
   let probing = $state(false);
@@ -36,13 +36,14 @@
         url: m.url_set ?? '',
         branch: source.branch ?? '',
         updater: source.updater ?? '',
+        jdk: source.update?.jdk ? String(source.update.jdk) : '',
       };
     } else f = blank();
   });
 
   const forge = $derived(forges.find((x) => x.id === f.forge));
   const idOk = $derived(/^[a-z0-9][a-z0-9_-]*$/.test(f.id));
-  const ok = $derived(idOk && f.forge && f.path.trim());
+  const ok = $derived(idOk && f.forge && f.path.trim() && (!f.updater || !f.jdk.trim() || /^\d+$/.test(f.jdk.trim())));
   // 確かめた値と今の値が違えば、結果は古い
   const stale = $derived(probe && (probe.forge !== f.forge || probe.path !== f.path.trim().replace(/^\/+|\/+$/g, '')));
 
@@ -61,12 +62,13 @@
   }
 
   async function save() {
-    const input = { system, source: f.id, forge: f.forge, path: f.path, url: f.url, branch: f.branch, updater: f.updater };
+    const input = { system, source: f.id, forge: f.forge, path: f.path, url: f.url, branch: f.branch, updater: f.updater, jdk: f.updater ? f.jdk : '' };
     if (source) await act(`ソース ${f.id} の変更`, 'source.update', input, { inDialog: true });
     else {
       if (!input.url) delete input.url;
       if (!input.branch) delete input.branch;
       if (!input.updater) delete input.updater;
+      if (!input.jdk) delete input.jdk;
       await act(`ソース ${f.id} の連携`, 'source.create', input, { inDialog: true });
     }
   }
@@ -106,6 +108,12 @@
       <option value="maven">Maven（dependency-auto-update-tool）</option>
     </select>
   </label>
+  {#if f.updater}
+    <label class="field">ビルドに使う JDK（メジャー版。例: 21。系列に JDK が無いときに使います。workspace.toml の [jdk] に場所が要ります）
+      <input bind:value={f.jdk} class="mono" inputmode="numeric" placeholder="21" />
+    </label>
+    {#if f.jdk.trim() && !/^\d+$/.test(f.jdk.trim())}<span class="small bad-text">数で入れてください（例: 21）</span>{/if}
+  {/if}
   <div class="row">
     <button type="button" onclick={test} disabled={probing || !f.forge || !f.path.trim()}>{probing ? '確かめています…' : '確かめる'}</button>
     <span class="small muted">git ls-remote でブランチとタグを、対応するホスティングでは API で PR を読みます（読むだけ）</span>

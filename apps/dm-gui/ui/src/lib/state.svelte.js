@@ -11,6 +11,8 @@ export const ui = $state({
   change: null,
   /** 開いている系列（{ app, line }） */
   line: null,
+  /** 一覧の画面（findings・changes）を開くときの絞り込み（{ system }） */
+  filter: null,
   notices: [],
   /** 操作からの通知（デバイス認可のコードなど） */
   messages: [],
@@ -32,11 +34,12 @@ export function dismiss(id) {
   if (i >= 0) ui.notices.splice(i, 1);
 }
 
-/** 画面を切り替える。arg は change（{ app, change }）か line（{ app, line }）の画面で使う */
+/** 画面を切り替える。arg は change（{ app, change }）・line（{ app, line }）の画面と、一覧の絞り込み（{ system }）で使う */
 export function go(view, arg = null) {
   ui.view = view;
   ui.change = view === 'change' ? arg : null;
   ui.line = view === 'line' ? arg : null;
+  ui.filter = view === 'findings' || view === 'changes' ? arg : null;
 }
 
 export function refresh() {

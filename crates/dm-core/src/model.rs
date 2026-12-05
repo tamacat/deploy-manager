@@ -19,6 +19,10 @@ pub struct ProjectFile {
     /// 環境へ反映しないプロジェクト（OSS の配布物など）では空でよい（docs/adr/0012）
     #[serde(default)]
     pub environments: Vec<String>,
+    /// 提案者自身の承認を認める（1 人で保守するプロジェクト向け。docs/design.md 9.3）。
+    /// 既定は認めない（職務の分離）。認めた承認は記録に `self_approval = true` を残す
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub self_approval: bool,
 }
 
 /// `envs/<env>.toml`

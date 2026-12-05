@@ -264,6 +264,7 @@ fn project_structure(ctx: &Context, input: &Value) -> Result<Value> {
             "id": p.id(),
             "name": p.def.name,
             "description": p.def.description,
+            "self_approval": p.def.self_approval,
             "root": p.root.display().to_string(),
             "issues": p.issues.iter().filter(|i| !i.location.starts_with("systems/")).collect::<Vec<_>>(),
         },

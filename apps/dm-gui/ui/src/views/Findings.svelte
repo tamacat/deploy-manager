@@ -4,7 +4,7 @@
   import { kindLabel, severityLabel, time } from '../lib/format.js';
   import { call, ui } from '../lib/state.svelte.js';
 
-  let app = $state('');
+  let app = $state(ui.filter?.system ?? '');
   let kind = $state('');
   let minSeverity = $state('');
   let selected = $state(null);

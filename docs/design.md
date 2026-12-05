@@ -20,6 +20,9 @@
 | v0.10 | 2026-12-04 | M2（検査と更新の履歴）を実装し、結果を追記（12.7）。`inventory.check` / `inventory.diff` / `inventory.history`。日時ごとのスナップショットを全体の状態として保存する |
 | v0.11 | 2026-12-05 | M3（観測を中心にした GUI）を実装し、結果を追記（12.7）。状態・系列の詳細・検査・変化の画面。ナビゲーションを観測・更新・その他に分けた |
 | v0.12 | 2026-12-05 | M4（系列ごとの更新、既存の PR の取り込み、上流の版の検出）を実装し、結果を追記（12.7）。`change.propose` の `line`、`change.adopt`、`upstream` の `source`・`source_tag`・`track` |
+| v0.20 | 2026-12-05 | 1 人で保守するプロジェクトのため、`project.toml` に `self_approval`（提案者自身の承認を認める。既定は認めない）を足した（9.3、[計画の立て直し](review/2026-12-05-plan-reset.md) 14.5）。`project.update` と構成の画面のプロジェクトの設定で変える。認めた承認は記録に残す |
+| v0.19 | 2026-12-05 | S7（実際のリポジトリで スキャン → 提案 → 検証 → 承認 を画面で通す）の結果を追記した（[計画の立て直し](review/2026-12-05-plan-reset.md) 14 節）。ソースにビルドの JDK（`[[source]] update.jdk`、`source.create`・`source.update` の `jdk`）を書けるようにし、系列に JDK が無いときに使う。提案は JDK が決まっていなければアダプタを動かす前に止める。画面はシステムごとのスキャン、提案のダイアログの設定の表示、変更の詳細の要約（入る更新・直す脆弱性・入らない更新）、提案者の承認の抑止、レビュー用 PR の push の確認を足した |
+| v0.18 | 2026-12-05 | S6（tamacat を空から作り直す）の結果を追記した（[計画の立て直し](review/2026-12-05-plan-reset.md) 13 節）。系列の上流の版（`upstream` を 1 つ）を `line.create`・`line.update` で書けるようにし、画面に系列の「もとに追加」（設定と、選んだ成果物を写す）を足した。階層は変えない |
 | v0.17 | 2026-12-05 | S5（系列・成果物・置き場）を実装した（[計画の立て直し](review/2026-12-05-plan-reset.md) 12 節）。`registry.*`・`channel.*`・`line.create`・`line.update`・`line.delete`・`artifact.*`（設定は人だけ）、`registry.test`・`channel.test`（読み取り）。表の追加は子の表を含む塊の終わりにテキストで入れる |
 | v0.16 | 2026-12-05 | S4（環境の設定とデプロイ管理）を実装した（[計画の立て直し](review/2026-12-05-plan-reset.md) 11 節）。`env.create`・`env.update`・`env.order`・`env.delete`、`deploy.update`・`deploy.delete`（人だけ）、`deploy.test`（読み取り）。キーを消すとき、その前のコメントは次の項目へ移して残す |
 | v0.15 | 2026-12-05 | S3（git ホスティングとの接続とリポジトリの連携）を実装した（[計画の立て直し](review/2026-12-05-plan-reset.md) 10 節）。`forge.create`・`forge.update`・`forge.delete`、`source.create`・`source.update`・`source.delete`（人だけ）、`forge.test`・`source.test`（読み取り）。書き換えで新しく設定の誤りが出るなら元に戻す |
@@ -619,6 +622,7 @@ apply    → ブランチ作成、コミット、（設定により）push と P
   1. ホスティングの PR 承認（`approval_read` を持つアダプタ）。承認者・日時・PR の URL を根拠として記録
   2. ツール独自の承認記録: 承認者が GUI / CLI で承認すると、`systems/<id>/approvals/<change-id>/<approver>.toml` を **署名付きコミット**（SSH / GPG 署名）で管理リポジトリに追加する。`generic` を含むすべてのホスティングで使える
 - 本番向けのゲートでは、承認者が人であること、必要数を満たすこと、提案者と承認者が別人であることを `dm-core` が検証する。
+- 例外: 1 人で保守するプロジェクト（tamacat など）では、`project.toml` の `self_approval = true` で提案者自身の承認を認める（既定は認めない）。認めた承認は承認記録に `self_approval = true`、履歴に「提案者自身の承認」と残し、後から分かるようにする。設定を外すと、その承認は数えない。複数の人で運用するプロジェクトでは使わない
 - 管理リポジトリのブランチ保護が使えるホスティングでは、併用して改ざんを防ぐ。
 
 ### 9.4 AI 連携の安全策
@@ -709,7 +713,7 @@ P1 は、git ホスティングの API と HTTP クライアントが要らな�
 4. `publish.run`: 次をすべて満たすときだけ push する。満たさない理由は `dry_run` で確認できる
    - 状態が validated / approved / published で、その環境に未反映
    - 昇格順（App の `envs` の順）で前の環境に反映済み
-   - 承認数が環境の `approvals` 以上。数えるのは、提案者以外の、署名が有効で署名者（管理リポジトリの `allowed_signers` のプリンシパル）が承認者と一致する承認だけ（`allow_unsigned_approvals = true` の環境は署名なしも数える）
+   - 承認数が環境の `approvals` 以上。数えるのは、提案者以外の（プロジェクトの `self_approval = true` なら提案者自身も）、署名が有効で署名者（管理リポジトリの `allowed_signers` のプリンシパル）が承認者と一致する承認だけ（`allow_unsigned_approvals = true` の環境は署名なしも数える）
    - 操作主体が環境の `publish_roles` のいずれかを持つ
    - AI（MCP）からは本番環境（`production = true`）に反映できない
    - `mode` は `branch` / `mirror`（`<commit>:refs/heads/<branch>`）と `tag`（注釈付きタグ。`tag_pattern` の `{app}` `{env}` `{change}` `{date}` `{seq}`）。force push はしない。`pull-request` は P1b

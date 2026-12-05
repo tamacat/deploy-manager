@@ -19,7 +19,7 @@ pub fn all() -> Vec<Op> {
     vec![
         Op {
             name: "project.update",
-            summary: "プロジェクトの表示名・説明を変える（project.toml。コメントは残す）",
+            summary: "プロジェクトの表示名・説明・提案者自身の承認を認めるかを変える（project.toml。コメントは残す）",
             access: Access::LocalWrite,
             ai: false,
             input: || {
@@ -27,6 +27,10 @@ pub fn all() -> Vec<Op> {
                     schema::project(),
                     string("name", "表示名（空で消す）", false),
                     string("description", "説明（空で消す）", false),
+                    schema::boolean(
+                        "self_approval",
+                        "提案者自身の承認を認める（1 人で保守するプロジェクト向け。既定は認めない）",
+                    ),
                 ])
             },
             handler: project_update,
@@ -85,6 +89,16 @@ fn project_update(ctx: &Context, input: &Value) -> Result<Value> {
         if set_text(doc.as_table_mut(), key, input.get(key))? {
             changed.push(key);
         }
+    }
+    if let Some(b) = input.get("self_approval").and_then(Value::as_bool)
+        && b != p.def.self_approval
+    {
+        if b {
+            doc["self_approval"] = value(true);
+        } else {
+            doc.as_table_mut().remove("self_approval");
+        }
+        changed.push("self_approval");
     }
     let commit =
         save(ctx, &p, &[(&path, Some(doc.to_string()))], &format!("dm: プロジェクト {} の設定を変更", p.id()))?;

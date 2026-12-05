@@ -93,7 +93,71 @@ fn line_schema(create: bool) -> Value {
         string("versions", "この系列の版の形（例: 1.7.*。空で消す）", false),
         string("release_tag", "リリースの git タグの形（例: v{version}。空でタグを打たない系列）", false),
         string("jdk", "ビルドに使う JDK のメジャー版（例: 25。空でリポジトリの設定）", false),
+        string("upstream_name", "取り込んでいる上流の名前（例: zabbix。空で上流の設定を消す）", false),
+        string("upstream_path", "上流の版を名前に含むパスの形（例: sources/zabbix-{version}）", false),
+        string("upstream_file", "上流の版を書いたファイル（upstream_key と一緒に。path の代わり）", false),
+        string("upstream_key", "そのファイルの KEY=VALUE の KEY", false),
+        string("upstream_source", "上流の git リポジトリの URL（新しい版をタグから探す）", false),
+        string("upstream_source_tag", "上流のタグの形（既定 {version}）", false),
+        string("upstream_track", "追う版の範囲（例: 7.0.*。既定は今の版の先頭 2 つの数字）", false),
     ])
+}
+
+const UPSTREAM_KEYS: [&str; 7] = ["name", "path", "file", "key", "source", "source_tag", "track"];
+
+/// 上流の版（`upstream`）。画面で扱うのは 1 つだけ（2 つ以上ある系列は設定ファイルで書く）。
+/// `upstream_name` を空にすると消す。変わったら true。
+fn set_upstream(t: &mut Table, input: &Value) -> Result<bool> {
+    if !UPSTREAM_KEYS.iter().any(|k| input.get(format!("upstream_{k}")).is_some()) {
+        return Ok(false);
+    }
+    let before = t.get("upstream").map(|u| u.to_string());
+    let count = match t.get("upstream") {
+        Some(Item::ArrayOfTables(a)) => a.len(),
+        Some(Item::Value(toml_edit::Value::Array(a))) => a.len(),
+        _ => 0,
+    };
+    if count > 1 {
+        return Err(Error::invalid(
+            "上流が 2 つ以上ある系列は、画面では変えられません（system.toml で書いてください）",
+        ));
+    }
+    if input.get("upstream_name").and_then(Value::as_str).map(str::trim) == Some("") {
+        remove_key(t, "upstream");
+        return Ok(t.get("upstream").map(|u| u.to_string()) != before);
+    }
+    // 1 行の配列（upstream = [{ ... }]）か、[[line.upstream]] の表のどちらでも、最初の 1 つを書き換える
+    if t.get("upstream").is_none() {
+        let mut arr = Array::new();
+        arr.push(InlineTable::new());
+        t.insert("upstream", value(arr));
+    }
+    let pin: &mut dyn TableLike = match t.get_mut("upstream").expect("upstream") {
+        Item::ArrayOfTables(a) => a.get_mut(0).expect("pin"),
+        Item::Value(toml_edit::Value::Array(a)) => a
+            .get_mut(0)
+            .and_then(toml_edit::Value::as_inline_table_mut)
+            .ok_or_else(|| Error::invalid("upstream の形が読めません"))?,
+        _ => return Err(Error::invalid("upstream の形が読めません")),
+    };
+    for k in UPSTREAM_KEYS {
+        set_text(pin, k, input.get(format!("upstream_{k}").as_str()))?;
+    }
+    // path と file・key はどちらか一方（新しく入れた方を残す）
+    let new_path = input.get("upstream_path").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    if new_path {
+        pin.remove("file");
+        pin.remove("key");
+    } else if pin.get("file").is_some() {
+        pin.remove("path");
+    }
+    if let Some(Item::Value(toml_edit::Value::Array(a))) = t.get_mut("upstream") {
+        if let Some(p) = a.get_mut(0).and_then(toml_edit::Value::as_inline_table_mut) {
+            p.fmt();
+        }
+        a.fmt();
+    }
+    Ok(t.get("upstream").map(|u| u.to_string()) != before)
 }
 
 fn artifact_schema(create: bool) -> Value {
@@ -132,7 +196,7 @@ fn line_table<'a>(doc: &'a mut DocumentMut, a: &App, id: &str) -> Result<&'a mut
         .ok_or_else(not_found)
 }
 
-fn set_jdk(t: &mut Table, v: Option<&Value>) -> Result<bool> {
+pub(crate) fn set_jdk(t: &mut Table, v: Option<&Value>) -> Result<bool> {
     let Some(s) = v.and_then(Value::as_str).map(str::trim) else { return Ok(false) };
     let jdk: Option<i64> = if s.is_empty() {
         None
@@ -200,11 +264,9 @@ fn line_create(ctx: &Context, input: &Value) -> Result<Value> {
     for key in ["branch", "status", "versions", "release_tag"] {
         set_text(t.as_table_mut(), key, input.get(key))?;
     }
-    let mut block = format!("[[line]]\n{t}");
-    let mut jt = Table::new();
-    if set_jdk(&mut jt, input.get("jdk"))? {
-        block.push_str(&format!("update = {}\n", jt["update"].to_string().trim()));
-    }
+    set_jdk(t.as_table_mut(), input.get("jdk"))?;
+    set_upstream(t.as_table_mut(), input)?;
+    let block = format!("[[line]]\n{t}");
     let file = a.dir.join("system.toml");
     let text = fs::read_to_string(&file).map_err(|e| Error::io_at(&file, e))?;
     let text = insert_block(&text, &block, "line", None);
@@ -240,6 +302,9 @@ fn line_update(ctx: &Context, input: &Value) -> Result<Value> {
     }
     if set_jdk(t, input.get("jdk"))? {
         changed.push("jdk");
+    }
+    if set_upstream(t, input)? {
+        changed.push("upstream");
     }
     let commit =
         save(ctx, &p, &[(&file, Some(doc.to_string()))], &format!("dm: システム {} の系列 {id} を変更", a.id))?;

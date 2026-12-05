@@ -24,10 +24,11 @@
   const load = () => call('project.structure');
 
   // ---- 設定の変更（S2）。書き込みは管理リポジトリの TOML（コメントは残す）と、git ならコミット
-  let projForm = $state({ open: false, name: '', description: '' });
-  const editProject = (p) => (projForm = { open: true, name: p.name ?? '', description: p.description ?? '' });
+  let projForm = $state({ open: false, name: '', description: '', self_approval: false });
+  const editProject = (p) =>
+    (projForm = { open: true, name: p.name ?? '', description: p.description ?? '', self_approval: !!p.self_approval });
   async function saveProject() {
-    await act('プロジェクトの設定', 'project.update', { name: projForm.name, description: projForm.description }, { inDialog: true });
+    await act('プロジェクトの設定', 'project.update', { name: projForm.name, description: projForm.description, self_approval: projForm.self_approval }, { inDialog: true });
     ui.projects = await run('project.list');
   }
 
@@ -134,7 +135,7 @@
       probes[key] = { failed: e.message };
     }
   }
-  let lineForm = $state({ open: false, system: null, line: null });
+  let lineForm = $state({ open: false, system: null, line: null, base: null });
   let artifactForm = $state({ open: false, system: null, line: null, artifact: null });
   const deleteLine = (a, l) =>
     ask(
@@ -235,9 +236,10 @@
         <div>
           <h1>
             {d.project.name ?? d.project.id} <span class="muted small mono">{d.project.id}</span>
-            <button type="button" class="ghost small" onclick={() => editProject(d.project)} title="表示名と説明を変える">編集</button>
+            <button type="button" class="ghost small" onclick={() => editProject(d.project)} title="表示名・説明・承認の決まりを変える">編集</button>
           </h1>
           {#if d.project.description}<div class="muted">{d.project.description}</div>{/if}
+          {#if d.project.self_approval}<div class="small muted">承認: 提案者自身の承認を認める（1 人で保守）</div>{/if}
         </div>
         <div class="row wrap">
           {#if s.errors}<Badge tone="bad">誤り {s.errors}</Badge>{/if}
@@ -463,7 +465,7 @@
               <div>
                 <div class="row spread">
                   <h3>系列 {#if a.implicit_lines}<span class="small muted">（未設定。リポジトリの既定のブランチを 1 つの系列として扱う）</span>{/if}</h3>
-                  <button type="button" class="small" disabled={!a.sources.length} onclick={() => (lineForm = { open: true, system: a, line: null })}>＋ 系列を追加</button>
+                  <button type="button" class="small" disabled={!a.sources.length} onclick={() => (lineForm = { open: true, system: a, line: null, base: null })}>＋ 系列を追加</button>
                 </div>
                 <table class="compact">
                   <thead><tr><th>ID</th><th>リポジトリ@ブランチ</th><th>状態</th><th>版の形</th><th>リリースのタグ</th><th>更新</th><th>成果物</th><th>反映する環境</th><th></th></tr></thead>
@@ -475,7 +477,9 @@
                         <td><Badge tone={lineStatusTone[l.status]}>{lineStatusLabel[l.status] ?? l.status}</Badge></td>
                         <td class="mono small">{l.versions ?? '—'}</td>
                         <td class="mono small">{l.release_tag ?? '—'}</td>
-                        <td class="small">{l.updater ?? '—'}</td>
+                        <td class="small nowrap">
+                          {l.updater ?? '—'}{#if l.updater}<span class:bad-text={!l.build_jdk} title="更新の提案でビルドに使う JDK">{l.build_jdk ? ` · JDK ${l.build_jdk}` : ' · JDK なし'}</span>{/if}
+                        </td>
                         <td class="small">
                           {#each l.artifacts as x (x.id)}
                             <div class="art">
@@ -490,8 +494,11 @@
                         </td>
                         <td class="small">{l.envs.join(', ') || '—'}</td>
                         <td class="nowrap">
-                          <button type="button" class="small" onclick={(ev) => (ev.stopPropagation(), (lineForm = { open: true, system: a, line: l }))}>{l.implicit ? '系列として書く' : '編集'}</button>
-                          {#if !l.implicit}<button type="button" class="small danger" onclick={(ev) => (ev.stopPropagation(), deleteLine(a, l))}>削除</button>{/if}
+                          <button type="button" class="small" onclick={(ev) => (ev.stopPropagation(), (lineForm = { open: true, system: a, line: l, base: null }))}>{l.implicit ? '系列として書く' : '編集'}</button>
+                          {#if !l.implicit}
+                            <button type="button" class="small" title="この系列の設定と成果物を写して、新しい系列を作る" onclick={(ev) => (ev.stopPropagation(), (lineForm = { open: true, system: a, line: null, base: l }))}>もとに追加</button>
+                            <button type="button" class="small danger" onclick={(ev) => (ev.stopPropagation(), deleteLine(a, l))}>削除</button>
+                          {/if}
                         </td>
                       </tr>
                     {/each}
@@ -768,6 +775,15 @@
         <label class="field">説明
           <textarea rows="3" bind:value={projForm.description}></textarea>
         </label>
+        <fieldset class="field">
+          <legend>承認</legend>
+          <label class="check small"><input type="checkbox" bind:checked={projForm.self_approval} /> 提案者自身の承認を認める（1 人で保守するプロジェクト）</label>
+          <p class="small muted m0">
+            既定では、提案した人（操作主体か git の user.email が同じ人）は承認できません（職務の分離）。
+            有効にすると、提案者が自分で確かめて承認でき、その承認は「提案者自身の承認」として記録に残ります。
+            環境の承認数（approvals）にも数えるので、複数の人で運用するプロジェクトでは有効にしないでください。
+          </p>
+        </fieldset>
         <p class="small muted">project.toml を書き換えます（コメントは残します）。{commitNote(d)}</p>
       </Modal>
 
@@ -813,7 +829,7 @@
       </Modal>
 
       <StoreForm bind:open={storeForm.open} kind={storeForm.kind} store={storeForm.store} clouds={d.connections.clouds} git={d.management.git} />
-      <LineForm bind:open={lineForm.open} system={lineForm.system} line={lineForm.line} git={d.management.git} />
+      <LineForm bind:open={lineForm.open} system={lineForm.system} line={lineForm.line} base={lineForm.base} git={d.management.git} />
       <ArtifactForm
         bind:open={artifactForm.open}
         system={artifactForm.system}

@@ -219,9 +219,9 @@ pub fn run_maven(
     settings: &UpdateSettings,
     tmp: &Path,
 ) -> Result<Outcome> {
-    let jdk = settings
-        .jdk
-        .ok_or_else(|| Error::invalid("[repo.update] の jdk（ビルドに使う JDK のメジャー版）を指定してください"))?;
+    let jdk = settings.jdk.ok_or_else(|| {
+        Error::invalid("ビルドに使う JDK のメジャー版（系列か [[source]] の update.jdk）を指定してください")
+    })?;
     let home = jdk_home(ws, jdk)?;
     if !workdir.join("pom.xml").is_file() {
         return Err(Error::invalid("pom.xml がリポジトリの直下にありません（maven アダプタは単一モジュールのみ対応）"));

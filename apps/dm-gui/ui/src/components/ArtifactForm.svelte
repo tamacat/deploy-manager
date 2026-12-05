@@ -19,6 +19,13 @@
     repository: '',
     tags: '{version}',
   });
+  // ID の候補（jar・image）。系列の中ですでに使っていれば空にする
+  const suggestId = (kind) => {
+    const c = kind === 'maven' ? 'jar' : 'image';
+    return (line?.artifacts ?? []).some((x) => x.id === c) ? '' : c;
+  };
+  const lastKind = () =>
+    line?.artifacts?.at(-1)?.kind ?? (system?.lines ?? []).flatMap((l) => l.artifacts ?? []).at(-1)?.kind;
   let f = $state(blank());
   let probe = $state(null);
   let probing = $state(false);
@@ -36,11 +43,15 @@
           repository: artifact.repository ?? '',
           tags: (artifact.tags?.length ? artifact.tags : ['{version}']).join(', '),
         }
-      : { ...blank(), id: blank().kind === 'maven' ? 'jar' : 'image' };
+      : (() => {
+          // 追加のとき: 種類は、この系列（なければこのシステム）で最後に足した成果物にそろえる
+          const kind = lastKind() ?? blank().kind;
+          return { ...blank(), kind, id: suggestId(kind) };
+        })();
   });
   $effect(() => {
     // 種類を変えたら ID の候補もそろえる（追加のときだけ）
-    if (!artifact && (f.id === 'jar' || f.id === 'image')) f.id = f.kind === 'maven' ? 'jar' : 'image';
+    if (!artifact && (f.id === 'jar' || f.id === 'image')) f.id = suggestId(f.kind);
   });
 
   const idOk = $derived(/^[a-z0-9][a-z0-9_-]*$/.test(f.id) && (artifact || !line?.artifacts.some((x) => x.id === f.id)));

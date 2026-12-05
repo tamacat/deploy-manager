@@ -92,7 +92,7 @@ dm -p myproj channel test --channel tamacat-mvn --coordinates org.tamacat:tamaca
 環境（dev → prod）へ反映しないプロジェクト（OSS の配布物など）は `--environments none` で作ります。
 設定の操作は、人が書いたコメントと並び順を残して TOML を書き換え、管理リポジトリが git なら操作ごとにコミットします。AI（MCP）には公開しません。
 GUI では、サイドバーの「新しいプロジェクト」と、構成の画面（プロジェクトの「編集」、システムの追加・編集・削除、接続のタブの git ホスティングとの接続、システムのソース管理の連携、環境のタブの環境の追加・並べ替え・承認の決まり、システムのデプロイ管理、系列と成果物、接続のタブのレジストリと Maven の置き場）から行えます。
-系列を保存すると、その系列だけ状態を集めて系列の画面を開きます。
+系列を保存すると、その系列だけ状態を集めて系列の画面を開きます。系列の「もとに追加」で、ある系列の設定と成果物を写して新しい系列を作れます（タグの中の系列 ID は置き換え）。上流の版（`upstream`）も系列のダイアログで 1 つ書けます。
 「確かめる」（`forge test` / `source test` / `deploy test` / `registry test` / `channel test`）は読むだけです。`git ls-remote` でブランチとタグを読み、GitHub では API で開いている PR を読みます（clone はしません）。
 
 ### 系列と成果物
@@ -154,7 +154,8 @@ dm -p tamacat change adopt --system libs --line dao-1.x --pr 6   # 開いてい�
 dm -p tamacat change list --system libs --line dao-1.x
 ```
 
-`change propose --line` は系列のブランチを元に、系列の `updater` と `update`（`jdk` など）で提案します。
+`change propose --line` は系列のブランチを元に、系列の `updater` と `update`（`jdk` など）で提案します。系列に JDK が無ければソースの `update.jdk` を使い（画面ではソースと系列のダイアログの「ビルドに使う JDK」）、どちらも無ければアダプタを動かす前に止めます。
+画面のスキャンは、すべてのシステムをまとめても、システムのカードから 1 つずつでも行えます。
 `change adopt` は GitHub の開いている PR の head を手元に取得し、PR の宛先のブランチの系列の ChangeRequest にします（GitHub には書き込みません）。dependabot・Snyk の題名から更新の内容を読みます。取り込んだ後は、ほかの提案と同じく検証・承認・反映に進めます。
 
 上流の新しい版は、`upstream` に上流の git リポジトリを書くと、収集のときにタグから調べます（検査の `upstream_outdated`）。
@@ -198,6 +199,7 @@ dm -p billing ledger verify
 ```
 
 承認は、提案者以外の人が、git の SSH / GPG 署名付きコミットで行います（`git config gpg.format ssh`、`user.signingkey`）。
+1 人で保守するプロジェクトでは、`project.toml` の `self_approval = true`（画面では構成のプロジェクトの設定「提案者自身の承認を認める」）で提案者自身も承認でき、その承認は「提案者自身の承認」として記録に残ります。
 署名の検証には管理リポジトリ直下の `allowed_signers`（`git` の形式。プリンシパルは承認者の `user.email`）を使います。
 CLI の操作主体の ID は `DM_ACTOR_ID`（省略時はログオン名）で、`roles.toml` の `user:<ID>` と照合します。
 

@@ -313,6 +313,7 @@ fn project_show(ctx: &Context, input: &Value) -> Result<Value> {
         "id": p.id(),
         "name": p.def.name,
         "description": p.def.description,
+        "self_approval": p.def.self_approval,
         "root": p.root.display().to_string(),
         "environments": p.envs.iter().map(|e| json!({
             "id": e.id,
@@ -542,6 +543,8 @@ pub(crate) fn line_json(a: &App, l: &dm_core::model::LineDef) -> Value {
         // 設定に書いた値（画面の編集で使う。branch は省略時の既定を含めた値）
         "branch_set": l.branch,
         "jdk": l.update.as_ref().and_then(|u| u.jdk),
+        // 更新の提案でビルドに使う JDK（系列に無ければソースの設定）
+        "build_jdk": l.update.as_ref().and_then(|u| u.jdk).or_else(|| a.repo(&l.repo).and_then(|r| r.update.jdk)),
         "status": to_value(&l.status),
         "versions": l.versions,
         "release_tag": l.release_tag,

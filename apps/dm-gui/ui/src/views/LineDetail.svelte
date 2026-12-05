@@ -22,6 +22,15 @@
   let tab = $state('overview');
   let collecting = $state(false);
   let proposing = $state(false);
+  // 提案の前に見せる系列の設定（更新アダプタ・JDK）
+  let cfg = $state(null);
+  $effect(() => {
+    if (!proposing) return;
+    cfg = null;
+    call('line.list', { system: app })
+      .then((ls) => (cfg = ls.find((x) => x.id === line) ?? { missing: true }))
+      .catch((e) => (cfg = { error: e.message }));
+  });
   let adopting = $state(null);
 
   async function load() {
@@ -380,14 +389,48 @@
   </Loader>
 </div>
 
-<Modal bind:open={proposing} title={`${app} / ${line} の更新を提案する`} confirmLabel="提案する" canConfirm={true} onconfirm={doPropose}>
+<Modal
+  bind:open={proposing}
+  title={`${app} / ${line} の更新を提案する`}
+  confirmLabel="提案する"
+  canConfirm={!!(cfg?.updater && cfg?.build_jdk)}
+  onconfirm={doPropose}>
   <p class="muted small" style="margin:0">
-    系列のブランチを別の場所に clone し、系列の updater と設定（JDK など）で更新ツールを実行します。候補ごとにビルドとテストを行い、
-    通った更新だけをコミットします。数分かかることがあります。元の作業コピーには書き込みません。
+    系列のブランチを別の場所に clone し、更新ツールを実行します。候補ごとにビルドとテストを行い、
+    通った更新だけをコミットします。数分かかることがあります。元の作業コピーとリモートには書き込みません。
   </p>
+  {#if !cfg}
+    <div class="small muted">系列の設定を読んでいます…</div>
+  {:else if cfg.error}
+    <div class="small bad-text">{cfg.error}</div>
+  {:else}
+    <dl class="kv small">
+      <dt>元のブランチ</dt><dd class="mono">{cfg.repo}@{cfg.branch ?? '（既定のブランチ）'}</dd>
+      <dt>更新アダプタ</dt><dd>{cfg.updater ?? '—'}</dd>
+      <dt>ビルドの JDK</dt><dd>{cfg.build_jdk ?? '—'}{#if cfg.build_jdk && !cfg.jdk}<span class="muted">（ソースの設定）</span>{/if}</dd>
+    </dl>
+    {#if !cfg.updater}
+      <div class="small bad-text">更新アダプタがありません。構成の画面で、ソース {cfg.repo} の「更新アダプタ」を Maven にしてください</div>
+    {:else if !cfg.build_jdk}
+      <div class="small bad-text">ビルドに使う JDK が決まっていません。構成の画面で系列 {line} を編集し、「ビルドに使う JDK」にメジャー版（例: 21）を入れてください</div>
+      <div><button class="small" onclick={() => ((proposing = false), go('structure'))}>構成の画面を開く</button></div>
+    {/if}
+  {/if}
 </Modal>
 
 <style>
+  .kv {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 2px 12px;
+    margin: 0;
+  }
+  .kv dt {
+    color: var(--fg-2);
+  }
+  .kv dd {
+    margin: 0;
+  }
   .grid2 {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));

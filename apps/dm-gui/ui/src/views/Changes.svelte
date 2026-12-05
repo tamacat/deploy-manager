@@ -5,7 +5,7 @@
   import { STATES, actor, stateLabel, stateTone, time } from '../lib/format.js';
   import { act, call, go, notice, ui } from '../lib/state.svelte.js';
 
-  let app = $state('');
+  let app = $state(ui.filter?.system ?? '');
   let st = $state('');
   let proposing = $state(false);
   let propose = $state({ app: '', title: '' });

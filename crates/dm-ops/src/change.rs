@@ -380,7 +380,12 @@ fn propose_target<'a>(app: &'a App, input: &Value) -> Result<ProposeTarget<'a>> 
         line: Some(l),
         branch: app.line_branch(l).map(str::to_string),
         updater,
-        settings: l.update.clone().unwrap_or_else(|| repo.update.clone()),
+        settings: {
+            // 系列の update を使い、JDK が無ければソースの JDK
+            let mut s = l.update.clone().unwrap_or_else(|| repo.update.clone());
+            s.jdk = s.jdk.or(repo.update.jdk);
+            s
+        },
     })
 }
 
@@ -457,6 +462,14 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
             target.line.map(|l| format!("系列 {}", l.id)).unwrap_or_else(|| format!("リポジトリ {}", repo.id))
         )));
     }
+    // ビルドに使う JDK は、clone や更新ツールの実行の前に確かめる（数分待ってから失敗しないように）
+    let what = target.line.map(|l| format!("系列 {}", l.id)).unwrap_or_else(|| format!("リポジトリ {}", repo.id));
+    let jdk = target.settings.jdk.ok_or_else(|| {
+        Error::invalid(format!(
+            "{what} のビルドに使う JDK が決まっていません。構成の画面で、系列の「ビルドに使う JDK」（またはソースの JDK）にメジャー版（例: 21）を入れてください"
+        ))
+    })?;
+    dm_update::jdk_home(&ctx.ws, jdk)?;
     let tool = ensure_mgmt_repo(ctx, &p)?;
     let checkout = ctx.ws.checkout(p.id(), &app.id, &repo.id)?;
     if !dm_git::is_work_tree(&tool, &checkout.path) {
@@ -1026,6 +1039,7 @@ fn change_show(ctx: &Context, input: &Value) -> Result<Value> {
     let mut v = to_value(&cr);
     v["gates"] = Value::Array(gates);
     v["approvals"] = to_value(&read_approvals(&tool, &p, app, &cr, git_ok));
+    v["self_approval_allowed"] = p.def.self_approval.into();
     Ok(v)
 }
 
@@ -1071,6 +1085,9 @@ struct ApprovalFile {
     actor: String,
     at: String,
     comment: Option<String>,
+    /// 提案者自身の承認（プロジェクトの self_approval で認めたもの）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    self_approval: bool,
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -1149,8 +1166,8 @@ fn read_approvals(
             problem = Some("別の ChangeRequest の承認です".to_string());
         } else if cr.head_commit.as_deref() != Some(a.head_commit.as_str()) {
             problem = Some("承認後に内容が変わりました（承認したコミットが現在と違います）".into());
-        } else if is_proposer(cr, &a.approver, &a.actor) {
-            problem = Some("提案者自身の承認は数えません".into());
+        } else if is_proposer(cr, &a.approver, &a.actor) && !p.def.self_approval {
+            problem = Some("提案者自身の承認は数えません（プロジェクトで 1 人での承認を認めていません）".into());
         } else if !git_ok {
             problem = Some("管理リポジトリが git リポジトリではありません".into());
         } else if dm_git::is_dirty(tool, &p.root, &f).unwrap_or(true) {
@@ -1207,8 +1224,11 @@ fn change_approve(ctx: &Context, input: &Value) -> Result<Value> {
     workdir_head(&tool, &cr)?;
     let approver = dm_git::config_get(&tool, &p.root, "user.email")
         .ok_or_else(|| Error::invalid("git の user.email が設定されていません（承認者の識別に使います）"))?;
-    if is_proposer(&cr, &approver, &ctx.actor.id) {
-        return Err(Error::denied("提案者自身は承認できません"));
+    let self_approval = is_proposer(&cr, &approver, &ctx.actor.id);
+    if self_approval && !p.def.self_approval {
+        return Err(Error::denied(
+            "提案者自身は承認できません（1 人で保守するプロジェクトなら、プロジェクトの設定で「提案者自身の承認を認める」を有効にします）",
+        ));
     }
     let head = cr.head_commit.clone().unwrap_or_default();
     let path = approvals_dir(app, &cr.id).join(format!("{}.toml", file_key(&approver)));
@@ -1227,6 +1247,7 @@ fn change_approve(ctx: &Context, input: &Value) -> Result<Value> {
         actor: ctx.actor.id.clone(),
         at: dm_core::time::now_utc(),
         comment: opt(input, "comment").map(str::to_string),
+        self_approval,
     };
     let text = toml::to_string(&record).map_err(|e| Error::invalid(e.to_string()))?;
     if let Some(parent) = path.parent() {
@@ -1238,19 +1259,21 @@ fn change_approve(ctx: &Context, input: &Value) -> Result<Value> {
     )
     .map_err(|e| Error::io_at(&path, e))?;
     let sign = !input.get("unsigned").and_then(Value::as_bool).unwrap_or(false);
+    let note = match (self_approval, record.comment.as_deref()) {
+        (false, c) => c.map(str::to_string),
+        (true, None) => Some("提案者自身の承認".to_string()),
+        (true, Some(c)) => Some(format!("提案者自身の承認: {c}")),
+    };
     if cr.state == State::Published {
         cr.history.push(HistoryEntry {
             at: record.at.clone(),
             actor: ctx.actor.clone(),
             from: Some(State::Published),
             to: State::Published,
-            note: Some(format!(
-                "{approver} が承認{}",
-                record.comment.as_deref().map(|c| format!(": {c}")).unwrap_or_default()
-            )),
+            note: Some(format!("{approver} が承認{}", note.as_deref().map(|c| format!(": {c}")).unwrap_or_default())),
         });
     } else {
-        cr.transition(State::Approved, &ctx.actor, record.comment.clone())?;
+        cr.transition(State::Approved, &ctx.actor, note)?;
     }
     let commit = save_and_commit(
         ctx,
@@ -1262,7 +1285,7 @@ fn change_approve(ctx: &Context, input: &Value) -> Result<Value> {
             env: None,
             op: "change.approve",
             result: "approved",
-            evidence: json!({ "approver": approver, "head_commit": head, "signed": sign }),
+            evidence: json!({ "approver": approver, "head_commit": head, "signed": sign, "self_approval": self_approval }),
         },
         std::slice::from_ref(&path),
         sign,
@@ -1295,6 +1318,7 @@ fn change_approve(ctx: &Context, input: &Value) -> Result<Value> {
         "state": cr.state,
         "approver": approver,
         "signed": sign,
+        "self_approval": self_approval,
         "management_commit": commit,
         "file": path.display().to_string(),
         "warning": (!sign).then_some("署名していないため、allow_unsigned_approvals の環境でだけ承認として数えます"),

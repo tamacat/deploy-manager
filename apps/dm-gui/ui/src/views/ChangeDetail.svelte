@@ -19,6 +19,19 @@
   let publish = $state(null);
   let confirmText = $state('');
   let closeOpen = $state(false);
+  let reviewOpen = $state(false);
+
+  // 人が読む要約: 入る更新・直る脆弱性・入らなかった更新
+  function summarize(cr) {
+    const applied = cr.updates.filter((u) => u.commit);
+    const rejected = cr.updates.filter((u) => !u.commit);
+    const count = (us) => us.reduce((n, u) => n + (u.fixes?.length ?? 0), 0);
+    const name = (u) => u.target.split(':').pop();
+    return { applied, rejected, fixed: count(applied), blocked: count(rejected), name };
+  }
+  // 提案者と同じ操作主体は承認できない（git の user.email が同じときも断られる）。プロジェクトで認めていればできる
+  const isProposer = (cr) => !!ui.session?.actor?.id && cr.proposer?.id === ui.session.actor.id;
+  const blockedAsProposer = (cr) => isProposer(cr) && !cr.self_approval_allowed;
   let reason = $state('');
 
   async function load() {
@@ -81,6 +94,7 @@
 <Loader {load} deps={[ui.project, ui.tick, app, id]}>
   {#snippet children(d)}
     {@const cr = d.cr}
+    {@const sm = summarize(cr)}
     <div class="stack">
       <div class="crumbs small"><button class="ghost small" onclick={() => go('changes')}>← 変更の一覧</button></div>
       <header class="head">
@@ -89,8 +103,10 @@
             <span class="mono muted">{cr.id}</span>
             <Badge tone={stateTone[cr.state]}>{stateLabel[cr.state] ?? cr.state}</Badge>
             {#if cr.validation}
-              <Badge tone={cr.validation.outcome === 'passed' ? 'ok' : 'bad'} title="再スキャンによる検証">
-                検証 {cr.validation.outcome === 'passed' ? '合格' : '不合格'}
+              <Badge
+                tone={cr.validation.outcome !== 'passed' ? 'bad' : cr.validation.resolved.length ? 'ok' : 'warn'}
+                title="再スキャンによる検証。新しい脆弱性が入っていなければ合格です（脆弱性が直ったかどうかは、解消の数で見ます）">
+                検証 {cr.validation.outcome === 'passed' ? '合格' : '不合格'}（解消 {cr.validation.resolved.length}・残存 {cr.validation.remaining.length}）
               </Badge>
             {/if}
           </div>
@@ -113,7 +129,7 @@
             </button>
           {/if}
           {#if !cr.review && !cr.adopted && ['proposed', 'validated', 'approved'].includes(cr.state)}
-            <button disabled={!!busy} onclick={() => simple('レビュー用 PR', 'change.review')} title="提案のブランチを source リポジトリへ push し、PR を作る">
+            <button disabled={!!busy} onclick={() => (reviewOpen = true)} title="提案のブランチをソースのリポジトリへ push し、PR を作る（外部への書き込み）">
               {busy === 'change.review' ? 'PR を作成中…' : 'レビュー用 PR を作る'}
             </button>
           {/if}
@@ -143,7 +159,23 @@
         </div>
       </header>
 
+      <div class="card summary" class:warn-card={cr.findings.length && !sm.fixed}>
+        <div class="body small">
+          この提案で入る更新: <b>{sm.applied.length} 件</b>{#if sm.applied.length}（{sm.applied.map(sm.name).join('、')}）{/if}。
+          直す脆弱性: <b>{sm.fixed} 件</b>{#if cr.findings.length}（このリポジトリの対象 {cr.findings.length} 件のうち）{/if}。
+          {#if sm.rejected.length}
+            ビルド・テストが通らず入っていない更新: <b>{sm.rejected.length} 件</b>（{sm.rejected.map(sm.name).join('、')}{#if sm.blocked}。直せたはずの脆弱性 {sm.blocked} 件{/if}）。
+          {/if}
+          {#if cr.findings.length && !sm.fixed}
+            <div class="bad-text">この提案では脆弱性は直りません。入らなかった更新は、手で直すか、JDK や更新の範囲を見直して提案し直してください。</div>
+          {/if}
+        </div>
+      </div>
+
       <!-- 環境ごとの反映（昇格の流れ） -->
+      {#if !cr.gates.length}
+      <div class="small muted">このプロジェクトは環境を使わないため、反映の段はありません（承認までを記録します）。</div>
+      {:else}
       <section class="card">
         <header><h2>反映</h2><span class="muted small">昇格の順に反映します。反映先リモートへの push で完了です</span></header>
         <div class="pipeline">
@@ -180,6 +212,7 @@
           {/each}
         </div>
       </section>
+      {/if}
 
       <Tabs
         bind:active={tab}
@@ -355,14 +388,24 @@
       {/if}
     </div>
 
-    <Modal bind:open={approveOpen} title="提案を承認する" confirmLabel="承認する" onconfirm={doApprove}>
+    <Modal bind:open={approveOpen} title="提案を承認する" confirmLabel="承認する" canConfirm={!blockedAsProposer(cr)} onconfirm={doApprove}>
+      {#if blockedAsProposer(cr)}
+        <div class="bad-text small">
+          あなた（{ui.session.actor.id}）はこの提案の提案者です。承認は別の人が行います（git の user.email が提案者と違う人）。
+          1 人で保守するプロジェクトなら、構成の画面のプロジェクトの設定で「提案者自身の承認を認める」を有効にします。
+        </div>
+      {:else if isProposer(cr)}
+        <div class="warn-text small">
+          あなた（{ui.session.actor.id}）はこの提案の提案者です。このプロジェクトは提案者自身の承認を認めているため承認できます。記録には「提案者自身の承認」と残ります。
+        </div>
+      {/if}
       <p class="m0">
         <span class="mono">{cr.id}</span> のコミット <span class="mono">{short(cr.head_commit)}</span> を承認します。
         承認は管理リポジトリへの <b>署名付きコミット</b> で記録します（git の user.email と署名鍵を使います）。
       </p>
-      <p class="m0 small muted">差分・検証結果を確認してから承認してください。提案者本人の承認は数えません。</p>
+      <p class="m0 small muted">差分・検証結果を確認してから承認してください。{cr.self_approval_allowed ? 'このプロジェクトは提案者自身の承認を認めています。' : '提案者本人（操作主体か git の user.email が同じ人）は承認できません。'}</p>
       <label class="field">コメント（省略可）<textarea rows="3" bind:value={approve.comment}></textarea></label>
-      <label class="row small"><input type="checkbox" bind:checked={approve.unsigned} /> 署名せずに記録する（allow_unsigned_approvals の環境でだけ数えます）</label>
+      <label class="row small"><input type="checkbox" bind:checked={approve.unsigned} /> 署名せずに記録する（{cr.gates?.length ? 'allow_unsigned_approvals の環境でだけ数えます' : '環境の無いプロジェクトでは反映の条件に使わないため、署名鍵が無ければこちら'}）</label>
     </Modal>
 
     <Modal
@@ -407,6 +450,13 @@
       {/if}
     </Modal>
 
+    <Modal bind:open={reviewOpen} title="レビュー用 PR を作る" confirmLabel="push して PR を作る" tone="danger" onconfirm={() => simple('レビュー用 PR', 'change.review')}>
+      <p class="m0">
+        提案のブランチ <span class="mono">{cr.branch}</span> を、リポジトリ <span class="mono">{cr.repo}</span> のリモートへ <b>push</b> し、
+        <span class="mono">{cr.base_branch ?? '元のブランチ'}</span> への PR を作ります。
+      </p>
+      <p class="m0 small bad-text">git ホスティングへの書き込みです。取り消すには、ホスティングでブランチと PR を消します。</p>
+    </Modal>
     <Modal bind:open={closeOpen} title="提案を取り下げる" confirmLabel="取り下げる" tone="danger" onconfirm={doClose}>
       <p class="m0">{cr.id} を取り下げます。反映済みの環境はそのままです。</p>
       <label class="field">理由（省略可）<textarea rows="2" bind:value={reason}></textarea></label>
@@ -415,6 +465,9 @@
 </Loader>
 
 <style>
+  .summary.warn-card {
+    border-left: 4px solid var(--warn);
+  }
   .sev-count {
     display: inline-block;
     margin-right: 8px;

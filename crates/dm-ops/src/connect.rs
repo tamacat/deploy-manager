@@ -140,6 +140,11 @@ fn source_fields_schema(create: bool) -> Value {
         string("url", "clone に使う URL（省略時は接続とパスから作る。SSH の URL など。空で消す）", false),
         string("branch", "既定のブランチ（省略時はリモートの既定のブランチ。空で消す）", false),
         string("updater", "更新アダプタ（maven。空で消す）", false),
+        string(
+            "jdk",
+            "更新の提案でビルドに使う JDK のメジャー版（例: 21。系列に JDK が無いときに使う。空で消す）",
+            false,
+        ),
     ])
 }
 
@@ -418,6 +423,7 @@ fn source_create(ctx: &Context, input: &Value) -> Result<Value> {
     for key in ["branch", "updater"] {
         set_text(t.as_table_mut(), key, input.get(key))?;
     }
+    crate::lines::set_jdk(t.as_table_mut(), input.get("jdk"))?;
     let mut remote = InlineTable::new();
     remote.insert("name", "origin".into());
     remote.insert("forge", forge.into());
@@ -480,6 +486,9 @@ fn source_update(ctx: &Context, input: &Value) -> Result<Value> {
         if set_text(t, key, input.get(key))? {
             changed.push(key.to_string());
         }
+    }
+    if crate::lines::set_jdk(t, input.get("jdk"))? {
+        changed.push("jdk".to_string());
     }
     // 主のリモート（primary。無ければ先頭）を書き換える
     if ["forge", "path", "url"].iter().any(|k| input.get(*k).is_some()) {

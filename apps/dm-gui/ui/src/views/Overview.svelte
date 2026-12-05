@@ -6,7 +6,8 @@
   import { act, call, go, ui } from '../lib/state.svelte.js';
 
   let { project } = $props();
-  let scanning = $state(false);
+  // スキャン中の対象（'' は全システム、null はしていない）
+  let scanning = $state(null);
 
   async function load() {
     const [summary, apps, changes, validation, ledger] = await Promise.all([
@@ -20,14 +21,14 @@
     return { summary: s, systems: apps, changes, validation, ledger };
   }
 
-  async function scan() {
-    scanning = true;
+  async function scan(system = '') {
+    scanning = system;
     try {
-      await act('スキャン', 'scan.run');
+      await act(system ? `${system} のスキャン` : 'スキャン', 'scan.run', system ? { system } : {});
     } catch {
       /* 通知済み */
     } finally {
-      scanning = false;
+      scanning = null;
     }
   }
 
@@ -40,8 +41,8 @@
       <h1>{project?.name ?? ui.project}</h1>
       <div class="muted small">{project?.environments?.join(' → ')}</div>
     </div>
-    <button class="primary" disabled={scanning} onclick={scan} title="software-update-checker-cli で全システムをスキャンする">
-      {scanning ? 'スキャン中…' : 'スキャン'}
+    <button class="primary" disabled={scanning !== null} onclick={() => scan()} title="software-update-checker-cli で全システムをスキャンする（システムの数だけ時間がかかります）">
+      {scanning === '' ? 'スキャン中…' : 'すべてスキャン'}
     </button>
   </header>
 
@@ -86,8 +87,11 @@
                 <div class="muted small">まだスキャンしていません</div>
               {/if}
               <div class="row wrap">
-                <button class="small" onclick={() => go('findings')}>Finding を見る</button>
-                <button class="small" onclick={() => go('changes')}>変更 {cs.length ? `（進行中 ${cs.length}）` : ''}</button>
+                <button class="small" disabled={scanning !== null} onclick={() => scan(a.id)} title="このシステムのリポジトリだけスキャンする">
+                  {scanning === a.id || scanning === '' ? 'スキャン中…' : 'スキャン'}
+                </button>
+                <button class="small" onclick={() => go('findings', { system: a.id })}>Finding を見る</button>
+                <button class="small" onclick={() => go('changes', { system: a.id })}>変更 {cs.length ? `（進行中 ${cs.length}）` : ''}</button>
                 {#if lg}
                   <span class="grow"></span>
                   <Badge tone={lg.ok ? 'ok' : 'bad'} title="台帳のハッシュチェーン">台帳 {lg.ok ? '正常' : '不整合'} · {lg.entries}</Badge>
