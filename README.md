@@ -199,6 +199,7 @@ dm -p billing ledger verify
 ```
 
 承認は、提案者以外の人が、git の SSH / GPG 署名付きコミットで行います（`git config gpg.format ssh`、`user.signingkey`）。
+環境を使わないシステムは、承認した提案を `change merge`（画面では変更の詳細の「取り込み」）で系列のブランチへ fast-forward で push して完了します（`--dry_run=true` で確かめるだけ）。
 1 人で保守するプロジェクトでは、`project.toml` の `self_approval = true`（画面では構成のプロジェクトの設定「提案者自身の承認を認める」）で提案者自身も承認でき、その承認は「提案者自身の承認」として記録に残ります。
 署名の検証には管理リポジトリ直下の `allowed_signers`（`git` の形式。プリンシパルは承認者の `user.email`）を使います。
 CLI の操作主体の ID は `DM_ACTOR_ID`（省略時はログオン名）で、`roles.toml` の `user:<ID>` と照合します。

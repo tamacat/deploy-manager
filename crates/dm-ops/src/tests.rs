@@ -27,9 +27,9 @@ fn registry_is_consistent() {
         assert!(tool.len() <= 64 && tool.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "{tool}");
         let schema = (op.input)();
         assert_eq!(schema["type"], "object", "{}", op.name);
-        // AI に公開しない操作は手元の状態を変えるものに限る
+        // AI に公開しない操作は、状態を変えるもの（手元への書き込みと、人だけが行う外部への書き込み）に限る
         if !op.ai {
-            assert_eq!(op.access, Access::LocalWrite, "{}", op.name);
+            assert_ne!(op.access, Access::Read, "{}", op.name);
         }
     }
     assert!(find("finding_list").is_some());
@@ -1670,4 +1670,129 @@ branch = "v2.0"
     assert!(execute(&c, "change.adopt", &json!({ "project": "oss", "system": "app", "pr": "99" })).is_err());
     assert!(execute(&c, "change.adopt", &json!({ "project": "oss", "system": "app", "pr": "5;x" })).is_err());
     std::fs::remove_dir_all(&root).ok();
+}
+
+/// 環境を使わないシステムの取り込み（S8）: 承認した提案を、系列のブランチへ fast-forward で push する（手元の bare リポジトリ）。
+#[test]
+fn merge_without_envs() {
+    use std::process::Command;
+    let mut c = ctx("merge", Channel::Cli);
+    c.actor = Actor { kind: ActorKind::Human, id: "solo".into() };
+    let dir = c.ws.state_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    let ws_file = dir.join("workspace.toml");
+    std::fs::write(&ws_file, "").unwrap();
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let out = run(&c, "project.init", json!({ "id": "solo", "path": "mgmt", "environments": "none" }));
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let root = dir.join("mgmt");
+    let git = |cwd: &Path, args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(cwd).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let ident = |cwd: &Path| {
+        for (k, v) in [("user.email", "solo@example.invalid"), ("user.name", "solo"), ("commit.gpgsign", "false")] {
+            git(cwd, &["config", k, v]);
+        }
+    };
+    ident(&root);
+    if out["management"]["commit"].is_null() {
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+    }
+    // 反映先（ホスティングの代わりの bare リポジトリ）と、提案の作業コピー
+    let hosted = dir.join("hosted");
+    let seed = dir.join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    ident(&seed);
+    std::fs::write(seed.join("pom.xml"), "<project>1</project>").unwrap();
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-q", "-m", "base"]);
+    let base = git(&seed, &["rev-parse", "HEAD"]);
+    std::fs::create_dir_all(&hosted).unwrap();
+    git(&hosted, &["clone", "-q", "--bare", seed.to_str().unwrap(), "app.git"]);
+    let bare = hosted.join("app.git");
+    let work = dir.join("work");
+    git(&dir, &["clone", "-q", bare.to_str().unwrap(), "work"]);
+    ident(&work);
+    git(&work, &["checkout", "-q", "-b", "dm/CR-20261206-merge1"]);
+    std::fs::write(work.join("pom.xml"), "<project>2</project>").unwrap();
+    git(&work, &["commit", "-q", "-am", "update"]);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+
+    let hosted_url = hosted.to_string_lossy().replace('\\', "/");
+    run(&c, "forge.create", json!({ "project": "solo", "forge": "local", "kind": "generic", "base_url": hosted_url }));
+    run(&c, "system.create", json!({ "project": "solo", "system": "app" }));
+    run(
+        &c,
+        "source.create",
+        json!({ "project": "solo", "system": "app", "source": "app", "forge": "local", "path": "app.git", "branch": "main" }),
+    );
+    let write_cr = |id: &str, base_commit: &str, head_commit: &str| {
+        let cr = json!({
+            "id": id, "project": "solo", "system": "app", "repo": "app", "title": "test",
+            "state": "validated", "proposer": { "kind": "human", "id": "solo" }, "created_at": "2026-12-06T00:00:00Z",
+            "base_branch": "main", "base_commit": base_commit, "branch": format!("dm/{id}"), "head_commit": head_commit,
+            "proposer_email": "solo@example.invalid", "workdir": work.to_string_lossy(), "updater": "maven",
+        });
+        let path = root.join(format!("systems/app/changes/{id}.json"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(&cr).unwrap()).unwrap();
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "cr"]);
+    };
+    write_cr("CR-20261206-merge1", &base, &head);
+    let input = json!({ "project": "solo", "system": "app", "change": "CR-20261206-merge1" });
+    let with = |k: &str, v: Value| {
+        let mut i = input.clone();
+        i[k] = v;
+        i
+    };
+
+    // 承認の前は取り込めない
+    let dry = run(&c, "change.merge", with("dry_run", true.into()));
+    assert_eq!(dry["ready"], false, "{dry}");
+    assert!(dry["blockers"].to_string().contains("承認済みの提案だけ"), "{dry}");
+    assert_eq!(dry["target"]["branch"], "main");
+    assert!(execute(&c, "change.merge", &input).is_err());
+    // AI は取り込めない（MCP に公開しない）
+    let ai = Context::new(c.ws.clone(), Actor { kind: ActorKind::Agent, id: "claude".into() }, Channel::Cli);
+    assert_eq!(execute(&ai, "change.merge", &input).unwrap_err().kind, dm_core::error::ErrorKind::Denied);
+
+    // 1 人で保守: 提案者自身の承認を認めて承認する
+    run(&c, "project.update", json!({ "project": "solo", "self_approval": true }));
+    run(&c, "change.approve", with("unsigned", true.into()));
+    let dry = run(&c, "change.merge", with("dry_run", true.into()));
+    assert_eq!(dry["ready"], true, "{dry}");
+    assert_eq!(dry["target"]["remote_commit"], base.as_str());
+
+    let merged = run(&c, "change.merge", input.clone());
+    assert_eq!(merged["state"], "published", "{merged}");
+    assert_eq!(git(&bare, &["rev-parse", "refs/heads/main"]), head, "bare の main が提案のコミットになる");
+    let v = run(&c, "change.verify", input.clone());
+    assert_eq!(v["state"], "verified", "{v}");
+    let show = run(&c, "change.show", input.clone());
+    assert!(show["history"].to_string().contains("系列のブランチ main へ取り込み"), "{show}");
+    let ledger = run(&c, "ledger.verify", json!({ "project": "solo", "system": "app" }));
+    assert_eq!(ledger[0]["ok"], true, "{ledger}");
+
+    // リモートが提案の後に進んでいれば取り込まない（古い元のコミットの提案）
+    git(&work, &["checkout", "-q", "-b", "dm/CR-20261206-merge2", &base]);
+    std::fs::write(work.join("pom.xml"), "<project>3</project>").unwrap();
+    git(&work, &["commit", "-q", "-am", "other"]);
+    let head2 = git(&work, &["rev-parse", "HEAD"]);
+    write_cr("CR-20261206-merge2", &base, &head2);
+    let input2 = json!({ "project": "solo", "system": "app", "change": "CR-20261206-merge2" });
+    let mut a2 = input2.clone();
+    a2["unsigned"] = true.into();
+    run(&c, "change.approve", a2);
+    let mut d2 = input2.clone();
+    d2["dry_run"] = true.into();
+    let dry = run(&c, "change.merge", d2);
+    assert!(dry["blockers"].to_string().contains("提案の後に進んでいます"), "{dry}");
+    assert!(execute(&c, "change.merge", &input2).is_err());
+    assert_eq!(git(&bare, &["rev-parse", "refs/heads/main"]), head, "bare は変わらない");
+    std::fs::remove_dir_all(&dir).ok();
 }

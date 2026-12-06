@@ -20,6 +20,16 @@
   let confirmText = $state('');
   let closeOpen = $state(false);
   let reviewOpen = $state(false);
+  let mergeOpen = $state(false);
+  let mergePlan = $state(null);
+
+  // 環境を使わないシステム: 承認した提案を系列のブランチへ取り込む（change.merge）。先に dry_run で確かめる
+  const checkMerge = () => call('change.merge', { system: app, change: id, dry_run: true });
+  async function openMerge() {
+    mergePlan = await checkMerge();
+    mergeOpen = true;
+  }
+  const doMerge = () => act('系列のブランチへの取り込み', 'change.merge', { system: app, change: id }, { inDialog: true });
 
   // 人が読む要約: 入る更新・直る脆弱性・入らなかった更新
   function summarize(cr) {
@@ -174,7 +184,42 @@
 
       <!-- 環境ごとの反映（昇格の流れ） -->
       {#if !cr.gates.length}
-      <div class="small muted">このプロジェクトは環境を使わないため、反映の段はありません（承認までを記録します）。</div>
+        {@const merged = cr.publishes.find((p) => !p.env)}
+        <section class="card">
+          <header><h2>取り込み</h2><span class="muted small">環境を使わないシステムは、承認した提案を系列のブランチへ取り込んで完了です</span></header>
+          <div class="body small stack">
+            {#if merged}
+              <div class="row wrap">
+                <Badge tone={merged.verified ? 'ok' : 'accent'}>{merged.verified ? '確認済み' : '取り込み済み'}</Badge>
+                <span class="mono">{merged.remote} {merged.git_ref.replace('refs/heads/', '')} ← {short(merged.commit)}</span>
+                <span class="muted">{time(merged.at)} · {actor(merged.actor)}</span>
+              </div>
+              <div class="mono muted selectable wrap-any">{merged.url}</div>
+              {#if !merged.verified}<div>「反映を確認」で、リモートの {merged.git_ref.replace('refs/heads/', '')} が取り込んだコミットを指しているか確かめます。</div>{/if}
+            {:else if cr.state === 'approved'}
+              {#await checkMerge()}
+                <div class="muted">リモートのブランチを確かめています…</div>
+              {:then m}
+                <div>
+                  提案のコミット <span class="mono">{short(cr.head_commit)}</span> を、リモート
+                  <span class="mono">{m.target?.remote}</span> のブランチ <span class="mono">{m.target?.branch}</span> へ fast-forward で push します（force はしません）。
+                </div>
+                {#if m.target}<div class="mono muted selectable wrap-any">{m.target.url}（いま {short(m.target.remote_commit)}）</div>{/if}
+                {#if m.ready}
+                  <div><button class="primary" disabled={!!busy} onclick={openMerge}>{m.target.branch} へ取り込む</button></div>
+                {:else}
+                  <ul class="blockers">{#each m.blockers as b, n (n)}<li>{b}</li>{/each}</ul>
+                {/if}
+              {:catch e}
+                <div class="bad-text">確かめられません: {e.message}</div>
+              {/await}
+            {:else if ['proposed', 'validated'].includes(cr.state)}
+              <div class="muted">承認されると、提案のコミットを系列のブランチ <span class="mono">{cr.base_branch}</span> へ取り込めます（fast-forward で push。force はしません）。</div>
+            {:else}
+              <div class="muted">この提案は取り込みません（{stateLabel[cr.state] ?? cr.state}）。</div>
+            {/if}
+          </div>
+        </section>
       {:else}
       <section class="card">
         <header><h2>反映</h2><span class="muted small">昇格の順に反映します。反映先リモートへの push で完了です</span></header>
@@ -387,6 +432,18 @@
         </section>
       {/if}
     </div>
+
+    <Modal bind:open={mergeOpen} title="系列のブランチへ取り込む" confirmLabel="push して取り込む" tone="danger" canConfirm={!!mergePlan?.ready} onconfirm={doMerge}>
+      {#if mergePlan?.target}
+        <p class="m0">
+          提案のコミット <span class="mono">{short(cr.head_commit)}</span> を、リモート <span class="mono">{mergePlan.target.remote}</span>
+          （<span class="mono selectable wrap-any">{mergePlan.target.url}</span>）のブランチ <span class="mono">{mergePlan.target.branch}</span> へ push します。
+        </p>
+        <p class="m0 small">いまのリモートの <span class="mono">{mergePlan.target.branch}</span>: <span class="mono">{short(mergePlan.target.remote_commit)}</span> → 取り込み後: <span class="mono">{short(cr.head_commit)}</span>（fast-forward。force はしません）</p>
+        <p class="m0 small">数えられる承認: {mergePlan.approvals} 件</p>
+      {/if}
+      <p class="m0 small warn-text">リモートへの書き込みです。リリースのタグを付ければ CI が成果物を作ります。取り消すには、元に戻すコミットを別に取り込みます。</p>
+    </Modal>
 
     <Modal bind:open={approveOpen} title="提案を承認する" confirmLabel="承認する" canConfirm={!blockedAsProposer(cr)} onconfirm={doApprove}>
       {#if blockedAsProposer(cr)}
@@ -623,6 +680,9 @@
   }
   .m0 {
     margin: 0;
+  }
+  .wrap-any {
+    overflow-wrap: anywhere;
   }
   .warn-text {
     color: var(--warn);

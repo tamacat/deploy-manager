@@ -20,6 +20,7 @@
 | v0.10 | 2026-12-04 | M2（検査と更新の履歴）を実装し、結果を追記（12.7）。`inventory.check` / `inventory.diff` / `inventory.history`。日時ごとのスナップショットを全体の状態として保存する |
 | v0.11 | 2026-12-05 | M3（観測を中心にした GUI）を実装し、結果を追記（12.7）。状態・系列の詳細・検査・変化の画面。ナビゲーションを観測・更新・その他に分けた |
 | v0.12 | 2026-12-05 | M4（系列ごとの更新、既存の PR の取り込み、上流の版の検出）を実装し、結果を追記（12.7）。`change.propose` の `line`、`change.adopt`、`upstream` の `source`・`source_tag`・`track` |
+| v0.21 | 2026-12-06 | S8（外部への書き込み）を手元の bare リポジトリで通した（[計画の立て直し](review/2026-12-05-plan-reset.md) 15 節）。環境を使わないシステムの完了の段として `change.merge`（承認した提案を系列のブランチへ fast-forward で push。人だけ）を足した（8 章） |
 | v0.20 | 2026-12-05 | 1 人で保守するプロジェクトのため、`project.toml` に `self_approval`（提案者自身の承認を認める。既定は認めない）を足した（9.3、[計画の立て直し](review/2026-12-05-plan-reset.md) 14.5）。`project.update` と構成の画面のプロジェクトの設定で変える。認めた承認は記録に残す |
 | v0.19 | 2026-12-05 | S7（実際のリポジトリで スキャン → 提案 → 検証 → 承認 を画面で通す）の結果を追記した（[計画の立て直し](review/2026-12-05-plan-reset.md) 14 節）。ソースにビルドの JDK（`[[source]] update.jdk`、`source.create`・`source.update` の `jdk`）を書けるようにし、系列に JDK が無いときに使う。提案は JDK が決まっていなければアダプタを動かす前に止める。画面はシステムごとのスキャン、提案のダイアログの設定の表示、変更の詳細の要約（入る更新・直す脆弱性・入らない更新）、提案者の承認の抑止、レビュー用 PR の push の確認を足した |
 | v0.18 | 2026-12-05 | S6（tamacat を空から作り直す）の結果を追記した（[計画の立て直し](review/2026-12-05-plan-reset.md) 13 節）。系列の上流の版（`upstream` を 1 つ）を `line.create`・`line.update` で書けるようにし、画面に系列の「もとに追加」（設定と、選んだ成果物を写す）を足した。階層は変えない |
@@ -718,6 +719,13 @@ P1 は、git ホスティングの API と HTTP クライアントが要らな�
    - AI（MCP）からは本番環境（`production = true`）に反映できない
    - `mode` は `branch` / `mirror`（`<commit>:refs/heads/<branch>`）と `tag`（注釈付きタグ。`tag_pattern` の `{app}` `{env}` `{change}` `{date}` `{seq}`）。force push はしない。`pull-request` は P1b
 5. `change.verify`: `git ls-remote` で反映先の ref が反映したコミットを指すか確認する。App の全環境で確認できたら `verified`
+
+環境を使わないシステム（tamacat など）は、4 の代わりに `change.merge` で完了する（S8）:
+
+- 承認済み（`approved`）の提案のコミットを、ソースのリポジトリの元のブランチ（系列のブランチ）へ push する。fast-forward だけで、force はしない
+- 条件: 人の操作（AI には公開しない）、数えられる承認が 1 件以上（署名は問わない。環境の `allow_unsigned_approvals` に当たる設定が無いため）、`publisher` ロール（ロールの割り当てが無ければ誰でも）、リモートのブランチが提案の元のコミットのまま（進んでいれば提案を作り直す）
+- `dry_run` で条件と push 先（リモート・URL・いまのコミット）を確かめられる。画面は変更の詳細の「取り込み」
+- 記録は環境の無い反映（`publishes` の `env` が空）として残し、`change.verify` でリモートのブランチが取り込んだコミットを指せば `verified`
 
 管理リポジトリには、操作ごとに次をコミットする: `apps/<app>/changes/<CR>.json`（ChangeRequest）、`apps/<app>/ledger.jsonl`（台帳。ハッシュチェーン）、`apps/<app>/approvals/<CR>/`、`apps/<app>/sbom/<CR>.cdx.json`、`apps/<app>/vex/openvex.json`。そのため管理リポジトリは git リポジトリである必要がある。
 

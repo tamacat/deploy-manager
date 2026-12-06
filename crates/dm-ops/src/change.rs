@@ -171,6 +171,21 @@ pub fn all() -> Vec<Op> {
             handler: publish_run,
         },
         Op {
+            name: "change.merge",
+            summary: "承認した提案を系列のブランチへ取り込む（環境を使わないシステム。提案のコミットを元のブランチへ fast-forward で push する。force はしない）",
+            access: Access::RemoteWrite,
+            ai: false,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("system", "システム ID", true),
+                    cr(),
+                    boolean("dry_run", "確認だけ行い、push しない"),
+                ])
+            },
+            handler: change_merge,
+        },
+        Op {
             name: "change.review",
             summary: "提案をレビュー用の PR にする（提案のブランチを ソースのリポジトリへ push し、元のブランチへの PR を作る）",
             access: Access::RemoteWrite,
@@ -1853,6 +1868,139 @@ fn publish_git(
     Ok(GitPublished { repo: target.repo, remote, url: dm_forge::redact_url(&url), git_ref, release, pull_request })
 }
 
+/// 環境を使わないシステムの取り込み（`change.merge`）の可否。
+struct MergePlan {
+    blockers: Vec<String>,
+    approvals: usize,
+    target: Option<Target>,
+    branch: String,
+    remote_commit: Option<String>,
+}
+
+fn merge_plan(ctx: &Context, tool: &dm_exec::Tool, p: &Project, app: &App, cr: &ChangeRequest) -> MergePlan {
+    let mut blockers = Vec::new();
+    match cr.state {
+        State::Approved => {}
+        State::Published | State::Verified => blockers.push("取り込み済みです".to_string()),
+        s => blockers.push(format!("状態 {} の提案は取り込めません（承認済みの提案だけ）", s.as_str())),
+    }
+    let git_ok = dm_git::is_work_tree(tool, &p.root);
+    let approvals = read_approvals(tool, p, app, cr, git_ok).iter().filter(|a| a.problem.is_none()).count();
+    if approvals == 0 {
+        blockers.push("数えられる承認がありません（承認のタブで理由を確かめてください）".into());
+    }
+    if !dm_core::roles::has_any(&p.roles, &ctx.actor, &["publisher".into()]) {
+        blockers.push(format!("{} には publisher ロールがありません", dm_core::roles::principal(&ctx.actor)));
+    }
+    let branch = cr.base_branch.clone().unwrap_or_default();
+    if branch.is_empty() || !valid_ref_name(&branch) {
+        blockers.push("提案の元のブランチが分かりません".into());
+    }
+    let target = match target_of(p, app, &cr.repo, None) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            blockers.push(e.message);
+            None
+        }
+    };
+    let mut remote_commit = None;
+    if let Some(t) = &target
+        && !branch.is_empty()
+    {
+        let (git, config) = git_for(ctx, p, &t.forge);
+        match dm_git::ls_remote_with(&git, &t.url, &format!("refs/heads/{branch}"), &config) {
+            Ok(Some(c)) => {
+                if c != cr.base_commit && Some(c.as_str()) != cr.head_commit.as_deref() {
+                    blockers.push(format!(
+                        "リモートの {branch} が提案の後に進んでいます（提案の元 {}、いま {}）。提案を作り直してください",
+                        &cr.base_commit[..cr.base_commit.len().min(10)],
+                        &c[..c.len().min(10)]
+                    ));
+                }
+                remote_commit = Some(c);
+            }
+            Ok(None) => blockers.push(format!("リモートに {branch} がありません")),
+            Err(e) => blockers.push(format!("リモートを読めません: {}", e.message)),
+        }
+    }
+    MergePlan { blockers, approvals, target, branch, remote_commit }
+}
+
+fn change_merge(ctx: &Context, input: &Value) -> Result<Value> {
+    if ctx.actor.kind != ActorKind::Human {
+        return Err(Error::denied("取り込みは人だけが行えます"));
+    }
+    let p = load(ctx, input)?;
+    let app = p.app(req(input, "system")?)?;
+    let mut cr = load_cr(app, req(input, "change")?)?;
+    if !app.envs.is_empty() {
+        return Err(Error::invalid(format!("システム {} は環境を使うため、publish.run で環境へ反映します", app.id)));
+    }
+    let tool = git_tool(ctx);
+    let plan = merge_plan(ctx, &tool, &p, app, &cr);
+    let dry_run = input.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let target_json = plan.target.as_ref().map(|t| {
+        json!({ "repo": cr.repo, "remote": t.remote, "url": dm_forge::redact_url(&t.url), "branch": plan.branch, "remote_commit": plan.remote_commit })
+    });
+    if dry_run || !plan.blockers.is_empty() {
+        if dry_run {
+            return Ok(
+                json!({ "change": cr.id, "ready": plan.blockers.is_empty(), "blockers": plan.blockers, "approvals": plan.approvals, "target": target_json, "head_commit": cr.head_commit, "dry_run": true }),
+            );
+        }
+        return Err(Error::denied(format!("取り込めません: {}", plan.blockers.join(" / "))));
+    }
+    let target = plan.target.expect("blockers が空なら反映先はある");
+    let tool = ensure_mgmt_repo(ctx, &p)?;
+    let head = workdir_head(&tool, &cr)?;
+    let git_ref = format!("refs/heads/{}", plan.branch);
+    let (push_tool, git_config) = git_for(ctx, &p, &target.forge);
+    // force はしない（リモートが進んでいれば git が断る）
+    dm_git::push_with(&push_tool, Path::new(&cr.workdir), &target.url, &format!("{head}:{git_ref}"), &git_config)?;
+
+    let release = format!("{}@{}", plan.branch, &head[..head.len().min(12)]);
+    let record = PublishRecord {
+        env: String::new(),
+        at: dm_core::time::now_utc(),
+        actor: ctx.actor.clone(),
+        repo: cr.repo.clone(),
+        remote: target.remote.clone(),
+        url: dm_forge::redact_url(&target.url),
+        git_ref: git_ref.clone(),
+        commit: head.clone(),
+        release: release.clone(),
+        image: None,
+        verified: false,
+        pull_request: None,
+    };
+    cr.publishes.push(record.clone());
+    cr.transition(State::Published, &ctx.actor, Some(format!("系列のブランチ {} へ取り込み: {release}", plan.branch)))?;
+    let commit = save_and_commit(
+        ctx,
+        &tool,
+        &p,
+        app,
+        &cr,
+        Record {
+            env: None,
+            op: "change.merge",
+            result: "merged",
+            evidence: json!({ "repo": record.repo, "remote": record.remote, "url": record.url, "ref": git_ref, "commit": head, "previous": plan.remote_commit, "approvals": plan.approvals }),
+        },
+        &[],
+        false,
+    )
+    .map_err(|e| Error::io(format!("取り込みは完了しましたが、記録のコミットに失敗しました: {}", e.message)))?;
+    Ok(json!({
+        "change": cr.id,
+        "state": cr.state,
+        "pushed": { "remote": record.remote, "url": record.url, "ref": git_ref, "commit": head, "previous": plan.remote_commit },
+        "release": release,
+        "management_commit": commit,
+        "next": "change.verify でリモートのブランチが取り込んだコミットを指すか確かめてください",
+    }))
+}
+
 fn change_verify(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let app = p.app(req(input, "system")?)?;
@@ -1903,7 +2051,12 @@ fn change_verify(ctx: &Context, input: &Value) -> Result<Value> {
     }
     let all_envs = app.envs.iter().all(|e| cr.publishes.iter().any(|r| &r.env == e && r.verified));
     if all_envs && cr.state == State::Published {
-        cr.transition(State::Verified, &ctx.actor, Some("全環境への反映を確認".into()))?;
+        let note = if app.envs.is_empty() {
+            "系列のブランチへの取り込みを確認"
+        } else {
+            "全環境への反映を確認"
+        };
+        cr.transition(State::Verified, &ctx.actor, Some(note.into()))?;
         changed = true;
     }
     let commit = if changed {
