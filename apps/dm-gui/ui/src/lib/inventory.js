@@ -50,7 +50,7 @@ export function groupFindings(check) {
   return { lines, repos };
 }
 
-/** いちばん重い指摘の重さ（無ければ null） */
+/** いちばん重い指摘の深刻度（無ければ null） */
 export function worst(list) {
   let w = null;
   for (const f of list ?? []) if (w === null || rank[f.severity] < rank[w]) w = f.severity;
@@ -72,7 +72,7 @@ export function artifactText(a) {
   return a.version_tags?.[0]?.tag ?? a.latest?.tag ?? 'なし';
 }
 
-/** 成果物の色: その成果物への指摘の重さ。指摘が無ければ ok */
+/** 成果物の色: その成果物への指摘の深刻度。指摘が無ければ ok */
 export function artifactTone(a, findings) {
   if (a.note) return 'muted';
   if (a.errors?.length) return 'warn';

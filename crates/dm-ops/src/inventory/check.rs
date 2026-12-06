@@ -3,10 +3,10 @@
 //! 保存したスナップショット（`inventory.collect` の結果）だけを見て、
 //! リリースと成果物の対応（紐づけ）と、注意すべき状態（指摘）を出す。外部には問い合わせない。
 //!
-//! 指摘の重さ: `error`（リリースしたのに成果物が無い、CI の失敗など、直すべきもの） /
+//! 指摘の深刻度: `error`（リリースしたのに成果物が無い、CI の失敗など、直すべきもの） /
 //! `warning`（リリースしていないコミット、動くタグが古いなど、確かめるべきもの） /
 //! `info`（放置されたブランチ、開いている PR など、知っておくとよいもの）。
-//! 系列の状態（`dev` / `eol`）によって重さを下げる。
+//! 系列の状態（`dev` / `eol`）によって深刻度を下げる。
 
 use dm_core::time::parse_utc;
 use serde_json::{Value, json};
@@ -42,7 +42,7 @@ struct At<'a> {
     repo: Option<&'a str>,
 }
 
-/// 系列の状態による重さ。`live`（active / maintained）はそのまま、`dev` は 1 段、`eol` は info に下げる。
+/// 系列の状態による深刻度。`live`（active / maintained）はそのまま、`dev` は 1 段、`eol` は info に下げる。
 fn weigh(status: &str, severity: &'static str) -> &'static str {
     match (status, severity) {
         ("eol", _) => "info",

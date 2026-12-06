@@ -762,6 +762,25 @@ fn configures_lines_artifacts_and_stores() {
     run(&c, "line.update", pj(json!({ "system": "app", "line": "2.0", "upstream_name": "" })));
     assert!(!read("systems/app/system.toml").contains("upstream"));
 
+    // 並べ替え: 塊（成果物と直前のコメントを含む）ごと動かす
+    let path = root.join("systems/app/system.toml");
+    let sys =
+        read("systems/app/system.toml").replace("[[line]]\nid = \"2.0\"", "# 開発中の系列\n[[line]]\nid = \"2.0\"");
+    std::fs::write(&path, &sys).unwrap();
+    git(&["commit", "-qam", "comment"]);
+    for bad in ["2.0", "2.0,1.7,1.7", "2.0,nope"] {
+        assert!(execute(&c, "line.order", &pj(json!({ "system": "app", "order": bad }))).is_err(), "{bad}");
+    }
+    let v = run(&c, "line.order", pj(json!({ "system": "app", "order": "2.0, 1.7" })));
+    assert_eq!(v["order"], json!(["2.0", "1.7"]), "{v}");
+    assert_eq!(subject(), "dm: システム app の系列の並びを 2.0, 1.7 に変更");
+    let lines = run(&c, "line.list", pj(json!({ "system": "app" })));
+    assert_eq!((lines[0]["id"].as_str(), lines[1]["id"].as_str()), (Some("2.0"), Some("1.7")), "{lines}");
+    assert_eq!(lines[1]["artifacts"].as_array().unwrap().len(), 2, "{lines}");
+    let sys = read("systems/app/system.toml");
+    assert!(sys.find("# 開発中の系列\n[[line]]\nid = \"2.0\"").unwrap() < sys.find("id = \"1.7\"").unwrap(), "{sys}");
+    run(&c, "line.order", pj(json!({ "system": "app", "order": "1.7,2.0" })));
+
     // 削除: 使われている置き場は削除しない
     let e = execute(&c, "registry.delete", &pj(json!({ "registry": "hub" }))).unwrap_err();
     assert!(e.message.contains("app/1.7/image"), "{}", e.message);
@@ -1834,5 +1853,39 @@ fn propose_progress() {
     assert_eq!(v[0]["stage"], "validate", "{v}");
     assert_eq!(v[0]["candidates"], json!(["a:b", "c:d"]));
     assert_eq!(v[0]["done"][0]["diagnostic"], "BUILD FAILURE\n[ERROR] x");
+    std::fs::remove_dir_all(&c.ws.state_dir).ok();
+}
+
+#[test]
+fn lists_findings_with_severity_counts() {
+    let c = ctx("finding-counts", Channel::Cli);
+    let finding = |id: &str, severity: &str, line: &str| {
+        json!({
+            "id": id, "kind": "vulnerability", "severity": severity, "priority": 10, "title": id,
+            "project": "billing", "system": "web-api", "repo": "app", "line": line, "source": "pom.xml",
+            "component": { "ecosystem": "maven", "name": "x" },
+            "detected_by": "test", "detected_at": "2026-12-06T00:00:00Z",
+        })
+    };
+    let scan = json!({
+        "project": "billing", "system": "web-api", "scanned_at": "2026-12-06T00:00:00Z", "tool": null,
+        "tool_verified": false, "ignored": [], "repos": [],
+        "findings": [finding("a", "high", "main"), finding("b", "high", "main"), finding("c", "low", "main"), finding("d", "critical", "old")],
+    });
+    let path = dm_scan::scan_path(&c.ws, "billing", "web-api");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, scan.to_string()).unwrap();
+
+    // 件数は深刻度の絞り込みの前（系列では絞る）
+    let v = run(
+        &c,
+        "finding.list",
+        json!({ "project": "billing", "system": "web-api", "line": "main", "severity": "high" }),
+    );
+    assert_eq!(v["counts"], json!({ "high": 2, "low": 1 }), "{v}");
+    assert_eq!((v["total"].as_u64(), v["findings"][0]["id"].as_str()), (Some(2), Some("a")), "{v}");
+    let v = run(&c, "finding.list", json!({ "project": "billing", "system": "web-api", "min_severity": "high" }));
+    assert_eq!(v["total"], 3, "{v}");
+    assert_eq!(v["counts"]["critical"], 1, "{v}");
     std::fs::remove_dir_all(&c.ws.state_dir).ok();
 }

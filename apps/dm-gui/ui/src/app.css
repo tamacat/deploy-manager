@@ -314,3 +314,20 @@ dl.props dd {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* 一覧の画面（状態・検査・Finding）の絞り込みの行: 見出しの下に、システム → 画面ごとの選択 → 深刻度 の順 */
+.filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.filters select {
+  min-width: 160px;
+}
+/* 表の、中身に合わせて縮める列（深刻度・場所など） */
+td.fit,
+th.fit {
+  width: 1%;
+  white-space: nowrap;
+}

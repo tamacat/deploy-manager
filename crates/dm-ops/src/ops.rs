@@ -158,6 +158,12 @@ pub fn all() -> Vec<Op> {
                         false,
                     ),
                     enumeration("min_severity", "この深刻度以上", &["low", "medium", "high", "critical"], false),
+                    enumeration(
+                        "severity",
+                        "この深刻度だけ",
+                        &["critical", "high", "medium", "low", "unknown", "info"],
+                        false,
+                    ),
                     integer("limit", "件数（既定 100）", 1, 10000),
                 ])
             },
@@ -803,11 +809,15 @@ fn finding_list(ctx: &Context, input: &Value) -> Result<Value> {
         }
     }
     let line = opt(input, "line");
-    all.retain(|f| {
-        kind.is_none_or(|k| f.kind == k)
-            && min.is_none_or(|m| f.severity >= m)
-            && line.is_none_or(|l| f.line.as_deref() == Some(l))
-    });
+    let only = opt(input, "severity").and_then(Severity::parse);
+    all.retain(|f| kind.is_none_or(|k| f.kind == k) && line.is_none_or(|l| f.line.as_deref() == Some(l)));
+    // 深刻度ごとの件数（深刻度の絞り込みの前。画面の絞り込みの数に使う）
+    let mut counts = serde_json::Map::new();
+    for f in &all {
+        let e = counts.entry(f.severity.as_str()).or_insert(json!(0));
+        *e = json!(e.as_u64().unwrap_or(0) + 1);
+    }
+    all.retain(|f| min.is_none_or(|m| f.severity >= m) && only.is_none_or(|o| f.severity == o));
     all.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.app.cmp(&b.app)).then_with(|| a.title.cmp(&b.title)));
     let total = all.len();
     Ok(json!({
@@ -816,6 +826,7 @@ fn finding_list(ctx: &Context, input: &Value) -> Result<Value> {
         "not_scanned": not_scanned,
         "total": total,
         "shown": total.min(limit),
+        "counts": counts,
         "findings": all.iter().take(limit).map(finding_brief).collect::<Vec<_>>(),
     }))
 }

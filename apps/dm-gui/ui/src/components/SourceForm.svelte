@@ -101,6 +101,12 @@
     <datalist id="source-branches">
       {#each probe?.branch_names ?? [] as b (b)}<option value={b}></option>{/each}
     </datalist>
+    {#if probe?.default_branch && f.branch.trim() === probe.default_branch}
+      <span class="small muted">
+        リモートの既定のブランチと同じです。空にしても今は同じ動きで、空ならリモートの既定が変わったときに追従します（書くと固定）。
+        <button type="button" class="ghost small" onclick={() => (f.branch = '')}>空にする</button>
+      </span>
+    {/if}
   </label>
   <label class="field">更新アダプタ
     <select bind:value={f.updater}>

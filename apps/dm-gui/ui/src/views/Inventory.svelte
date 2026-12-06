@@ -2,6 +2,7 @@
   // 状態: システム × 系列ごとの HEAD・リリース・CI・PR・成果物・指摘（inventory.show と inventory.check）
   import Badge from '../components/Badge.svelte';
   import Loader from '../components/Loader.svelte';
+  import SeverityFilter from '../components/SeverityFilter.svelte';
   import { short, time } from '../lib/format.js';
   import {
     ago,
@@ -23,7 +24,8 @@
 
   let app = $state('');
   let status = $state('');
-  let onlyIssues = $state(false);
+  // 深刻度: その深刻度の指摘がある系列だけ（'' はすべて）
+  let severity = $state('');
   let collecting = $state(false);
   let started = $state(0);
   let now = $state(Date.now());
@@ -54,18 +56,16 @@
     }
   }
 
-  function visible(d) {
+  /** システム・系列の状態で絞った系列（深刻度の前。深刻度の数に使う） */
+  function scoped(d) {
     return (d.inv.lines ?? []).filter((l) => {
       if (app && l.system !== app) return false;
       if (status === 'live' && !['active', 'maintained'].includes(l.status)) return false;
       if (status && status !== 'live' && l.status !== status) return false;
-      if (onlyIssues) {
-        const fs = d.groups.lines.get(key(l.system, l.line)) ?? [];
-        if (!fs.some((f) => f.severity !== 'info')) return false;
-      }
       return true;
     });
   }
+  const has = (d, l, s) => (d.groups.lines.get(key(l.system, l.line)) ?? []).some((f) => f.severity === s);
 
   /** 同じ値・同じ色の成果物をまとめる（zabbix の 4 つのイメージが同じタグを持つなど） */
   function artifactGroups(list, fs) {
@@ -110,13 +110,6 @@ ${name}`;
           </div>
         </div>
         <div class="row wrap">
-          {#if d.check}
-            {#each ['error', 'warning', 'info'] as s (s)}
-              <button class="chip {severityTone[s]}" onclick={() => go('checks')} title="検査を開く">
-                {severityText[s]} <strong>{d.check.summary[s]}</strong>
-              </button>
-            {/each}
-          {/if}
           <button class="primary" disabled={collecting} onclick={collect}
             title="git の fetch と、GitHub・レジストリ・Maven の読み取り（書き込みはしません）">
             {collecting ? `収集中… ${Math.round((now - started) / 1000)} 秒` : app ? `${app} を収集` : '収集'}
@@ -132,20 +125,26 @@ ${name}`;
           </div>
         </div>
       {:else}
-        <div class="row wrap filters">
+        {@const inScope = scoped(d)}
+        <div class="filters">
           <select bind:value={app} aria-label="システム">
             <option value="">すべてのシステム</option>
             {#each apps(d) as a (a)}<option value={a}>{a}</option>{/each}
           </select>
           <select bind:value={status} aria-label="系列の状態">
-            <option value="">すべての系列</option>
+            <option value="">すべての状態</option>
             <option value="live">現行・保守</option>
             {#each Object.entries(lineStatusLabel) as [k, v] (k)}<option value={k}>{v}</option>{/each}
           </select>
-          <label class="row small"><input type="checkbox" bind:checked={onlyIssues} /> エラー・警告のある系列だけ</label>
+          {#if d.check}
+            <SeverityFilter
+              bind:value={severity}
+              total={inScope.length}
+              levels={['error', 'warning', 'info'].map((s) => ({ id: s, label: severityText[s], tone: severityTone[s], count: inScope.filter((l) => has(d, l, s)).length }))} />
+          {/if}
         </div>
 
-        {@const rows = visible(d)}
+        {@const rows = inScope.filter((l) => !severity || has(d, l, severity))}
         <section class="card">
           <div class="flush">
             {#if rows.length}
@@ -264,27 +263,6 @@ ${name}`;
 </div>
 
 <style>
-  .filters select {
-    min-width: 160px;
-  }
-  .chip {
-    border-radius: 999px;
-    padding: 3px 12px;
-    font-size: 12.5px;
-    border: 1px solid var(--border);
-  }
-  .chip.bad {
-    color: var(--bad);
-    background: var(--bad-bg);
-  }
-  .chip.warn {
-    color: var(--warn);
-    background: var(--warn-bg);
-  }
-  .chip.info {
-    color: var(--info);
-    background: var(--info-bg);
-  }
   .lines td {
     vertical-align: top;
   }

@@ -95,6 +95,12 @@
     [ids[n], ids[n + delta]] = [ids[n + delta], ids[n]];
     act('環境の並べ替え', 'env.order', { order: ids.join(',') });
   };
+  // 系列の並び（表示の順だけ。system.toml の [[line]] の塊を並べ替える）
+  const moveLine = (a, n, delta) => {
+    const ids = a.lines.map((l) => l.id);
+    [ids[n], ids[n + delta]] = [ids[n + delta], ids[n]];
+    act('系列の並べ替え', 'line.order', { system: a.id, order: ids.join(',') });
+  };
   const deleteEnv = (e) =>
     ask(
       `環境 ${e.id} を削除`,
@@ -475,9 +481,15 @@
                 <table class="compact">
                   <thead><tr><th>ID</th><th>リポジトリ@ブランチ</th><th>状態</th><th>版の形</th><th>リリースのタグ</th><th>更新</th><th>成果物</th><th>反映する環境</th><th></th></tr></thead>
                   <tbody>
-                    {#each a.lines as l (l.id)}
+                    {#each a.lines as l, n (l.id)}
                       <tr class="clickable" onclick={() => go('line', { app: a.id, line: l.id })} title="系列の状態を開く">
-                        <td class="mono">{l.id}</td>
+                        <td class="mono nowrap">
+                          {l.id}
+                          {#if !a.implicit_lines && a.lines.length > 1}
+                            <button type="button" class="ghost small" disabled={n === 0} onclick={(ev) => (ev.stopPropagation(), moveLine(a, n, -1))} title="前へ">↑</button>
+                            <button type="button" class="ghost small" disabled={n === a.lines.length - 1} onclick={(ev) => (ev.stopPropagation(), moveLine(a, n, 1))} title="後ろへ">↓</button>
+                          {/if}
+                        </td>
                         <td class="mono small">{l.repo}@{l.branch ?? '既定'}</td>
                         <td><Badge tone={lineStatusTone[l.status]}>{lineStatusLabel[l.status] ?? l.status}</Badge></td>
                         <td class="mono small">{l.versions ?? '—'}</td>

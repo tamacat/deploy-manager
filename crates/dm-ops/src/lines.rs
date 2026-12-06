@@ -6,7 +6,7 @@
 
 use crate::ops::{load, opt, req};
 use crate::schema::{self, enumeration, object, string};
-use crate::setup::{insert_block, read_doc, remove_key, save, set_text};
+use crate::setup::{insert_block, read_doc, remove_key, reorder_blocks, save, set_text};
 use crate::{Access, Context, Op};
 use dm_core::model::RepoRole;
 use dm_core::project::App;
@@ -45,6 +45,20 @@ pub fn all() -> Vec<Op> {
                 object(vec![schema::project(), string("system", "システム ID", true), string("line", "系列 ID", true)])
             },
             handler: line_delete,
+        },
+        Op {
+            name: "line.order",
+            summary: "システムの系列の並び（表示の順）を変える。system.toml の [[line]] の塊を並べ替える",
+            access: Access::LocalWrite,
+            ai: false,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("system", "システム ID", true),
+                    string("order", "すべての系列 ID を並べたい順にカンマ区切りで（例: 1.7,1.6）", true),
+                ])
+            },
+            handler: line_order,
         },
         Op {
             name: "artifact.create",
@@ -358,6 +372,50 @@ fn line_delete(ctx: &Context, input: &Value) -> Result<Value> {
     let commit =
         save(ctx, &p, &[(&file, Some(doc.to_string()))], &format!("dm: システム {} から系列 {id} を削除", a.id))?;
     Ok(json!({ "project": p.id(), "system": a.id, "line": id, "deleted": true, "commit": commit }))
+}
+
+fn line_order(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let a = p.app(req(input, "system")?)?;
+    let order: Vec<&str> = req(input, "order")?.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let now: Vec<&str> = a.def.lines.iter().map(|l| l.id.as_str()).collect();
+    if now.is_empty() {
+        return Err(Error::invalid(format!(
+            "システム {} には system.toml に書いた系列がありません（暗黙の系列は並べ替えられません）",
+            a.id
+        )));
+    }
+    let (mut x, mut y) = (order.clone(), now.clone());
+    x.sort_unstable();
+    y.sort_unstable();
+    if x != y {
+        return Err(Error::invalid(format!("order にはすべての系列を 1 回ずつ並べてください（{}）", now.join(", "))));
+    }
+    let file = a.dir.join("system.toml");
+    let text = fs::read_to_string(&file).map_err(|e| Error::io_at(&file, e))?;
+    let idx: Vec<usize> = order.iter().map(|id| now.iter().position(|n| n == id).expect("line")).collect();
+    let text = reorder_blocks(&text, "line", &idx);
+    // 読み直して、並びがその通りになったかを確かめる（テキストの切り分けを誤ったときに書かない）
+    let doc: DocumentMut =
+        text.parse().map_err(|e| Error::invalid(format!("並べ替えた system.toml が読めません: {e}")))?;
+    let got: Vec<&str> = doc
+        .get("line")
+        .and_then(Item::as_array_of_tables)
+        .map(|a| a.iter().filter_map(|t| t.get("id").and_then(Item::as_str)).collect())
+        .unwrap_or_default();
+    if got != order {
+        return Err(Error::invalid(format!(
+            "system.toml の [[line]] をテキストとして並べ替えられませんでした（{}）。ファイルで並べ替えてください",
+            got.join(", ")
+        )));
+    }
+    let commit = save(
+        ctx,
+        &p,
+        &[(&file, Some(text))],
+        &format!("dm: システム {} の系列の並びを {} に変更", a.id, order.join(", ")),
+    )?;
+    Ok(json!({ "project": p.id(), "system": a.id, "order": order, "commit": commit }))
 }
 
 // ---------------------------------------------------------------- 成果物

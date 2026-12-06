@@ -313,6 +313,61 @@ pub(crate) fn insert_block(text: &str, block: &str, name: &str, nth: Option<usiz
     out
 }
 
+/// `[[name]]` の塊（子の表と、見出しの直前に続くコメントを含む）を並べ替える。`order[k]` は、k 番目の場所に置く
+/// 塊の、いまの番号（0 から）。塊の間の空行・コメント・他の表は動かさない。`order` は塊の数と同じ長さの並べ替え。
+pub(crate) fn reorder_blocks(text: &str, name: &str, order: &[usize]) -> String {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let header = |l: &str| {
+        let t = l.trim_start();
+        t.starts_with('[').then(|| t.split('#').next().unwrap_or("").trim_end().to_string())
+    };
+    let comment = |l: &str| l.trim_start().starts_with('#');
+    let me = format!("[[{name}]]");
+    let subs = [format!("[{name}."), format!("[[{name}.")];
+    let starts: Vec<usize> =
+        lines.iter().enumerate().filter(|(_, l)| header(l).as_deref() == Some(me.as_str())).map(|(i, _)| i).collect();
+    let spans: Vec<(usize, usize)> = starts
+        .iter()
+        .map(|&i| {
+            let mut s = i;
+            while s > 0 && comment(lines[s - 1]) {
+                s -= 1;
+            }
+            let mut e = lines.len();
+            for (j, l) in lines.iter().enumerate().skip(i + 1) {
+                if let Some(h) = header(l)
+                    && !subs.iter().any(|p| h.starts_with(p.as_str()))
+                {
+                    e = j;
+                    break;
+                }
+            }
+            while e > i + 1 && (lines[e - 1].trim().is_empty() || comment(lines[e - 1])) {
+                e -= 1;
+            }
+            (s, e)
+        })
+        .collect();
+    assert_eq!(order.len(), spans.len(), "order は塊の数と同じ長さ");
+    let block = |k: usize| {
+        let (s, e) = spans[k];
+        let mut b = lines[s..e].concat();
+        if !b.ends_with('\n') {
+            b.push('\n');
+        }
+        b
+    };
+    let mut out = String::new();
+    let mut at = 0;
+    for (slot, &(s, e)) in spans.iter().enumerate() {
+        out.push_str(&lines[at..s].concat());
+        out.push_str(&block(order[slot]));
+        at = e;
+    }
+    out.push_str(&lines[at..].concat());
+    out
+}
+
 /// 使う環境の入力（カンマ区切り）。省略・空はプロジェクトの全環境（None）。全環境を並べた場合も None にする。
 fn envs_input(p: &Project, v: Option<&Value>) -> Result<Option<Vec<String>>> {
     let Some(s) = v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };

@@ -1,6 +1,8 @@
 <script>
+  // Finding: スキャンの検出事項（優先度の順）。絞り込みは システム → 系列 → 種類 → 深刻度
   import Badge from '../components/Badge.svelte';
   import Loader from '../components/Loader.svelte';
+  import SeverityFilter from '../components/SeverityFilter.svelte';
   import { kindLabel, severityLabel, time } from '../lib/format.js';
   import { call, ui } from '../lib/state.svelte.js';
 
@@ -8,8 +10,10 @@
   // 系列の画面から来たときは、その系列だけ（「すべて」に戻せる）
   let line = $state(ui.filter?.line ?? '');
   let kind = $state('');
-  let minSeverity = $state('');
+  let severity = $state('');
   let selected = $state(null);
+  // 深刻度ごとの数（finding.list の counts。絞り込みの数に使う）
+  let counts = $state(null);
 
   const apps = call('system.list').catch(() => []);
 
@@ -18,8 +22,11 @@
     if (app) input.system = app;
     if (app && line) input.line = line;
     if (kind) input.kind = kind;
-    if (minSeverity) input.min_severity = minSeverity;
-    return call('finding.list', input);
+    if (severity) input.severity = severity;
+    return call('finding.list', input).then((r) => {
+      counts = r.counts ?? null;
+      return r;
+    });
   }
 
   function detail(id) {
@@ -28,33 +35,37 @@
 </script>
 
 <div class="stack">
-  <header class="row spread wrap">
+  <header>
     <h1>Finding</h1>
-    <div class="row wrap">
-      {#await apps then list}
-        <select bind:value={app} aria-label="システム">
-          <option value="">すべてのシステム</option>
-          {#each list as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
-        </select>
-      {/await}
-      {#if line}<button class="small" title="系列の絞り込みを外す" onclick={() => (line = '')}>系列 {line} ×</button>{/if}
-      <select bind:value={kind} aria-label="種類">
-        <option value="">すべての種類</option>
-        {#each Object.entries(kindLabel) as [k, l] (k)}<option value={k}>{l}</option>{/each}
-      </select>
-      <select bind:value={minSeverity} aria-label="深刻度">
-        <option value="">すべての深刻度</option>
-        {#each ['critical', 'high', 'medium', 'low'] as s (s)}<option value={s}>{severityLabel[s]}以上</option>{/each}
-      </select>
-    </div>
+    <div class="muted small">スキャンで見つかった依存の脆弱性・EOL・更新の候補。優先度の順（悪意あるパッケージ → KEV → 深刻度 → EPSS → EOL → 更新の候補）</div>
   </header>
+  <div class="filters">
+    {#await apps then list}
+      <select bind:value={app} aria-label="システム">
+        <option value="">すべてのシステム</option>
+        {#each list as a (a.id)}<option value={a.id}>{a.id}</option>{/each}
+      </select>
+    {/await}
+    {#if line}<button class="small" title="系列の絞り込みを外す" onclick={() => (line = '')}>系列 {line} ×</button>{/if}
+    <select bind:value={kind} aria-label="種類">
+      <option value="">すべての種類</option>
+      {#each Object.entries(kindLabel) as [k, l] (k)}<option value={k}>{l}</option>{/each}
+    </select>
+    <!-- 深刻度の数は、システム・系列・種類で絞った後の数（深刻度を選んでも変わらない） -->
+    <SeverityFilter
+      bind:value={severity}
+      total={counts ? Object.values(counts).reduce((x, y) => x + y, 0) : 0}
+      levels={['critical', 'high', 'medium', 'low', 'unknown', 'info']
+        .filter((s) => s !== 'unknown' || counts?.unknown)
+        .map((s) => ({ id: s, label: severityLabel[s] ?? '不明', tone: `sev-${s}`, count: counts?.[s] ?? 0 }))} />
+  </div>
 
   <div class="split" class:open={selected}>
     <section class="card list">
-      <Loader {load} deps={[ui.project, ui.tick, app, line, kind, minSeverity]}>
+      <Loader {load} deps={[ui.project, ui.tick, app, line, kind, severity]}>
         {#snippet children(d)}
           <div class="meta small muted">
-            {d.shown} / {d.total} 件
+            {d.shown < d.total ? `${d.total} 件のうち ${d.shown} 件を表示` : `${d.total} 件`}
             {#if d.not_scanned?.length}· 未スキャン: {d.not_scanned.join(', ')}{/if}
             {#each d.scanned ?? [] as s (s.system)}
               {#each s.errors ?? [] as e, i (i)}<div class="scan-error">{s.system}: {e}</div>{/each}
@@ -64,21 +75,20 @@
             {#if d.findings.length}
               <table>
                 <thead>
-                  <tr><th>深刻度</th><th>種類</th><th>コンポーネント</th><th>現在 → 修正</th><th>内容</th><th class="num">EPSS</th><th>システム</th></tr>
+                  <tr><th class="fit">深刻度</th><th class="fit">場所</th><th>コンポーネント</th><th>現在 → 修正</th><th>内容</th><th class="num fit">EPSS</th></tr>
                 </thead>
                 <tbody>
                   {#each d.findings as f (f.id)}
                     <tr class="clickable" class:selected={selected === f.id} onclick={() => (selected = f.id)}>
-                      <td class="nowrap">
+                      <td class="fit">
                         <Badge tone="sev-{f.severity}">{severityLabel[f.severity] ?? f.severity}</Badge>
                         {#if f.kev}<Badge tone="bad" title="CISA KEV">KEV</Badge>{/if}
                       </td>
-                      <td class="small nowrap">{kindLabel[f.kind] ?? f.kind}</td>
+                      <td class="fit small">{f.line != null ? `${f.system} / ${f.line}` : `${f.system}（${f.repo}）`}</td>
                       <td class="mono comp">{f.component}</td>
-                      <td class="mono small nowrap">{f.version ?? '—'} → <span class="fix">{f.fix ?? '—'}</span></td>
-                      <td class="title">{f.title}</td>
-                      <td class="num small">{f.epss != null ? (f.epss * 100).toFixed(1) + '%' : '—'}</td>
-                      <td class="small nowrap">{f.system}/{f.repo}{#if f.line && f.line !== f.repo}<span class="muted"> · {f.line}</span>{/if}</td>
+                      <td class="mono small ver">{f.version ?? '—'} → <span class="fix">{f.fix ?? '—'}</span></td>
+                      <td class="title"><span class="kind small muted">{kindLabel[f.kind] ?? f.kind}</span>{f.title}</td>
+                      <td class="num small fit">{f.epss != null ? (f.epss * 100).toFixed(1) + '%' : '—'}</td>
                     </tr>
                   {/each}
                 </tbody>
@@ -130,7 +140,7 @@
 <style>
   .split {
     display: grid;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
     align-items: start;
   }
@@ -147,15 +157,26 @@
   .scan-error {
     color: var(--warn);
   }
+  .list th {
+    white-space: nowrap;
+  }
   .comp {
+    min-width: 9ch;
+    max-width: 220px;
+    overflow-wrap: anywhere;
+  }
+  .title {
     min-width: 200px;
     overflow-wrap: anywhere;
   }
-  .nowrap {
-    white-space: nowrap;
+  /* Go の擬似版（v0.0.0-2023…-hash）のような長い版は折り返す */
+  .ver {
+    min-width: 14ch;
+    max-width: 240px;
+    overflow-wrap: anywhere;
   }
-  .title {
-    min-width: 240px;
+  .kind {
+    margin-right: 6px;
   }
   .fix {
     color: var(--ok);
