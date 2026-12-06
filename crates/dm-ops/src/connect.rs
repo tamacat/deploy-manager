@@ -25,7 +25,7 @@ pub fn all() -> Vec<Op> {
     vec![
         Op {
             name: "forge.create",
-            summary: "git ホスティングとの接続を追加する（forges/<id>.toml を作る）",
+            summary: dm_core::text!("git ホスティングとの接続を追加する（forges/<id>.toml を作る）", "Add a git hosting connection (creates forges/<id>.toml)").get(),
             access: Access::LocalWrite,
             ai: false,
             input: || forge_fields_schema(true),
@@ -33,7 +33,7 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "forge.update",
-            summary: "git ホスティングとの接続を変える（種類は変えられない。コメントは残す）",
+            summary: dm_core::text!("git ホスティングとの接続を変える（種類は変えられない。コメントは残す）", "Change a git hosting connection (the kind cannot be changed; comments are kept)").get(),
             access: Access::LocalWrite,
             ai: false,
             input: || forge_fields_schema(false),
@@ -41,29 +41,29 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "forge.delete",
-            summary: "git ホスティングとの接続を削除する（使っているリポジトリがあれば削除しない）",
+            summary: dm_core::text!("git ホスティングとの接続を削除する（使っているリポジトリがあれば削除しない）", "Delete a git hosting connection (not deleted if repositories use it)").get(),
             access: Access::LocalWrite,
             ai: false,
-            input: || object(vec![schema::project(), string("forge", "接続の ID", true)]),
+            input: || object(vec![schema::project(), string("forge", dm_core::text!("接続の ID", "Connection ID").get(), true)]),
             handler: forge_delete,
         },
         Op {
             name: "forge.test",
-            summary: "git ホスティングとの接続を確かめる（資格情報を作れるか。path を指定すればそのリポジトリを読めるか）",
+            summary: dm_core::text!("git ホスティングとの接続を確かめる（資格情報を作れるか。path を指定すればそのリポジトリを読めるか）", "Check a git hosting connection (whether credentials can be obtained; with path, whether that repository can be read)").get(),
             access: Access::Read,
             ai: true,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("forge", "接続の ID", true),
-                    string("path", "読んでみるリポジトリのパス", false),
+                    string("forge", dm_core::text!("接続の ID", "Connection ID").get(), true),
+                    string("path", dm_core::text!("読んでみるリポジトリのパス", "Path of a repository to try reading").get(), false),
                 ])
             },
             handler: forge_test,
         },
         Op {
             name: "source.create",
-            summary: "システムのソース管理にリポジトリを連携する（system.toml に [[source]] を足す）",
+            summary: dm_core::text!("システムのソース管理にリポジトリを連携する（system.toml に [[source]] を足す）", "Link a repository to the source control of a system (adds [[source]] to system.toml)").get(),
             access: Access::LocalWrite,
             ai: false,
             input: || source_fields_schema(true),
@@ -71,7 +71,7 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "source.update",
-            summary: "ソース管理のリポジトリの連携を変える（主のリモート・ブランチ・更新アダプタ。コメントは残す）",
+            summary: dm_core::text!("ソース管理のリポジトリの連携を変える（主のリモート・ブランチ・更新アダプタ。コメントは残す）", "Change a source repository link (primary remote, branch, update adapter; comments are kept)").get(),
             access: Access::LocalWrite,
             ai: false,
             input: || source_fields_schema(false),
@@ -79,32 +79,32 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "source.delete",
-            summary: "ソース管理のリポジトリの連携を外す（系列・イメージ・反映先・変更の記録が参照していれば外さない）",
+            summary: dm_core::text!("ソース管理のリポジトリの連携を外す（系列・イメージ・反映先・変更の記録が参照していれば外さない）", "Unlink a source repository (not unlinked if lines, images, deploy targets or change records refer to it)").get(),
             access: Access::LocalWrite,
             ai: false,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("system", "システム ID", true),
-                    string("source", "ソースのリポジトリの ID", true),
+                    string("system", dm_core::text!("システム ID", "System ID").get(), true),
+                    string("source", dm_core::text!("ソースのリポジトリの ID", "Source repository ID").get(), true),
                 ])
             },
             handler: source_delete,
         },
         Op {
             name: "source.test",
-            summary: "ソースのリポジトリを読めるか確かめる（既定のブランチ・ブランチ・タグ・開いている PR）。保存前の値（forge・path・url）でも確かめられる",
+            summary: dm_core::text!("ソースのリポジトリを読めるか確かめる（既定のブランチ・ブランチ・タグ・開いている PR）。保存前の値（forge・path・url）でも確かめられる", "Check that a source repository can be read (default branch, branches, tags, open PRs). Unsaved values (forge, path, url) can also be checked").get(),
             access: Access::Read,
             ai: true,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("system", "システム ID（保存済みのリポジトリを確かめるとき）", false),
-                    string("source", "ソースのリポジトリの ID（保存済みのリポジトリを確かめるとき）", false),
-                    string("forge", "git ホスティングとの接続の ID（保存前の値で確かめるとき）", false),
-                    string("path", "ホスティング内のパス（保存前の値で確かめるとき）", false),
-                    string("url", "clone に使う URL（保存前の値で確かめるとき）", false),
-                    string("branch", "あるか確かめるブランチ", false),
+                    string("system", dm_core::text!("システム ID（保存済みのリポジトリを確かめるとき）", "System ID (when checking a saved repository)").get(), false),
+                    string("source", dm_core::text!("ソースのリポジトリの ID（保存済みのリポジトリを確かめるとき）", "Source repository ID (when checking a saved repository)").get(), false),
+                    string("forge", dm_core::text!("git ホスティングとの接続の ID（保存前の値で確かめるとき）", "Git hosting connection ID (when checking unsaved values)").get(), false),
+                    string("path", dm_core::text!("ホスティング内のパス（保存前の値で確かめるとき）", "Path on the host (when checking unsaved values)").get(), false),
+                    string("url", dm_core::text!("clone に使う URL（保存前の値で確かめるとき）", "URL used for cloning (when checking unsaved values)").get(), false),
+                    string("branch", dm_core::text!("あるか確かめるブランチ", "Branch to check for").get(), false),
                 ])
             },
             handler: source_test,
@@ -113,19 +113,68 @@ pub fn all() -> Vec<Op> {
 }
 
 fn forge_fields_schema(create: bool) -> Value {
-    let mut v = vec![schema::project(), string("forge", "接続の ID（英小文字・数字・-・_）", true)];
+    let mut v = vec![
+        schema::project(),
+        string(
+            "forge",
+            dm_core::text!("接続の ID（英小文字・数字・-・_）", "Connection ID (lowercase letters, digits, -, _)")
+                .get(),
+            true,
+        ),
+    ];
     if create {
-        v.push(enumeration("kind", "種類", &KINDS, true));
+        v.push(enumeration("kind", dm_core::text!("種類", "Kind").get(), &KINDS, true));
     }
     v.extend([
-        string("description", "説明（空で消す）", false),
-        string("base_url", "接続先の URL（GitLab・Gitea・Azure DevOps では必須。空で消す）", false),
-        string("region", "リージョン（CodeCommit。空で消す）", false),
-        string("api_url", "REST API の URL（GitHub Enterprise Server など。空で消す）", false),
-        enumeration("auth_method", "認証の方法", &METHODS, false),
-        string("auth_cloud", "認証に使うクラウドの ID（entra・sigv4。空で消す）", false),
-        string("auth_env", "トークンを入れた環境変数の名前（token。空で消す）", false),
-        string("auth_role", "引き受ける IAM ロール（sigv4。空で消す）", false),
+        string("description", dm_core::text!("説明（空で消す）", "Description (empty to remove)").get(), false),
+        string(
+            "base_url",
+            dm_core::text!(
+                "接続先の URL（GitLab・Gitea・Azure DevOps では必須。空で消す）",
+                "URL of the host (required for GitLab, Gitea and Azure DevOps; empty to remove)"
+            )
+            .get(),
+            false,
+        ),
+        string(
+            "region",
+            dm_core::text!("リージョン（CodeCommit。空で消す）", "Region (CodeCommit; empty to remove)").get(),
+            false,
+        ),
+        string(
+            "api_url",
+            dm_core::text!(
+                "REST API の URL（GitHub Enterprise Server など。空で消す）",
+                "REST API URL (GitHub Enterprise Server, etc.; empty to remove)"
+            )
+            .get(),
+            false,
+        ),
+        enumeration("auth_method", dm_core::text!("認証の方法", "Authentication method").get(), &METHODS, false),
+        string(
+            "auth_cloud",
+            dm_core::text!(
+                "認証に使うクラウドの ID（entra・sigv4。空で消す）",
+                "ID of the cloud used for authentication (entra, sigv4; empty to remove)"
+            )
+            .get(),
+            false,
+        ),
+        string(
+            "auth_env",
+            dm_core::text!(
+                "トークンを入れた環境変数の名前（token。空で消す）",
+                "Name of the environment variable holding the token (token; empty to remove)"
+            )
+            .get(),
+            false,
+        ),
+        string(
+            "auth_role",
+            dm_core::text!("引き受ける IAM ロール（sigv4。空で消す）", "IAM role to assume (sigv4; empty to remove)")
+                .get(),
+            false,
+        ),
     ]);
     object(v)
 }
@@ -133,16 +182,16 @@ fn forge_fields_schema(create: bool) -> Value {
 fn source_fields_schema(create: bool) -> Value {
     object(vec![
         schema::project(),
-        string("system", "システム ID", true),
-        string("source", "ソースのリポジトリの ID（英小文字・数字・-・_）", true),
-        string("forge", "git ホスティングとの接続の ID", create),
-        string("path", "ホスティング内のパス（例: tamacat/tamacat-httpd）", create),
-        string("url", "clone に使う URL（省略時は接続とパスから作る。SSH の URL など。空で消す）", false),
-        string("branch", "既定のブランチ（省略時はリモートの既定のブランチ。空で消す）", false),
-        string("updater", "更新アダプタ（maven。空で消す）", false),
+        string("system", dm_core::text!("システム ID", "System ID").get(), true),
+        string("source", dm_core::text!("ソースのリポジトリの ID（英小文字・数字・-・_）", "Source repository ID (lowercase letters, digits, -, _)").get(), true),
+        string("forge", dm_core::text!("git ホスティングとの接続の ID", "Git hosting connection ID").get(), create),
+        string("path", dm_core::text!("ホスティング内のパス（例: tamacat/tamacat-httpd）", "Path on the host (e.g. tamacat/tamacat-httpd)").get(), create),
+        string("url", dm_core::text!("clone に使う URL（省略時は接続とパスから作る。SSH の URL など。空で消す）", "URL used for cloning (defaults to one built from the connection and path; e.g. an SSH URL; empty to remove)").get(), false),
+        string("branch", dm_core::text!("既定のブランチ（省略時はリモートの既定のブランチ。空で消す）", "Default branch (defaults to the remote's default branch; empty to remove)").get(), false),
+        string("updater", dm_core::text!("更新アダプタ（maven。空で消す）", "Update adapter (maven; empty to remove)").get(), false),
         string(
             "jdk",
-            "更新の提案でビルドに使う JDK のメジャー版（例: 21。系列に JDK が無いときに使う。空で消す）",
+            dm_core::text!("更新の提案でビルドに使う JDK のメジャー版（例: 21。系列に JDK が無いときに使う。空で消す）", "Major version of the JDK used for builds when proposing updates (e.g. 21; used when the line has no JDK; empty to remove)").get(),
             false,
         ),
     ])
@@ -160,10 +209,15 @@ fn check_forge(p: &Project, doc: &DocumentMut) -> Result<()> {
     let kind = s("kind").unwrap_or_default();
     match kind.as_str() {
         "gitlab" | "gitea" | "azure-devops" if s("base_url").is_none() => {
-            return Err(Error::invalid(format!("{kind} では base_url（接続先の URL）が必要です")));
+            return Err(Error::invalid(dm_core::tr!(
+                "{kind} では base_url（接続先の URL）が必要です",
+                "{kind} requires base_url (the URL of the host)"
+            )));
         }
         "codecommit" if s("region").is_none() => {
-            return Err(Error::invalid("codecommit では region（リージョン）が必要です"));
+            return Err(Error::invalid(
+                dm_core::text!("codecommit では region（リージョン）が必要です", "codecommit requires region").get(),
+            ));
         }
         _ => {}
     }
@@ -171,17 +225,32 @@ fn check_forge(p: &Project, doc: &DocumentMut) -> Result<()> {
     // 書かなければ git の資格情報ヘルパー（auth::method と同じ）
     let method = a("method").unwrap_or_else(|| "git-credential".into());
     let need = |k: &str, what: &str| -> Result<String> {
-        a(k).ok_or_else(|| Error::invalid(format!("認証の方法 {method} では {what}（auth_{k}）が必要です")))
+        a(k).ok_or_else(|| {
+            Error::invalid(dm_core::tr!(
+                "認証の方法 {method} では {what}（auth_{k}）が必要です",
+                "Authentication method {method} requires {what} (auth_{k})"
+            ))
+        })
     };
     match method.as_str() {
         "entra" | "sigv4" => {
-            let cloud = need("cloud", "クラウドの ID")?;
+            let cloud = need("cloud", dm_core::text!("クラウドの ID", "the cloud ID").get())?;
             if !p.clouds.contains_key(&cloud) {
-                return Err(Error::invalid(format!("クラウド {cloud} がありません（clouds/{cloud}.toml）")));
+                return Err(Error::invalid(dm_core::tr!(
+                    "クラウド {cloud} がありません（clouds/{cloud}.toml）",
+                    "Cloud {cloud} does not exist (clouds/{cloud}.toml)"
+                )));
             }
         }
         "token" => {
-            need("env", "トークンを入れた環境変数の名前")?;
+            need(
+                "env",
+                dm_core::text!(
+                    "トークンを入れた環境変数の名前",
+                    "the name of the environment variable holding the token"
+                )
+                .get(),
+            )?;
         }
         _ => {}
     }
@@ -234,22 +303,40 @@ fn forge_create(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let id = req(input, "forge")?;
     if !dm_core::id::is_valid_id(id) {
-        return Err(Error::invalid(format!("接続の ID {id:?} は使えません（英小文字・数字・-・_）")));
+        return Err(Error::invalid(dm_core::tr!(
+            "接続の ID {id:?} は使えません（英小文字・数字・-・_）",
+            "Connection ID {id:?} cannot be used (lowercase letters, digits, -, _)"
+        )));
     }
     let path = forge_path(&p, id);
     if path.exists() || p.forges.contains_key(id) {
-        return Err(Error::invalid(format!("接続 {id} は既にあります（forges/{id}.toml）")));
+        return Err(Error::invalid(dm_core::tr!(
+            "接続 {id} は既にあります（forges/{id}.toml）",
+            "Connection {id} already exists (forges/{id}.toml)"
+        )));
     }
     let kind = req(input, "kind")?;
     if !KINDS.contains(&kind) {
-        return Err(Error::invalid(format!("種類 {kind} には対応していません（{}）", KINDS.join(" / "))));
+        return Err(Error::invalid(dm_core::tr!(
+            "種類 {kind} には対応していません（{}）",
+            "Kind {kind} is not supported ({})",
+            KINDS.join(" / ")
+        )));
     }
     let mut doc = DocumentMut::new();
     doc.insert("kind", value(kind));
     apply_forge(&mut doc, input)?;
     check_forge(&p, &doc)?;
-    let text = format!("# git ホスティングとの接続（docs/design.md 5.2・6.3）\n{doc}");
-    let commit = save(ctx, &p, &[(&path, Some(text))], &format!("dm: git ホスティングとの接続 {id} を追加"))?;
+    let text = dm_core::tr!(
+        "# git ホスティングとの接続（docs/design.md 5.2・6.3）\n{doc}",
+        "# Git hosting connection (docs/design.md 5.2, 6.3)\n{doc}"
+    );
+    let commit = save(
+        ctx,
+        &p,
+        &[(&path, Some(text))],
+        &dm_core::tr!("dm: git ホスティングとの接続 {id} を追加", "dm: add git hosting connection {id}"),
+    )?;
     Ok(json!({ "project": p.id(), "forge": id, "path": format!("forges/{id}.toml"), "commit": commit }))
 }
 
@@ -257,14 +344,21 @@ fn forge_update(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let id = req(input, "forge")?;
     if !p.forges.contains_key(id) {
-        return Err(Error::not_found(format!("接続 {id} がありません（forges/{id}.toml）")));
+        return Err(Error::not_found(dm_core::tr!(
+            "接続 {id} がありません（forges/{id}.toml）",
+            "Connection {id} does not exist (forges/{id}.toml)"
+        )));
     }
     let path = forge_path(&p, id);
     let mut doc = read_doc(&path)?;
     let changed = apply_forge(&mut doc, input)?;
     check_forge(&p, &doc)?;
-    let commit =
-        save(ctx, &p, &[(&path, Some(doc.to_string()))], &format!("dm: git ホスティングとの接続 {id} を変更"))?;
+    let commit = save(
+        ctx,
+        &p,
+        &[(&path, Some(doc.to_string()))],
+        &dm_core::tr!("dm: git ホスティングとの接続 {id} を変更", "dm: update git hosting connection {id}"),
+    )?;
     Ok(json!({ "project": p.id(), "forge": id, "changed": changed, "commit": commit }))
 }
 
@@ -274,8 +368,12 @@ fn forge_users(p: &Project, id: &str) -> Vec<String> {
         .iter()
         .flat_map(|a| {
             a.def.repos.iter().filter(|r| r.remotes.iter().any(|m| m.forge == id)).map(move |r| {
-                let kind = if r.role == RepoRole::Deploy { "デプロイ管理" } else { "ソース管理" };
-                format!("{}/{}（{kind}）", a.id, r.id)
+                let kind = if r.role == RepoRole::Deploy {
+                    dm_core::text!("デプロイ管理", "deployment").get()
+                } else {
+                    dm_core::text!("ソース管理", "source control").get()
+                };
+                dm_core::tr!("{}/{}（{kind}）", "{}/{} ({kind})", a.id, r.id)
             })
         })
         .collect()
@@ -286,21 +384,38 @@ fn forge_delete(ctx: &Context, input: &Value) -> Result<Value> {
     let id = req(input, "forge")?;
     let path = forge_path(&p, id);
     if !path.is_file() {
-        return Err(Error::not_found(format!("接続 {id} がありません（forges/{id}.toml）")));
+        return Err(Error::not_found(dm_core::tr!(
+            "接続 {id} がありません（forges/{id}.toml）",
+            "Connection {id} does not exist (forges/{id}.toml)"
+        )));
     }
     let users = forge_users(&p, id);
     if !users.is_empty() {
-        return Err(Error::invalid(format!("接続 {id} は使われているため削除できません: {}", users.join("、"))));
+        return Err(Error::invalid(dm_core::tr!(
+            "接続 {id} は使われているため削除できません: {}",
+            "Connection {id} is in use and cannot be deleted: {}",
+            users.join(dm_core::text!("、", ",").get())
+        )));
     }
     fs::remove_file(&path).map_err(|e| Error::io_at(&path, e))?;
-    let commit = commit(ctx, &p, &[&path], &format!("dm: git ホスティングとの接続 {id} を削除"))?;
+    let commit = commit(
+        ctx,
+        &p,
+        &[&path],
+        &dm_core::tr!("dm: git ホスティングとの接続 {id} を削除", "dm: delete git hosting connection {id}"),
+    )?;
     Ok(json!({ "project": p.id(), "forge": id, "deleted": true, "commit": commit }))
 }
 
 fn forge_test(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let id = req(input, "forge")?;
-    let f = p.forges.get(id).ok_or_else(|| Error::not_found(format!("接続 {id} がありません（forges/{id}.toml）")))?;
+    let f = p.forges.get(id).ok_or_else(|| {
+        Error::not_found(dm_core::tr!(
+            "接続 {id} がありません（forges/{id}.toml）",
+            "Connection {id} does not exist (forges/{id}.toml)"
+        ))
+    })?;
     let mut v =
         json!({ "project": p.id(), "forge": id, "kind": f.kind.as_str(), "credential": credential(ctx, &p, id, f) });
     if let Some(path) = opt(input, "path") {
@@ -315,17 +430,19 @@ pub(crate) fn credential(ctx: &Context, p: &Project, id: &str, f: &ForgeFile) ->
     let local = f.kind == dm_core::model::ForgeKind::Generic
         && !f.base_url.as_deref().is_some_and(|b| b.starts_with("https://") || b.starts_with("http://"));
     if local {
-        return json!({ "method": method, "state": "unused", "message": "手元のパス（資格情報は使いません）" });
+        return json!({ "method": method, "state": "unused", "message": dm_core::text!("手元のパス（資格情報は使いません）", "Local path (no credentials are used)").get() });
     }
     match method.as_str() {
         "" | "none" => {
-            json!({ "method": "none", "state": "unused", "message": "認証なし（公開リポジトリだけ読めます）" })
+            json!({ "method": "none", "state": "unused", "message": dm_core::text!("認証なし（公開リポジトリだけ読めます）", "No authentication (only public repositories can be read)").get() })
         }
         "ssh" => {
-            json!({ "method": method, "state": "unused", "message": "git は SSH（あなたの鍵）。API は使いません" })
+            json!({ "method": method, "state": "unused", "message": dm_core::text!("git は SSH（あなたの鍵）。API は使いません", "git uses SSH (your key). The API is not used").get() })
         }
         _ => match auth::forge_credential(ctx, p, id) {
-            Ok(_) => json!({ "method": method, "state": "ok", "message": "資格情報を作れました" }),
+            Ok(_) => {
+                json!({ "method": method, "state": "ok", "message": dm_core::text!("資格情報を作れました", "Credentials obtained").get() })
+            }
             Err(e) => json!({ "method": method, "state": "error", "message": e.message }),
         },
     }
@@ -377,7 +494,7 @@ pub(crate) fn probe(
         }
     }
     v["pull_requests"] = if !forge_api::supports_observation(f.kind) {
-        json!({ "supported": false, "message": format!("{} の PR の読み取りは画面の確認では未対応", f.kind.as_str()) })
+        json!({ "supported": false, "message": dm_core::tr!("{} の PR の読み取りは画面の確認では未対応", "Reading PRs of {} is not supported in the screen check", f.kind.as_str()) })
     } else {
         let cred = match auth::method(f).as_str() {
             "" | "none" | "ssh" => None,
@@ -404,14 +521,24 @@ fn source_create(ctx: &Context, input: &Value) -> Result<Value> {
     let a = p.app(req(input, "system")?)?;
     let id = req(input, "source")?;
     if !dm_core::id::is_valid_id(id) {
-        return Err(Error::invalid(format!("リポジトリの ID {id:?} は使えません（英小文字・数字・-・_）")));
+        return Err(Error::invalid(dm_core::tr!(
+            "リポジトリの ID {id:?} は使えません（英小文字・数字・-・_）",
+            "Repository ID {id:?} cannot be used (lowercase letters, digits, -, _)"
+        )));
     }
     if a.def.repos.iter().any(|r| r.id == id) {
-        return Err(Error::invalid(format!("システム {} には既にリポジトリ {id} があります", a.id)));
+        return Err(Error::invalid(dm_core::tr!(
+            "システム {} には既にリポジトリ {id} があります",
+            "System {} already has repository {id}",
+            a.id
+        )));
     }
     let forge = req(input, "forge")?;
     if !p.forges.contains_key(forge) {
-        return Err(Error::invalid(format!("接続 {forge} がありません（forges/{forge}.toml）")));
+        return Err(Error::invalid(dm_core::tr!(
+            "接続 {forge} がありません（forges/{forge}.toml）",
+            "Connection {forge} does not exist (forges/{forge}.toml)"
+        )));
     }
     let path = req(input, "path")?.trim().trim_matches('/');
     check_updater(input)?;
@@ -440,14 +567,26 @@ fn source_create(ctx: &Context, input: &Value) -> Result<Value> {
     let file = system_file(a);
     let text = fs::read_to_string(&file).map_err(|e| Error::io_at(&file, e))?;
     let text = insert_block(&text, &block, "source", None);
-    let commit = save(ctx, &p, &[(&file, Some(text))], &format!("dm: システム {} のソース管理に {id} を連携", a.id))?;
+    let commit = save(
+        ctx,
+        &p,
+        &[(&file, Some(text))],
+        &dm_core::tr!(
+            "dm: システム {} のソース管理に {id} を連携",
+            "dm: link {id} to the source control of system {}",
+            a.id
+        ),
+    )?;
     Ok(json!({ "project": p.id(), "system": a.id, "source": id, "commit": commit }))
 }
 
 fn check_updater(input: &Value) -> Result<()> {
     match opt(input, "updater") {
         None | Some("maven") => Ok(()),
-        Some(u) => Err(Error::invalid(format!("更新アダプタ {u} には対応していません（maven）"))),
+        Some(u) => Err(Error::invalid(dm_core::tr!(
+            "更新アダプタ {u} には対応していません（maven）",
+            "Update adapter {u} is not supported (maven)"
+        ))),
     }
 }
 
@@ -460,27 +599,35 @@ fn source_update(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let a = p.app(req(input, "system")?)?;
     let id = req(input, "source")?;
-    let repo = a
-        .def
-        .repos
-        .iter()
-        .find(|r| r.id == id && r.role == RepoRole::Source)
-        .ok_or_else(|| Error::not_found(format!("システム {} のソース管理にリポジトリ {id} がありません", a.id)))?;
+    let repo = a.def.repos.iter().find(|r| r.id == id && r.role == RepoRole::Source).ok_or_else(|| {
+        Error::not_found(dm_core::tr!(
+            "システム {} のソース管理にリポジトリ {id} がありません",
+            "The source control of system {} has no repository {id}",
+            a.id
+        ))
+    })?;
     if let Some(f) = opt(input, "forge")
         && !p.forges.contains_key(f)
     {
-        return Err(Error::invalid(format!("接続 {f} がありません（forges/{f}.toml）")));
+        return Err(Error::invalid(dm_core::tr!(
+            "接続 {f} がありません（forges/{f}.toml）",
+            "Connection {f} does not exist (forges/{f}.toml)"
+        )));
     }
     for key in ["forge", "path"] {
         if input.get(key).is_some_and(|v| v.as_str().is_some_and(|s| s.trim().is_empty())) {
-            return Err(Error::invalid(format!("{key} は空にできません")));
+            return Err(Error::invalid(dm_core::tr!("{key} は空にできません", "{key} cannot be empty")));
         }
     }
     check_updater(input)?;
     let file = system_file(a);
     let mut doc = read_doc(&file)?;
-    let t = source_table(&mut doc, id)
-        .ok_or_else(|| Error::invalid(format!("system.toml に [[source]] id = {id:?} が見つかりません")))?;
+    let t = source_table(&mut doc, id).ok_or_else(|| {
+        Error::invalid(dm_core::tr!(
+            "system.toml に [[source]] id = {id:?} が見つかりません",
+            "[[source]] id = {id:?} not found in system.toml"
+        ))
+    })?;
     let mut changed = Vec::new();
     for key in ["branch", "updater"] {
         if set_text(t, key, input.get(key))? {
@@ -493,14 +640,15 @@ fn source_update(ctx: &Context, input: &Value) -> Result<Value> {
     // 主のリモート（primary。無ければ先頭）を書き換える
     if ["forge", "path", "url"].iter().any(|k| input.get(*k).is_some()) {
         let idx = repo.remotes.iter().position(|m| m.primary).unwrap_or(0);
-        let arr = t
-            .get_mut("remotes")
-            .and_then(Item::as_array_mut)
-            .ok_or_else(|| Error::invalid(format!("[[source]] {id} の remotes は 1 行の配列で書いてください")))?;
-        let remote = arr
-            .get_mut(idx)
-            .and_then(toml_edit::Value::as_inline_table_mut)
-            .ok_or_else(|| Error::invalid(format!("[[source]] {id} にリモートがありません")))?;
+        let arr = t.get_mut("remotes").and_then(Item::as_array_mut).ok_or_else(|| {
+            Error::invalid(dm_core::tr!(
+                "[[source]] {id} の remotes は 1 行の配列で書いてください",
+                "Write remotes of [[source]] {id} as a single-line array"
+            ))
+        })?;
+        let remote = arr.get_mut(idx).and_then(toml_edit::Value::as_inline_table_mut).ok_or_else(|| {
+            Error::invalid(dm_core::tr!("[[source]] {id} にリモートがありません", "[[source]] {id} has no remote"))
+        })?;
         for key in ["forge", "path", "url"] {
             let v = input.get(key).map(|v| json!(v.as_str().unwrap_or_default().trim().trim_matches('/')));
             if set_text(remote, key, v.as_ref())? {
@@ -509,8 +657,12 @@ fn source_update(ctx: &Context, input: &Value) -> Result<Value> {
         }
         remote.fmt();
     }
-    let commit =
-        save(ctx, &p, &[(&file, Some(doc.to_string()))], &format!("dm: システム {} のソース {id} の連携を変更", a.id))?;
+    let commit = save(
+        ctx,
+        &p,
+        &[(&file, Some(doc.to_string()))],
+        &dm_core::tr!("dm: システム {} のソース {id} の連携を変更", "dm: update source {id} of system {}", a.id),
+    )?;
     Ok(json!({ "project": p.id(), "system": a.id, "source": id, "changed": changed, "commit": commit }))
 }
 
@@ -518,14 +670,14 @@ fn source_update(ctx: &Context, input: &Value) -> Result<Value> {
 fn source_users(a: &App, id: &str) -> Vec<String> {
     let mut v = Vec::new();
     for l in a.def.lines.iter().filter(|l| l.repo == id) {
-        v.push(format!("系列 {}", l.id));
+        v.push(dm_core::tr!("系列 {}", "line {}", l.id));
     }
     for i in a.def.images.iter().filter(|i| i.repo == id) {
-        v.push(format!("イメージ {}", i.id));
+        v.push(dm_core::tr!("イメージ {}", "image {}", i.id));
     }
     for (env, d) in &a.deploys {
         if d.git.as_ref().and_then(|g| g.source.as_deref()) == Some(id) {
-            v.push(format!("デプロイ管理 {env}"));
+            v.push(dm_core::tr!("デプロイ管理 {env}", "deployment {env}"));
         }
     }
     // 変更の記録（ChangeRequest）が参照している
@@ -542,7 +694,7 @@ fn source_users(a: &App, id: &str) -> Vec<String> {
         })
         .count();
     if n > 0 {
-        v.push(format!("変更の記録 {n} 件"));
+        v.push(dm_core::tr!("変更の記録 {n} 件", "{n} change records"));
     }
     v
 }
@@ -552,11 +704,19 @@ fn source_delete(ctx: &Context, input: &Value) -> Result<Value> {
     let a = p.app(req(input, "system")?)?;
     let id = req(input, "source")?;
     if !a.def.repos.iter().any(|r| r.id == id && r.role == RepoRole::Source) {
-        return Err(Error::not_found(format!("システム {} のソース管理にリポジトリ {id} がありません", a.id)));
+        return Err(Error::not_found(dm_core::tr!(
+            "システム {} のソース管理にリポジトリ {id} がありません",
+            "The source control of system {} has no repository {id}",
+            a.id
+        )));
     }
     let users = source_users(a, id);
     if !users.is_empty() {
-        return Err(Error::invalid(format!("リポジトリ {id} は参照されているため外せません: {}", users.join("、"))));
+        return Err(Error::invalid(dm_core::tr!(
+            "リポジトリ {id} は参照されているため外せません: {}",
+            "Repository {id} is referenced and cannot be unlinked: {}",
+            users.join(dm_core::text!("、", ",").get())
+        )));
     }
     let file = system_file(a);
     let mut doc = read_doc(&file)?;
@@ -570,7 +730,11 @@ fn source_delete(ctx: &Context, input: &Value) -> Result<Value> {
         ctx,
         &p,
         &[(&file, Some(doc.to_string()))],
-        &format!("dm: システム {} のソース管理から {id} を外す", a.id),
+        &dm_core::tr!(
+            "dm: システム {} のソース管理から {id} を外す",
+            "dm: unlink {id} from the source control of system {}",
+            a.id
+        ),
     )?;
     Ok(json!({ "project": p.id(), "system": a.id, "source": id, "deleted": true, "commit": commit }))
 }
@@ -581,14 +745,15 @@ fn source_test(ctx: &Context, input: &Value) -> Result<Value> {
     let (forge_id, path, url, branch) = match (opt(input, "system"), opt(input, "source"), opt(input, "forge")) {
         (Some(s), Some(id), None) => {
             let a = p.app(s)?;
-            let r =
-                a.repo(id).ok_or_else(|| Error::not_found(format!("システム {s} にリポジトリ {id} がありません")))?;
-            let m = r
-                .remotes
-                .iter()
-                .find(|m| m.primary)
-                .or(r.remotes.first())
-                .ok_or_else(|| Error::invalid(format!("リポジトリ {id} にリモートがありません")))?;
+            let r = a.repo(id).ok_or_else(|| {
+                Error::not_found(dm_core::tr!(
+                    "システム {s} にリポジトリ {id} がありません",
+                    "System {s} has no repository {id}"
+                ))
+            })?;
+            let m = r.remotes.iter().find(|m| m.primary).or(r.remotes.first()).ok_or_else(|| {
+                Error::invalid(dm_core::tr!("リポジトリ {id} にリモートがありません", "Repository {id} has no remote"))
+            })?;
             (
                 m.forge.clone(),
                 m.path.clone(),
@@ -602,9 +767,19 @@ fn source_test(ctx: &Context, input: &Value) -> Result<Value> {
             opt(input, "url").map(str::to_string),
             opt(input, "branch").map(str::to_string),
         ),
-        _ => return Err(Error::invalid("system と source か、forge と path を指定してください")),
+        _ => {
+            return Err(Error::invalid(
+                dm_core::text!(
+                    "system と source か、forge と path を指定してください",
+                    "Specify system and source, or forge and path"
+                )
+                .get(),
+            ));
+        }
     };
-    let f = p.forges.get(&forge_id).ok_or_else(|| Error::invalid(format!("接続 {forge_id} がありません")))?;
+    let f = p.forges.get(&forge_id).ok_or_else(|| {
+        Error::invalid(dm_core::tr!("接続 {forge_id} がありません", "Connection {forge_id} does not exist"))
+    })?;
     let mut v = probe(ctx, &p, &forge_id, f, &path, url.as_deref(), branch.as_deref());
     v["forge"] = json!(forge_id);
     v["path"] = json!(path);

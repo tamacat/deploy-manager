@@ -4,6 +4,7 @@
   import Loader from '../components/Loader.svelte';
   import Modal from '../components/Modal.svelte';
   import Tabs from '../components/Tabs.svelte';
+  import { t, tmap } from '../lib/i18n.js';
   import { actor, bytes, severities, short, shortDigest, stateLabel, stateTone, time } from '../lib/format.js';
   import { act, call, go, ui } from '../lib/state.svelte.js';
 
@@ -29,7 +30,7 @@
     mergePlan = await checkMerge();
     mergeOpen = true;
   }
-  const doMerge = () => act('系列のブランチへの取り込み', 'change.merge', { system: app, change: id }, { inDialog: true });
+  const doMerge = () => act(t('系列のブランチへの取り込み'), 'change.merge', { system: app, change: id }, { inDialog: true });
 
   // 人が読む要約: 入る更新・直る脆弱性・入らなかった更新
   function summarize(cr) {
@@ -67,16 +68,16 @@
   }
 
   const doApprove = () =>
-    act('承認', 'change.approve', {
+    act(t('承認'), 'change.approve', {
       system: app,
       change: id,
       ...(approve.comment.trim() ? { comment: approve.comment.trim() } : {}),
       ...(approve.unsigned ? { unsigned: true } : {}),
     }, { inDialog: true });
 
-  const doPublish = () => act(`${publish.env} への反映`, 'publish.run', { system: app, change: id, env: publish.env }, { inDialog: true });
+  const doPublish = () => act(t('{env} への反映', { env: publish.env }), 'publish.run', { system: app, change: id, env: publish.env }, { inDialog: true });
 
-  const doClose = () => act('取り下げ', 'change.close', { system: app, change: id, ...(reason.trim() ? { reason: reason.trim() } : {}) }, { inDialog: true });
+  const doClose = () => act(t('取り下げ'), 'change.close', { system: app, change: id, ...(reason.trim() ? { reason: reason.trim() } : {}) }, { inDialog: true });
 
   function openPublish(d, gate) {
     const env = d.envs.find((e) => e.id === gate.env) ?? { id: gate.env };
@@ -97,14 +98,14 @@
   }
 
   // 更新ツールの検証の結果（入らなかったもの）
-  const outcomeText = {
+  const outcomeText = tmap({
     INCOMPATIBLE: 'ビルドかテストが通りませんでした（または、新しい Java 向けのクラスを読み込めませんでした）。手で直すか、範囲を狭めて提案し直します',
     INFRA_FAILURE: '依存の取得などの環境の失敗です。もう一度提案すると通ることがあります',
-  };
+  });
   // 古い記録は改行が ` \n `（バックスラッシュと n）のまま残っている
-  const diag = (t) => t.replaceAll(' \\n ', '\n').replaceAll('\\n', '\n');
+  const diag = (s) => s.replaceAll(' \\n ', '\n').replaceAll('\\n', '\n');
 
-  const modeLabel = { branch: 'ブランチへ push', mirror: 'ミラー', tag: 'タグを push', 'pull-request': 'PR を作成' };
+  const modeLabel = tmap({ branch: 'ブランチへ push', mirror: 'ミラー', tag: 'タグを push', 'pull-request': 'PR を作成' });
 
   const active = (s) => !['verified', 'closed', 'rejected'].includes(s);
 </script>
@@ -114,7 +115,7 @@
     {@const cr = d.cr}
     {@const sm = summarize(cr)}
     <div class="stack">
-      <div class="crumbs small"><button class="ghost small" onclick={() => go('changes')}>← 変更の一覧</button></div>
+      <div class="crumbs small"><button class="ghost small" onclick={() => go('changes')}>← {t('変更の一覧')}</button></div>
       <header class="head">
         <div class="grow">
           <div class="row wrap">
@@ -123,32 +124,32 @@
             {#if cr.validation}
               <Badge
                 tone={cr.validation.outcome !== 'passed' ? 'bad' : cr.validation.resolved.length ? 'ok' : 'warn'}
-                title="再スキャンによる検証。新しい脆弱性が入っていなければ合格です（脆弱性が直ったかどうかは、解消の数で見ます）">
-                検証 {cr.validation.outcome === 'passed' ? '合格' : '不合格'}（解消 {cr.validation.resolved.length}・残存 {cr.validation.remaining.length}）
+                title={t('再スキャンによる検証。新しい脆弱性が入っていなければ合格です（脆弱性が直ったかどうかは、解消の数で見ます）')}>
+                {t('検証 {result}（解消 {resolved}・残存 {remaining}）', { result: cr.validation.outcome === 'passed' ? t('合格') : t('不合格'), resolved: cr.validation.resolved.length, remaining: cr.validation.remaining.length })}
               </Badge>
             {/if}
           </div>
           <h1>{cr.title}</h1>
           <div class="muted small">
-            {cr.system} / {cr.repo}{#if cr.line}{` · 系列 ${cr.line}`}{/if} · 提案 {actor(cr.proposer)} · {time(cr.created_at)} ·
+            {cr.system} / {cr.repo}{#if cr.line} · {t('系列 {line}', { line: cr.line })}{/if} · {t('提案 {who}', { who: actor(cr.proposer) })} · {time(cr.created_at)} ·
             <span class="mono">{cr.base_branch ?? ''}@{short(cr.base_commit)} → {cr.branch}@{short(cr.head_commit)}</span>
           </div>
           {#if cr.adopted}
-            <div class="small">取り込んだ PR #{cr.adopted.id}（{cr.adopted.source_branch} → {cr.adopted.target_branch}）: <span class="mono selectable">{cr.adopted.url}</span></div>
+            <div class="small">{t('取り込んだ PR #{n}（{from} → {to}）:', { n: cr.adopted.id, from: cr.adopted.source_branch, to: cr.adopted.target_branch })} <span class="mono selectable">{cr.adopted.url}</span></div>
           {/if}
           {#if cr.review}
-            <div class="small">レビュー用 PR: <span class="mono selectable">{cr.review.url}</span></div>
+            <div class="small">{t('レビュー用 PR:')} <span class="mono selectable">{cr.review.url}</span></div>
           {/if}
         </div>
         <div class="actions row wrap">
           {#if cr.state === 'proposed'}
-            <button class="primary" disabled={!!busy} onclick={() => simple('検証', 'change.validate')}>
-              {busy === 'change.validate' ? '検証中…' : '検証する'}
+            <button class="primary" disabled={!!busy} onclick={() => simple(t('検証'), 'change.validate')}>
+              {busy === 'change.validate' ? t('検証中…') : t('検証する')}
             </button>
           {/if}
           {#if !cr.review && !cr.adopted && ['proposed', 'validated', 'approved'].includes(cr.state)}
-            <button disabled={!!busy} onclick={() => (reviewOpen = true)} title="提案のブランチをソースのリポジトリへ push し、PR を作る（外部への書き込み）">
-              {busy === 'change.review' ? 'PR を作成中…' : 'レビュー用 PR を作る'}
+            <button disabled={!!busy} onclick={() => (reviewOpen = true)} title={t('提案のブランチをソースのリポジトリへ push し、PR を作る（外部への書き込み）')}>
+              {busy === 'change.review' ? t('PR を作成中…') : t('レビュー用 PR を作る')}
             </button>
           {/if}
           <!-- 環境の無いシステムは、承認 1 件で取り込める。承認済みの後は承認のボタンを出さない -->
@@ -159,11 +160,11 @@
               onclick={() => {
                 approve = { comment: '', unsigned: false };
                 approveOpen = true;
-              }}>承認する</button>
+              }}>{t('承認する')}</button>
           {/if}
           {#if cr.publishes.some((p) => !p.verified)}
-            <button disabled={!!busy} onclick={() => simple('反映の確認', 'change.verify')}>
-              {busy === 'change.verify' ? '確認中…' : '反映を確認'}
+            <button disabled={!!busy} onclick={() => simple(t('反映の確認'), 'change.verify')}>
+              {busy === 'change.verify' ? t('確認中…') : t('反映を確認')}
             </button>
           {/if}
           {#if active(cr.state)}
@@ -173,20 +174,20 @@
               onclick={() => {
                 reason = '';
                 closeOpen = true;
-              }}>取り下げ</button>
+              }}>{t('取り下げ')}</button>
           {/if}
         </div>
       </header>
 
       <div class="card summary" class:warn-card={cr.findings.length && !sm.fixed}>
         <div class="body small">
-          この提案で入る更新: <b>{sm.applied.length} 件</b>{#if sm.applied.length}（{sm.applied.map(sm.name).join('、')}）{/if}。
-          直す脆弱性: <b>{sm.fixed} 件</b>{#if cr.findings.length}（このリポジトリの対象 {cr.findings.length} 件のうち）{/if}。
+          {t('この提案で入る更新:')} <b>{t('{n} 件', { n: sm.applied.length })}</b>{#if sm.applied.length}{t('（{list}）', { list: sm.applied.map(sm.name).join(', ') })}{/if}{t('。')}
+          {t('直す脆弱性:')} <b>{t('{n} 件', { n: sm.fixed })}</b>{#if cr.findings.length}{t('（このリポジトリの対象 {n} 件のうち）', { n: cr.findings.length })}{/if}{t('。')}
           {#if sm.rejected.length}
-            ビルド・テストが通らず入っていない更新: <b>{sm.rejected.length} 件</b>（{sm.rejected.map(sm.name).join('、')}{#if sm.blocked}。直せたはずの脆弱性 {sm.blocked} 件{/if}）。
+            {t('ビルド・テストが通らず入っていない更新:')} <b>{t('{n} 件', { n: sm.rejected.length })}</b>{t('（{list}）', { list: sm.rejected.map(sm.name).join(', ') + (sm.blocked ? t('。直せたはずの脆弱性 {n} 件', { n: sm.blocked }) : '') })}{t('。')}
           {/if}
           {#if cr.findings.length && !sm.fixed}
-            <div class="bad-text">この提案では脆弱性は直りません。入らなかった更新は、手で直すか、JDK や更新の範囲を見直して提案し直してください。</div>
+            <div class="bad-text">{t('この提案では脆弱性は直りません。入らなかった更新は、手で直すか、JDK や更新の範囲を見直して提案し直してください。')}</div>
           {/if}
         </div>
       </div>
@@ -195,43 +196,42 @@
       {#if !cr.gates.length}
         {@const merged = cr.publishes.find((p) => !p.env)}
         <section class="card">
-          <header><h2>取り込み</h2><span class="muted small">環境を使わないシステムは、承認した提案を系列のブランチへ取り込んで完了です</span></header>
+          <header><h2>{t('取り込み')}</h2><span class="muted small">{t('環境を使わないシステムは、承認した提案を系列のブランチへ取り込んで完了です')}</span></header>
           <div class="body small stack">
             {#if merged}
               <div class="row wrap">
-                <Badge tone={merged.verified ? 'ok' : 'accent'}>{merged.verified ? '確認済み' : '取り込み済み'}</Badge>
+                <Badge tone={merged.verified ? 'ok' : 'accent'}>{merged.verified ? t('確認済み') : t('取り込み済み')}</Badge>
                 <span class="mono">{merged.remote} {merged.git_ref.replace('refs/heads/', '')} ← {short(merged.commit)}</span>
                 <span class="muted">{time(merged.at)} · {actor(merged.actor)}</span>
               </div>
               <div class="mono muted selectable wrap-any">{merged.url}</div>
-              {#if !merged.verified}<div>「反映を確認」で、リモートの {merged.git_ref.replace('refs/heads/', '')} が取り込んだコミットを指しているか確かめます。</div>{/if}
+              {#if !merged.verified}<div>{t('「反映を確認」で、リモートの {branch} が取り込んだコミットを指しているか確かめます。', { branch: merged.git_ref.replace('refs/heads/', '') })}</div>{/if}
             {:else if cr.state === 'approved'}
               {#await checkMerge()}
-                <div class="muted">リモートのブランチを確かめています…</div>
+                <div class="muted">{t('リモートのブランチを確かめています…')}</div>
               {:then m}
                 <div>
-                  提案のコミット <span class="mono">{short(cr.head_commit)}</span> を、リモート
-                  <span class="mono">{m.target?.remote}</span> のブランチ <span class="mono">{m.target?.branch}</span> へ fast-forward で push します（force はしません）。
+                  {t('提案のコミット {commit} を、リモート {remote} のブランチ {branch} へ fast-forward で push します（force はしません）。', { commit: short(cr.head_commit), remote: m.target?.remote, branch: m.target?.branch })}
                 </div>
-                {#if m.target}<div class="mono muted selectable wrap-any">{m.target.url}（いま {short(m.target.remote_commit)}）</div>{/if}
+                {#if m.target}<div class="mono muted selectable wrap-any">{m.target.url} {t('（いま {commit}）', { commit: short(m.target.remote_commit) })}</div>{/if}
                 {#if m.ready}
-                  <div><button class="primary" disabled={!!busy} onclick={openMerge}>{m.target.branch} へ取り込む</button></div>
+                  <div><button class="primary" disabled={!!busy} onclick={openMerge}>{t('{branch} へ取り込む', { branch: m.target.branch })}</button></div>
                 {:else}
                   <ul class="blockers">{#each m.blockers as b, n (n)}<li>{b}</li>{/each}</ul>
                 {/if}
               {:catch e}
-                <div class="bad-text">確かめられません: {e.message}</div>
+                <div class="bad-text">{t('確かめられません: {error}', { error: e.message })}</div>
               {/await}
             {:else if ['proposed', 'validated'].includes(cr.state)}
-              <div class="muted">承認されると、提案のコミットを系列のブランチ <span class="mono">{cr.base_branch}</span> へ取り込めます（fast-forward で push。force はしません）。</div>
+              <div class="muted">{t('承認されると、提案のコミットを系列のブランチ {branch} へ取り込めます（fast-forward で push。force はしません）。', { branch: cr.base_branch })}</div>
             {:else}
-              <div class="muted">この提案は取り込みません（{stateLabel[cr.state] ?? cr.state}）。</div>
+              <div class="muted">{t('この提案は取り込みません（{state}）。', { state: stateLabel[cr.state] ?? cr.state })}</div>
             {/if}
           </div>
         </section>
       {:else}
       <section class="card">
-        <header><h2>反映</h2><span class="muted small">昇格の順に反映します。反映先リモートへの push で完了です</span></header>
+        <header><h2>{t('反映')}</h2><span class="muted small">{t('昇格の順に反映します。反映先リモートへの push で完了です')}</span></header>
         <div class="pipeline">
           {#each cr.gates as g, i (g.env)}
             {@const env = d.envs.find((e) => e.id === g.env)}
@@ -239,23 +239,23 @@
             <div class="stage" class:done={!!pub} class:ready={g.ready && !pub}>
               <div class="row spread">
                 <strong>{env?.name ?? g.env}</strong>
-                {#if env?.production}<Badge tone="warn">本番</Badge>{/if}
+                {#if env?.production}<Badge tone="warn">{t('本番')}</Badge>{/if}
               </div>
               <div class="small muted mono">{g.env}</div>
-              <div class="small">承認 {g.approvals} / {g.required_approvals}</div>
+              <div class="small">{t('承認 {n} / {required}', { n: g.approvals, required: g.required_approvals })}</div>
               {#if pub}
                 <div class="small">
-                  <Badge tone={pub.verified ? 'ok' : 'accent'}>{pub.verified ? '確認済み' : '反映済み'}</Badge>
+                  <Badge tone={pub.verified ? 'ok' : 'accent'}>{pub.verified ? t('確認済み') : t('反映済み')}</Badge>
                 </div>
                 <div class="small mono ellipsis" title={pub.release ?? pub.git_ref}>{pub.release ?? pub.git_ref}</div>
                 {#if pub.image}
                   <div class="small mono ellipsis" title="{pub.image.repository}@{pub.image.digest}">
-                    {pub.image.tags.join(', ')} @{shortDigest(pub.image.digest)}{pub.image.pushed ? '' : '（タグのみ）'}
+                    {pub.image.tags.join(', ')} @{shortDigest(pub.image.digest)}{pub.image.pushed ? '' : t('（タグのみ）')}
                   </div>
                 {/if}
                 <div class="small muted">{time(pub.at)} · {actor(pub.actor)}</div>
               {:else if g.ready}
-                <button class="primary small" disabled={!!busy} onclick={() => openPublish(d, g)}>{g.env} へ反映</button>
+                <button class="primary small" disabled={!!busy} onclick={() => openPublish(d, g)}>{t('{env} へ反映', { env: g.env })}</button>
               {:else}
                 <ul class="blockers">
                   {#each g.blockers as b, n (n)}<li>{b}</li>{/each}
@@ -271,18 +271,18 @@
       <Tabs
         bind:active={tab}
         tabs={[
-          { id: 'summary', label: '内容', count: cr.updates.length },
-          { id: 'diff', label: '差分' },
-          { id: 'approvals', label: '承認', count: cr.approvals.length },
-          { id: 'history', label: '経緯', count: cr.history.length },
+          { id: 'summary', label: t('内容'), count: cr.updates.length },
+          { id: 'diff', label: t('差分') },
+          { id: 'approvals', label: t('承認'), count: cr.approvals.length },
+          { id: 'history', label: t('経緯'), count: cr.history.length },
         ]} />
 
       {#if tab === 'summary'}
         <section class="card">
-          <header><h2>更新</h2></header>
+          <header><h2>{t('更新')}</h2></header>
           <div class="flush">
             <table>
-              <thead><tr><th>対象</th><th>現在 → 更新後</th><th>分類</th><th>ビルド</th><th>修正する脆弱性</th><th>コミット</th></tr></thead>
+              <thead><tr><th>{t('対象')}</th><th>{t('現在 → 更新後')}</th><th>{t('分類')}</th><th>{t('ビルド')}</th><th>{t('修正する脆弱性')}</th><th>{t('コミット')}</th></tr></thead>
               <tbody>
                 {#each cr.updates as u, n (n)}
                   <tr>
@@ -290,21 +290,21 @@
                     <td class="mono small">{u.current} → <b>{u.candidate}</b></td>
                     <td class="small">{u.classification ?? '—'}</td>
                     <td>
-                      {#if u.commit}<Badge tone="ok">{u.validation ?? '通過'}</Badge>{:else}<Badge tone="bad" title={u.diagnostic ?? ''}>{u.validation ?? '不採用'}</Badge>{/if}
+                      {#if u.commit}<Badge tone="ok">{u.validation ?? t('通過')}</Badge>{:else}<Badge tone="bad" title={u.diagnostic ?? ''}>{u.validation ?? t('不採用')}</Badge>{/if}
                     </td>
-                    <td class="small">{u.fixes?.length ? `${u.fixes.length} 件` : '—'}</td>
+                    <td class="small">{u.fixes?.length ? t('{n} 件', { n: u.fixes.length }) : '—'}</td>
                     <td class="mono small">{short(u.commit)}</td>
                   </tr>
                   {#if !u.commit}
                     <tr class="reason">
                       <td colspan="6">
                         <details>
-                          <summary class="small">入らなかった理由: {outcomeText[u.validation] ?? u.validation ?? '不明'}</summary>
+                          <summary class="small">{t('入らなかった理由: {reason}', { reason: outcomeText[u.validation] ?? u.validation ?? t('不明') })}</summary>
                           {#if u.diagnostic}
-                            <div class="small muted">更新ツールが残した、ビルド（mvn clean verify）の出力の最後の部分です（最大 40 行）。全体のログは残っていません。</div>
+                            <div class="small muted">{t('更新ツールが残した、ビルド（{command}）の出力の最後の部分です（最大 40 行）。全体のログは残っていません。', { command: 'mvn clean verify' })}</div>
                             <pre class="diag selectable">{diag(u.diagnostic)}</pre>
                           {:else}
-                            <div class="small muted">更新ツールは理由を残していません。</div>
+                            <div class="small muted">{t('更新ツールは理由を残していません。')}</div>
                           {/if}
                         </details>
                       </td>
@@ -318,12 +318,12 @@
         {#if cr.validation}
           {@const v = cr.validation}
           <section class="card">
-            <header><h2>検証（再スキャン）</h2><span class="muted small">{time(v.at)}</span></header>
+            <header><h2>{t('検証（再スキャン）')}</h2><span class="muted small">{time(v.at)}</span></header>
             <div class="body">
               <div class="metrics">
-                <div><b class="ok">{v.resolved.length}</b><span>解消</span></div>
-                <div><b class:warn={v.remaining.length}>{v.remaining.length}</b><span>残存</span></div>
-                <div><b class:bad={v.introduced.length}>{v.introduced.length}</b><span>新たに入った</span></div>
+                <div><b class="ok">{v.resolved.length}</b><span>{t('解消')}</span></div>
+                <div><b class:warn={v.remaining.length}>{v.remaining.length}</b><span>{t('残存')}</span></div>
+                <div><b class:bad={v.introduced.length}>{v.introduced.length}</b><span>{t('新たに入った')}</span></div>
               </div>
               {#if v.notes?.length}
                 <ul class="small">{#each v.notes as n, i (i)}<li>{n}</li>{/each}</ul>
@@ -332,10 +332,10 @@
           </section>
           {#if v.images?.length}
             <section class="card">
-              <header><h2>イメージ</h2><span class="muted small">検証でビルドし、この digest を全環境へ反映します</span></header>
+              <header><h2>{t('イメージ')}</h2><span class="muted small">{t('検証でビルドし、この digest を全環境へ反映します')}</span></header>
               <div class="flush">
                 <table>
-                  <thead><tr><th>イメージ</th><th>digest</th><th>大きさ</th><th>脆弱性（trivy）</th><th>判定</th></tr></thead>
+                  <thead><tr><th>{t('イメージ')}</th><th>digest</th><th>{t('大きさ')}</th><th>{t('脆弱性（trivy）')}</th><th>{t('判定')}</th></tr></thead>
                   <tbody>
                     {#each v.images as b (b.image)}
                       <tr>
@@ -345,12 +345,12 @@
                         <td class="small">
                           {#each severities.filter((s) => b.vulnerabilities?.[s]) as s (s)}
                             <span class="sev-count">{s} {b.vulnerabilities[s]}</span>
-                          {:else}<span class="muted">なし</span>{/each}
+                          {:else}<span class="muted">{t('なし')}</span>{/each}
                         </td>
                         <td>
                           {#if b.blocking?.length}
-                            <Badge tone="bad" title={b.blocking.join('\n')}>修正版のある脆弱性 {b.blocking.length} 件</Badge>
-                          {:else}<Badge tone="ok">通過</Badge>{/if}
+                            <Badge tone="bad" title={b.blocking.join('\n')}>{t('修正版のある脆弱性 {n} 件', { n: b.blocking.length })}</Badge>
+                          {:else}<Badge tone="ok">{t('通過')}</Badge>{/if}
                         </td>
                       </tr>
                     {/each}
@@ -362,7 +362,7 @@
         {/if}
         {#if cr.findings.length}
           <section class="card">
-            <header><h2>対象の Finding</h2><span class="muted small">{cr.findings.length} 件</span></header>
+            <header><h2>{t('対象の Finding')}</h2><span class="muted small">{t('{n} 件', { n: cr.findings.length })}</span></header>
             <div class="flush scroll-y">
               <table>
                 <tbody>
@@ -371,8 +371,8 @@
                       <td class="mono small" style="white-space:nowrap">{f.vulnerability ?? f.id}</td>
                       <td class="small">{f.title}</td>
                       <td>
-                        {#if cr.validation?.resolved.includes(f.id)}<Badge tone="ok">解消</Badge>
-                        {:else if cr.validation?.remaining.includes(f.id)}<Badge tone="warn">残存</Badge>{/if}
+                        {#if cr.validation?.resolved.includes(f.id)}<Badge tone="ok">{t('解消')}</Badge>
+                        {:else if cr.validation?.remaining.includes(f.id)}<Badge tone="warn">{t('残存')}</Badge>{/if}
                       </td>
                     </tr>
                   {/each}
@@ -386,14 +386,14 @@
           {#snippet children(df)}
             <div class="diff-layout">
               <aside class="card">
-                <header><h3>コミット</h3></header>
+                <header><h3>{t('コミット')}</h3></header>
                 <ol class="commits small">
                   {#each df.commits as c (c.commit)}
                     <li><span class="mono muted">{short(c.commit)}</span> {c.subject}</li>
                   {/each}
                 </ol>
-                <header class="sub"><h3>ファイル</h3>
-                  {#if diffFile}<button class="ghost small" onclick={() => (diffFile = '')}>すべて</button>{/if}
+                <header class="sub"><h3>{t('ファイル')}</h3>
+                  {#if diffFile}<button class="ghost small" onclick={() => (diffFile = '')}>{t('すべて')}</button>{/if}
                 </header>
                 <ul class="files small">
                   {#each df.files as f (f.path)}
@@ -408,7 +408,7 @@
                 </ul>
               </aside>
               <div class="grow">
-                {#if df.truncated}<div class="trunc small">差分が大きいため途中までを表示しています。ファイルを選ぶとそのファイルだけを表示します。</div>{/if}
+                {#if df.truncated}<div class="trunc small">{t('差分が大きいため途中までを表示しています。ファイルを選ぶとそのファイルだけを表示します。')}</div>{/if}
                 <DiffView patch={df.patch} />
               </div>
             </div>
@@ -416,16 +416,16 @@
         </Loader>
       {:else if tab === 'approvals'}
         <section class="card">
-          <header><h2>承認</h2><span class="muted small">承認は提案のコミット {short(cr.head_commit)} に対して数えます</span></header>
+          <header><h2>{t('承認')}</h2><span class="muted small">{t('承認は提案のコミット {commit} に対して数えます', { commit: short(cr.head_commit) })}</span></header>
           <div class="flush">
             {#if cr.approvals.length}
               <table>
-                <thead><tr><th>承認者</th><th>署名</th><th>承認したコミット</th><th>日時</th><th>問題</th></tr></thead>
+                <thead><tr><th>{t('承認者')}</th><th>{t('署名')}</th><th>{t('承認したコミット')}</th><th>{t('日時')}</th><th>{t('問題')}</th></tr></thead>
                 <tbody>
                   {#each cr.approvals as a (a.file)}
                     <tr>
                       <td>{a.approver}</td>
-                      <td>{#if a.signed}<Badge tone="ok" title={a.signer ?? ''}>署名あり</Badge>{:else}<Badge tone="warn">署名なし</Badge>{/if}</td>
+                      <td>{#if a.signed}<Badge tone="ok" title={a.signer ?? ''}>{t('署名あり')}</Badge>{:else}<Badge tone="warn">{t('署名なし')}</Badge>{/if}</td>
                       <td class="mono small">{short(a.commit)}</td>
                       <td class="small">{time(a.at)}</td>
                       <td class="small">{a.problem ?? '—'}</td>
@@ -434,13 +434,13 @@
                 </tbody>
               </table>
             {:else}
-              <div class="empty">まだ承認はありません</div>
+              <div class="empty">{t('まだ承認はありません')}</div>
             {/if}
           </div>
         </section>
       {:else}
         <section class="card">
-          <header><h2>経緯</h2></header>
+          <header><h2>{t('経緯')}</h2></header>
           <ol class="timeline">
             {#each cr.history as h, n (n)}
               <li>
@@ -457,90 +457,86 @@
       {/if}
     </div>
 
-    <Modal bind:open={mergeOpen} title="系列のブランチへ取り込む" confirmLabel="push して取り込む" tone="danger" canConfirm={!!mergePlan?.ready} onconfirm={doMerge}>
+    <Modal bind:open={mergeOpen} title={t('系列のブランチへ取り込む')} confirmLabel={t('push して取り込む')} tone="danger" canConfirm={!!mergePlan?.ready} onconfirm={doMerge}>
       {#if mergePlan?.target}
         <p class="m0">
-          提案のコミット <span class="mono">{short(cr.head_commit)}</span> を、リモート <span class="mono">{mergePlan.target.remote}</span>
-          （<span class="mono selectable wrap-any">{mergePlan.target.url}</span>）のブランチ <span class="mono">{mergePlan.target.branch}</span> へ push します。
+          {t('提案のコミット {commit} を、リモート {remote}（{url}）のブランチ {branch} へ push します。', { commit: short(cr.head_commit), remote: mergePlan.target.remote, url: mergePlan.target.url, branch: mergePlan.target.branch })}
         </p>
-        <p class="m0 small">いまのリモートの <span class="mono">{mergePlan.target.branch}</span>: <span class="mono">{short(mergePlan.target.remote_commit)}</span> → 取り込み後: <span class="mono">{short(cr.head_commit)}</span>（fast-forward。force はしません）</p>
-        <p class="m0 small">数えられる承認: {mergePlan.approvals} 件</p>
+        <p class="m0 small">{t('いまのリモートの {branch}: {before} → 取り込み後: {after}（fast-forward。force はしません）', { branch: mergePlan.target.branch, before: short(mergePlan.target.remote_commit), after: short(cr.head_commit) })}</p>
+        <p class="m0 small">{t('数えられる承認: {n} 件', { n: mergePlan.approvals })}</p>
       {/if}
-      <p class="m0 small warn-text">リモートへの書き込みです。リリースのタグを付ければ CI が成果物を作ります。取り消すには、元に戻すコミットを別に取り込みます。</p>
+      <p class="m0 small warn-text">{t('リモートへの書き込みです。リリースのタグを付ければ CI が成果物を作ります。取り消すには、元に戻すコミットを別に取り込みます。')}</p>
     </Modal>
 
-    <Modal bind:open={approveOpen} title="提案を承認する" confirmLabel="承認する" canConfirm={!blockedAsProposer(cr)} onconfirm={doApprove}>
+    <Modal bind:open={approveOpen} title={t('提案を承認する')} confirmLabel={t('承認する')} canConfirm={!blockedAsProposer(cr)} onconfirm={doApprove}>
       {#if blockedAsProposer(cr)}
         <div class="bad-text small">
-          あなた（{ui.session.actor.id}）はこの提案の提案者です。承認は別の人が行います（git の user.email が提案者と違う人）。
-          1 人で保守するプロジェクトなら、構成の画面のプロジェクトの設定で「提案者自身の承認を認める」を有効にします。
+          {t('あなた（{id}）はこの提案の提案者です。承認は別の人が行います（git の user.email が提案者と違う人）。1 人で保守するプロジェクトなら、構成の画面のプロジェクトの設定で「提案者自身の承認を認める」を有効にします。', { id: ui.session.actor.id })}
         </div>
       {:else if isProposer(cr)}
         <div class="warn-text small">
-          あなた（{ui.session.actor.id}）はこの提案の提案者です。このプロジェクトは提案者自身の承認を認めているため承認できます。記録には「提案者自身の承認」と残ります。
+          {t('あなた（{id}）はこの提案の提案者です。このプロジェクトは提案者自身の承認を認めているため承認できます。記録には「提案者自身の承認」と残ります。', { id: ui.session.actor.id })}
         </div>
       {/if}
       <p class="m0">
-        <span class="mono">{cr.id}</span> のコミット <span class="mono">{short(cr.head_commit)}</span> を承認します。
-        承認は管理リポジトリへの <b>署名付きコミット</b> で記録します（git の user.email と署名鍵を使います）。
+        {t('{id} のコミット {commit} を承認します。承認は管理リポジトリへの署名付きコミットで記録します（git の user.email と署名鍵を使います）。', { id: cr.id, commit: short(cr.head_commit) })}
       </p>
-      <p class="m0 small muted">差分・検証結果を確認してから承認してください。{cr.self_approval_allowed ? 'このプロジェクトは提案者自身の承認を認めています。' : '提案者本人（操作主体か git の user.email が同じ人）は承認できません。'}</p>
-      <label class="field">コメント（省略可）<textarea rows="3" bind:value={approve.comment}></textarea></label>
-      <label class="row small"><input type="checkbox" bind:checked={approve.unsigned} /> 署名せずに記録する（{cr.gates?.length ? 'allow_unsigned_approvals の環境でだけ数えます' : '環境の無いプロジェクトでは反映の条件に使わないため、署名鍵が無ければこちら'}）</label>
+      <p class="m0 small muted">{t('差分・検証結果を確認してから承認してください。')}{cr.self_approval_allowed ? t('このプロジェクトは提案者自身の承認を認めています。') : t('提案者本人（操作主体か git の user.email が同じ人）は承認できません。')}</p>
+      <label class="field">{t('コメント（省略可）')}<textarea rows="3" bind:value={approve.comment}></textarea></label>
+      <label class="row small"><input type="checkbox" bind:checked={approve.unsigned} /> {t('署名せずに記録する（{note}）', { note: cr.gates?.length ? t('allow_unsigned_approvals の環境でだけ数えます') : t('環境の無いプロジェクトでは反映の条件に使わないため、署名鍵が無ければこちら') })}</label>
     </Modal>
 
     <Modal
       bind:open={publishOpen}
-      title="{publish?.env} へ反映する"
-      confirmLabel="push する"
+      title={t('{env} へ反映する', { env: publish?.env })}
+      confirmLabel={t('push する')}
       tone={publish?.envInfo?.production ? 'danger' : 'primary'}
       canConfirm={!publish?.envInfo?.production || confirmText === publish?.env}
       onconfirm={doPublish}>
       {#if publish}
         <dl class="props">
-          <dt>環境</dt><dd>{publish.envInfo.name ?? publish.env}（{publish.env}）{#if publish.envInfo.production} <Badge tone="warn">本番</Badge>{/if}</dd>
-          <dt>コミット</dt><dd class="mono">{publish.head}</dd>
+          <dt>{t('環境')}</dt><dd>{t('{name}（{id}）', { name: publish.envInfo.name ?? publish.env, id: publish.env })}{#if publish.envInfo.production} <Badge tone="warn">{t('本番')}</Badge>{/if}</dd>
+          <dt>{t('コミット')}</dt><dd class="mono">{publish.head}</dd>
           {#if publish.image}
-            <dt>イメージ</dt>
+            <dt>{t('イメージ')}</dt>
             <dd>
               <span class="mono">{publish.image.def?.repository ?? publish.image.image}</span>
               <span class="mono small"> @{shortDigest(publish.image.digest)}</span>
               <div class="small muted">
-                {publish.image.promoted ? `${publish.image.promoted.env} と同じ digest にタグを付けます` : 'レジストリへ送ります'}
-                （タグ: <span class="mono">{(publish.image.tags?.length ? publish.image.tags : ['{env}']).join(', ')}</span>）
+                {publish.image.promoted ? t('{env} と同じ digest にタグを付けます', { env: publish.image.promoted.env }) : t('レジストリへ送ります')}
+                {t('（タグ: {tags}）', { tags: (publish.image.tags?.length ? publish.image.tags : ['{env}']).join(', ') })}
               </div>
             </dd>
           {/if}
           {#if publish.target}
-            <dt>反映先</dt><dd>{publish.target.repo}{publish.target.remote ? `（${publish.target.remote}）` : ''}</dd>
-            <dt>方式</dt>
+            <dt>{t('反映先')}</dt><dd>{publish.target.remote ? t('{name}（{id}）', { name: publish.target.repo, id: publish.target.remote }) : publish.target.repo}</dd>
+            <dt>{t('方式')}</dt>
             <dd>
               {modeLabel[publish.target.mode] ?? publish.target.mode}
               {#if publish.target.branch}<span class="mono"> → {publish.target.branch}</span>{/if}
               {#if publish.target.tag_pattern}<span class="mono"> {publish.target.tag_pattern}</span>{/if}
             </dd>
           {/if}
-          <dt>承認</dt><dd>{publish.gate.approvals} / {publish.gate.required_approvals}</dd>
+          <dt>{t('承認')}</dt><dd>{publish.gate.approvals} / {publish.gate.required_approvals}</dd>
         </dl>
-        <p class="m0 small warn-text">反映先{publish.image ? '（レジストリ・リモート）' : 'リモート'}へ push します。push の後は CD が動きます。取り消すには別の変更が必要です。</p>
+        <p class="m0 small warn-text">{publish.image ? t('反映先（レジストリ・リモート）へ push します。push の後は CD が動きます。取り消すには別の変更が必要です。') : t('反映先リモートへ push します。push の後は CD が動きます。取り消すには別の変更が必要です。')}</p>
         {#if publish.envInfo.production}
-          <label class="field">確認のため環境 ID「{publish.env}」を入力してください
+          <label class="field">{t('確認のため環境 ID「{env}」を入力してください', { env: publish.env })}
             <input bind:value={confirmText} autocomplete="off" />
           </label>
         {/if}
       {/if}
     </Modal>
 
-    <Modal bind:open={reviewOpen} title="レビュー用 PR を作る" confirmLabel="push して PR を作る" tone="danger" onconfirm={() => simple('レビュー用 PR', 'change.review')}>
+    <Modal bind:open={reviewOpen} title={t('レビュー用 PR を作る')} confirmLabel={t('push して PR を作る')} tone="danger" onconfirm={() => simple(t('レビュー用 PR'), 'change.review')}>
       <p class="m0">
-        提案のブランチ <span class="mono">{cr.branch}</span> を、リポジトリ <span class="mono">{cr.repo}</span> のリモートへ <b>push</b> し、
-        <span class="mono">{cr.base_branch ?? '元のブランチ'}</span> への PR を作ります。
+        {t('提案のブランチ {branch} を、リポジトリ {repo} のリモートへ push し、{base} への PR を作ります。', { branch: cr.branch, repo: cr.repo, base: cr.base_branch ?? t('元のブランチ') })}
       </p>
-      <p class="m0 small bad-text">git ホスティングへの書き込みです。取り消すには、ホスティングでブランチと PR を消します。</p>
+      <p class="m0 small bad-text">{t('git ホスティングへの書き込みです。取り消すには、ホスティングでブランチと PR を消します。')}</p>
     </Modal>
-    <Modal bind:open={closeOpen} title="提案を取り下げる" confirmLabel="取り下げる" tone="danger" onconfirm={doClose}>
-      <p class="m0">{cr.id} を取り下げます。反映済みの環境はそのままです。</p>
-      <label class="field">理由（省略可）<textarea rows="2" bind:value={reason}></textarea></label>
+    <Modal bind:open={closeOpen} title={t('提案を取り下げる')} confirmLabel={t('取り下げる')} tone="danger" onconfirm={doClose}>
+      <p class="m0">{t('{id} を取り下げます。反映済みの環境はそのままです。', { id: cr.id })}</p>
+      <label class="field">{t('理由（省略可）')}<textarea rows="2" bind:value={reason}></textarea></label>
     </Modal>
   {/snippet}
 </Loader>

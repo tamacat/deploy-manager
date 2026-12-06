@@ -120,8 +120,9 @@ impl Registry {
     /// `token_hosts` はトークンサービスがレジストリと別のホストにある場合に許可するホスト。
     pub fn new(url: &str, creds: Credentials, token_hosts: &[String]) -> Result<Registry> {
         let base = url.trim_end_matches('/').to_string();
-        let (_, host) = dm_http::parse_url(&base)
-            .ok_or_else(|| Error::invalid(format!("レジストリの URL {url:?} は使えません")))?;
+        let (_, host) = dm_http::parse_url(&base).ok_or_else(|| {
+            Error::invalid(dm_core::tr!("レジストリの URL {url:?} は使えません", "Registry URL {url:?} cannot be used"))
+        })?;
         let mut hosts = vec![host.clone()];
         hosts.extend(token_hosts.iter().cloned());
         Ok(Registry {
@@ -176,9 +177,13 @@ impl Registry {
         let (scheme, params) = parse_challenge(challenge);
         match scheme.to_ascii_lowercase().as_str() {
             "bearer" => {
-                let realm = params
-                    .get("realm")
-                    .ok_or_else(|| Error::tool(format!("{}: 認証の要求に realm がありません", self.host)))?;
+                let realm = params.get("realm").ok_or_else(|| {
+                    Error::tool(dm_core::tr!(
+                        "{}: 認証の要求に realm がありません",
+                        "{}: the authentication challenge has no realm",
+                        self.host
+                    ))
+                })?;
                 let mut url = format!(
                     "{realm}{}scope={}",
                     if realm.contains('?') { '&' } else { '?' },
@@ -191,11 +196,18 @@ impl Registry {
                 if let Credentials::Basic { user, password } = &self.creds {
                     req = req.basic(user, password);
                 }
-                let v = self.client.send(&req)?.error_for_status(&format!("{} のトークン", self.host))?.json()?;
-                let token = v["token"]
-                    .as_str()
-                    .or(v["access_token"].as_str())
-                    .ok_or_else(|| Error::tool(format!("{}: トークンの応答に token がありません", self.host)))?;
+                let v = self
+                    .client
+                    .send(&req)?
+                    .error_for_status(&dm_core::tr!("{} のトークン", "Token for {}", self.host))?
+                    .json()?;
+                let token = v["token"].as_str().or(v["access_token"].as_str()).ok_or_else(|| {
+                    Error::tool(dm_core::tr!(
+                        "{}: トークンの応答に token がありません",
+                        "{}: the token response has no token",
+                        self.host
+                    ))
+                })?;
                 Ok(Secret::new(format!("Bearer {token}")))
             }
             "basic" | "" => match &self.creds {
@@ -203,12 +215,17 @@ impl Registry {
                     "Basic {}",
                     dm_http::base64(format!("{user}:{}", password.expose()).as_bytes())
                 ))),
-                Credentials::Anonymous => Err(Error::denied(format!(
+                Credentials::Anonymous => Err(Error::denied(dm_core::tr!(
                     "{} は認証が必要です（registries の auth を確認してください）",
+                    "{} requires authentication (check auth in registries)",
                     self.host
                 ))),
             },
-            other => Err(Error::denied(format!("{}: 認証方式 {other} は扱えません", self.host))),
+            other => Err(Error::denied(dm_core::tr!(
+                "{}: 認証方式 {other} は扱えません",
+                "{}: authentication scheme {other} is not supported",
+                self.host
+            ))),
         }
     }
 
@@ -223,8 +240,11 @@ impl Registry {
         if resp.status == 404 {
             return Ok(None);
         }
-        let resp =
-            resp.error_for_status(&format!("{} のマニフェスト", self.reference(repo, &format!(":{reference}"))))?;
+        let resp = resp.error_for_status(&dm_core::tr!(
+            "{} のマニフェスト",
+            "Manifest of {}",
+            self.reference(repo, &format!(":{reference}"))
+        ))?;
         match resp.header("Docker-Content-Digest").filter(|d| valid_digest(d)) {
             Some(d) => Ok(Some(d.to_string())),
             None => Ok(self.get_manifest(repo, reference)?.map(|(_, body)| sha256_digest(&body))),
@@ -238,8 +258,11 @@ impl Registry {
         if resp.status == 404 {
             return Ok(None);
         }
-        let resp =
-            resp.error_for_status(&format!("{} のマニフェスト", self.reference(repo, &format!(":{reference}"))))?;
+        let resp = resp.error_for_status(&dm_core::tr!(
+            "{} のマニフェスト",
+            "Manifest of {}",
+            self.reference(repo, &format!(":{reference}"))
+        ))?;
         let media = resp.header("Content-Type").unwrap_or(MEDIA_OCI_MANIFEST).to_string();
         Ok(Some((media, resp.body)))
     }
@@ -258,23 +281,34 @@ impl Registry {
     pub fn upload_blob(&self, repo: &str, digest: &str, data: Vec<u8>) -> Result<()> {
         let scope = Registry::scope(repo, true);
         let start = Request::new("POST", self.url(repo, "blobs/uploads/")).header("Content-Length", "0");
-        let resp = self
-            .send(&self.client, &start, &scope)?
-            .error_for_status(&format!("{} へのアップロードの開始", self.reference(repo, "")))?;
-        let location = resp
-            .header("Location")
-            .ok_or_else(|| Error::tool(format!("{}: アップロードの応答に Location がありません", self.host)))?;
+        let resp = self.send(&self.client, &start, &scope)?.error_for_status(&dm_core::tr!(
+            "{} へのアップロードの開始",
+            "Starting the upload to {}",
+            self.reference(repo, "")
+        ))?;
+        let location = resp.header("Location").ok_or_else(|| {
+            Error::tool(dm_core::tr!(
+                "{}: アップロードの応答に Location がありません",
+                "{}: the upload response has no Location",
+                self.host
+            ))
+        })?;
         let mut url = if location.starts_with("http://") || location.starts_with("https://") {
             location.to_string()
         } else if location.starts_with('/') {
             format!("{}{location}", self.base)
         } else {
-            return Err(Error::tool(format!("{}: アップロードの Location {location:?} を扱えません", self.host)));
+            return Err(Error::tool(dm_core::tr!(
+                "{}: アップロードの Location {location:?} を扱えません",
+                "{}: cannot handle the upload Location {location:?}",
+                self.host
+            )));
         };
         url.push(if url.contains('?') { '&' } else { '?' });
         url.push_str(&format!("digest={}", dm_http::url_encode(digest)));
         let put = Request::new("PUT", url).raw_body("application/octet-stream", data);
-        self.send(&self.upload, &put, &scope)?.error_for_status(&format!("blob {digest} のアップロード"))?;
+        self.send(&self.upload, &put, &scope)?
+            .error_for_status(&dm_core::tr!("blob {digest} のアップロード", "Uploading blob {digest}"))?;
         Ok(())
     }
 
@@ -287,17 +321,26 @@ impl Registry {
         while let Some(url) = next.take() {
             pages += 1;
             if pages > 100 {
-                return Err(Error::tool(format!("{}: タグの一覧が多すぎます", self.reference(repo, ""))));
+                return Err(Error::tool(dm_core::tr!(
+                    "{}: タグの一覧が多すぎます",
+                    "{}: the tag list is too long",
+                    self.reference(repo, "")
+                )));
             }
             let resp = self.send(&self.client, &Request::get(url), &Registry::scope(repo, false))?;
             if resp.status == 404 {
                 return Ok(out);
             }
-            let resp = resp.error_for_status(&format!("{} のタグの一覧", self.reference(repo, "")))?;
+            let resp =
+                resp.error_for_status(&dm_core::tr!("{} のタグの一覧", "Tag list of {}", self.reference(repo, "")))?;
             if let Some(link) = resp.header("Link") {
                 next = parse_next_link(link).map(|l| if l.starts_with('/') { format!("{}{l}", self.base) } else { l });
                 if next.as_deref().is_some_and(|n| !n.starts_with(&self.base)) {
-                    return Err(Error::denied(format!("{}: タグの一覧の次のページが別のホストです", self.host)));
+                    return Err(Error::denied(dm_core::tr!(
+                        "{}: タグの一覧の次のページが別のホストです",
+                        "{}: the next page of the tag list is on another host",
+                        self.host
+                    )));
                 }
             }
             let v = resp.json()?;
@@ -309,7 +352,10 @@ impl Registry {
     /// blob を取得し、digest を確かめる。CDN へのリダイレクトは `with_blob_hosts` で許可したホストだけたどる。
     pub fn get_blob(&self, repo: &str, digest: &str) -> Result<Vec<u8>> {
         if !valid_digest(digest) {
-            return Err(Error::invalid(format!("digest {digest:?} は使えません")));
+            return Err(Error::invalid(dm_core::tr!(
+                "digest {digest:?} は使えません",
+                "digest {digest:?} cannot be used"
+            )));
         }
         let resp = self.send(
             &self.client,
@@ -317,15 +363,20 @@ impl Registry {
             &Registry::scope(repo, false),
         )?;
         let body = if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
-            let location = resp
-                .header("Location")
-                .ok_or_else(|| Error::tool(format!("{}: blob のリダイレクトに Location がありません", self.host)))?;
+            let location = resp.header("Location").ok_or_else(|| {
+                Error::tool(dm_core::tr!(
+                    "{}: blob のリダイレクトに Location がありません",
+                    "{}: the blob redirect has no Location",
+                    self.host
+                ))
+            })?;
             let location =
                 if location.starts_with('/') { format!("{}{location}", self.base) } else { location.to_string() };
             let client = self.blob_redirect.as_ref().ok_or_else(|| {
                 let host = dm_http::parse_url(&location).map(|(_, h)| h).unwrap_or_default();
-                Error::denied(format!(
+                Error::denied(dm_core::tr!(
                     "{}: blob が {host} へリダイレクトされました（registries の blob_hosts で許可してください）",
+                    "{}: the blob was redirected to {host} (allow it with blob_hosts in registries)",
                     self.host
                 ))
             })?;
@@ -334,7 +385,11 @@ impl Registry {
             resp.error_for_status(&format!("blob {digest}"))?.body
         };
         if sha256_digest(&body) != digest {
-            return Err(Error::tool(format!("{}: blob {digest} の内容が digest と一致しません", self.host)));
+            return Err(Error::tool(dm_core::tr!(
+                "{}: blob {digest} の内容が digest と一致しません",
+                "{}: the content of blob {digest} does not match its digest",
+                self.host
+            )));
         }
         Ok(body)
     }
@@ -343,8 +398,13 @@ impl Registry {
     pub fn image_info(&self, repo: &str, reference: &str) -> Result<Option<ImageInfo>> {
         let Some((media, body)) = self.get_manifest(repo, reference)? else { return Ok(None) };
         let digest = sha256_digest(&body);
-        let v: serde_json::Value = serde_json::from_slice(&body)
-            .map_err(|e| Error::tool(format!("{}: マニフェストを読めません: {e}", self.reference(repo, ""))))?;
+        let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| {
+            Error::tool(dm_core::tr!(
+                "{}: マニフェストを読めません: {e}",
+                "{}: cannot read the manifest: {e}",
+                self.reference(repo, "")
+            ))
+        })?;
         let media = v["mediaType"].as_str().map(str::to_string).unwrap_or(media);
         let mut platform_digest = None;
         let manifest = if media == MEDIA_OCI_INDEX || media == MEDIA_DOCKER_LIST || v["manifests"].is_array() {
@@ -365,10 +425,19 @@ impl Registry {
             };
             platform_digest = Some(d.to_string());
             let (_, child) = self.get_manifest(repo, d)?.ok_or_else(|| {
-                Error::tool(format!("{}: index のマニフェスト {d} がありません", self.reference(repo, "")))
+                Error::tool(dm_core::tr!(
+                    "{}: index のマニフェスト {d} がありません",
+                    "{}: manifest {d} of the index is missing",
+                    self.reference(repo, "")
+                ))
             })?;
-            serde_json::from_slice(&child)
-                .map_err(|e| Error::tool(format!("{}: マニフェストを読めません: {e}", self.reference(repo, ""))))?
+            serde_json::from_slice(&child).map_err(|e| {
+                Error::tool(dm_core::tr!(
+                    "{}: マニフェストを読めません: {e}",
+                    "{}: cannot read the manifest: {e}",
+                    self.reference(repo, "")
+                ))
+            })?
         } else {
             v
         };
@@ -389,14 +458,17 @@ impl Registry {
         let expected = sha256_digest(body);
         let req =
             Request::new("PUT", self.url(repo, &format!("manifests/{reference}"))).raw_body(media_type, body.to_vec());
-        let resp = self
-            .send(&self.client, &req, &Registry::scope(repo, true))?
-            .error_for_status(&format!("{} のマニフェストの登録", self.reference(repo, &format!(":{reference}"))))?;
+        let resp = self.send(&self.client, &req, &Registry::scope(repo, true))?.error_for_status(&dm_core::tr!(
+            "{} のマニフェストの登録",
+            "Registering the manifest of {}",
+            self.reference(repo, &format!(":{reference}"))
+        ))?;
         if let Some(d) = resp.header("Docker-Content-Digest")
             && d != expected
         {
-            return Err(Error::tool(format!(
+            return Err(Error::tool(dm_core::tr!(
                 "{}: 登録したマニフェストの digest が一致しません（{d} / {expected}）",
+                "{}: the digest of the registered manifest does not match ({d} / {expected})",
                 self.host
             )));
         }
@@ -481,13 +553,21 @@ pub fn push(reg: &Registry, repo: &str, archive: &archive::Archive, tags: &[Stri
 pub fn tag(reg: &Registry, repo: &str, digest: &str, tags: &[String]) -> Result<()> {
     check_names(repo, tags)?;
     if !valid_digest(digest) {
-        return Err(Error::invalid(format!("digest {digest:?} は使えません")));
+        return Err(Error::invalid(dm_core::tr!("digest {digest:?} は使えません", "digest {digest:?} cannot be used")));
     }
     let (media, body) = reg.get_manifest(repo, digest)?.ok_or_else(|| {
-        Error::not_found(format!("{} はレジストリにありません", reg.reference(repo, &format!("@{digest}"))))
+        Error::not_found(dm_core::tr!(
+            "{} はレジストリにありません",
+            "{} is not in the registry",
+            reg.reference(repo, &format!("@{digest}"))
+        ))
     })?;
     if sha256_digest(&body) != digest {
-        return Err(Error::tool(format!("{}: 取得したマニフェストが digest と一致しません", reg.host())));
+        return Err(Error::tool(dm_core::tr!(
+            "{}: 取得したマニフェストが digest と一致しません",
+            "{}: the fetched manifest does not match the digest",
+            reg.host()
+        )));
     }
     for t in tags {
         reg.put_manifest(repo, t, &media, &body)?;
@@ -497,10 +577,13 @@ pub fn tag(reg: &Registry, repo: &str, digest: &str, tags: &[String]) -> Result<
 
 fn check_names(repo: &str, tags: &[String]) -> Result<()> {
     if !valid_repository(repo) {
-        return Err(Error::invalid(format!("レジストリのリポジトリ名 {repo:?} は使えません")));
+        return Err(Error::invalid(dm_core::tr!(
+            "レジストリのリポジトリ名 {repo:?} は使えません",
+            "Registry repository name {repo:?} cannot be used"
+        )));
     }
     if let Some(t) = tags.iter().find(|t| !valid_tag(t)) {
-        return Err(Error::invalid(format!("タグ {t:?} は使えません")));
+        return Err(Error::invalid(dm_core::tr!("タグ {t:?} は使えません", "Tag {t:?} cannot be used")));
     }
     Ok(())
 }

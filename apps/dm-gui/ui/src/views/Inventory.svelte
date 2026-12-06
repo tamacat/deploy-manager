@@ -3,6 +3,7 @@
   import Badge from '../components/Badge.svelte';
   import Loader from '../components/Loader.svelte';
   import SeverityFilter from '../components/SeverityFilter.svelte';
+  import { t } from '../lib/i18n.js';
   import { short, time } from '../lib/format.js';
   import {
     ago,
@@ -47,7 +48,7 @@
     started = Date.now();
     const timer = setInterval(() => (now = Date.now()), 1000);
     try {
-      await act('状態の収集', 'inventory.collect', app ? { system: app } : {});
+      await act(t('状態の収集'), 'inventory.collect', app ? { system: app } : {});
     } catch {
       /* 通知済み */
     } finally {
@@ -100,19 +101,19 @@ ${name}`;
     {#snippet children(d)}
       <header class="row spread wrap">
         <div>
-          <h1>状態</h1>
+          <h1>{t('状態')}</h1>
           <div class="muted small">
             {#if d.inv}
-              {time(d.inv.collected_at)} に収集（{ago(d.inv.collected_at, now)}）· 系列 {d.inv.lines?.length ?? 0} · リポジトリ {d.inv.repos?.length ?? 0}
+              {t('{time} に収集（{ago}）· 系列 {lines} · リポジトリ {repos}', { time: time(d.inv.collected_at), ago: ago(d.inv.collected_at, now), lines: d.inv.lines?.length ?? 0, repos: d.inv.repos?.length ?? 0 })}
             {:else}
-              まだ収集していません
+              {t('まだ収集していません')}
             {/if}
           </div>
         </div>
         <div class="row wrap">
           <button class="primary" disabled={collecting} onclick={collect}
-            title="git の fetch と、GitHub・レジストリ・Maven の読み取り（書き込みはしません）">
-            {collecting ? `収集中… ${Math.round((now - started) / 1000)} 秒` : app ? `${app} を収集` : '収集'}
+            title={t('git の fetch と、GitHub・レジストリ・Maven の読み取り（書き込みはしません）')}>
+            {collecting ? t('収集中… {n} 秒', { n: Math.round((now - started) / 1000) }) : app ? t('{name} を収集', { name: app }) : t('収集')}
           </button>
         </div>
       </header>
@@ -120,20 +121,20 @@ ${name}`;
       {#if !d.inv}
         <div class="card">
           <div class="empty">
-            <p>リポジトリ・系列・成果物の状態をまだ集めていません。</p>
-            <p class="small">「収集」で、管理しているリポジトリを fetch し、PR・CI・レジストリ・Maven を読み取ります。初回は clone のため数分かかります。</p>
+            <p>{t('リポジトリ・系列・成果物の状態をまだ集めていません。')}</p>
+            <p class="small">{t('「収集」で、管理しているリポジトリを fetch し、PR・CI・レジストリ・Maven を読み取ります。初回は clone のため数分かかります。')}</p>
           </div>
         </div>
       {:else}
         {@const inScope = scoped(d)}
         <div class="filters">
-          <select bind:value={app} aria-label="システム">
-            <option value="">すべてのシステム</option>
+          <select bind:value={app} aria-label={t('システム')}>
+            <option value="">{t('すべてのシステム')}</option>
             {#each apps(d) as a (a)}<option value={a}>{a}</option>{/each}
           </select>
-          <select bind:value={status} aria-label="系列の状態">
-            <option value="">すべての状態</option>
-            <option value="live">現行・保守</option>
+          <select bind:value={status} aria-label={t('系列の状態')}>
+            <option value="">{t('すべての状態')}</option>
+            <option value="live">{t('現行・保守')}</option>
             {#each Object.entries(lineStatusLabel) as [k, v] (k)}<option value={k}>{v}</option>{/each}
           </select>
           {#if d.check}
@@ -150,7 +151,7 @@ ${name}`;
             {#if rows.length}
               <table class="lines">
                 <thead>
-                  <tr><th>システム</th><th>系列</th><th>指摘</th><th>HEAD</th><th>最新リリース</th><th>CI</th><th>PR</th><th>成果物</th></tr>
+                  <tr><th>{t('システム')}</th><th>{t('系列')}</th><th>{t('指摘')}</th><th>HEAD</th><th>{t('最新リリース')}</th><th>CI</th><th>PR</th><th>{t('成果物')}</th></tr>
                 </thead>
                 <tbody>
                   {#each rows as l, i (key(l.system, l.line))}
@@ -185,20 +186,20 @@ ${name}`;
                       <td class="nowrap">
                         {#if l.release}
                           <div class="mono small">{l.release.tag}</div>
-                          {#if l.release.commits_since > 0}<Badge tone="warn" title="リリースのタグの後のコミット">未リリース {l.release.commits_since}</Badge>
+                          {#if l.release.commits_since > 0}<Badge tone="warn" title={t('リリースのタグの後のコミット')}>{t('未リリース {n}', { n: l.release.commits_since })}</Badge>
                           {:else}<span class="muted small">{day(l.release.date)}</span>{/if}
                         {:else if 'release' in l}
-                          <span class="muted small">なし</span>
+                          <span class="muted small">{t('なし')}</span>
                         {:else}
-                          <span class="muted small" title="系列に release_tag が無い（ブランチから成果物を作る）">—</span>
+                          <span class="muted small" title={t('系列に release_tag が無い（ブランチから成果物を作る）')}>—</span>
                         {/if}
                       </td>
                       <td>{#if l.ci}<Badge tone={ciTone[l.ci.state]} title={l.ci.failed?.join(', ')}>{ciLabel[l.ci.state] ?? l.ci.state}</Badge>{:else}<span class="muted">—</span>{/if}</td>
                       <td class="nowrap small">
                         {#if prs.length}
                           {prs.length}
-                          {#if prs.some((p) => p.bot)}<span class="muted">（ボット {prs.filter((p) => p.bot).length}）</span>{/if}
-                          {#if prs.some((p) => p.ci?.state === 'failure')}<Badge tone="bad">CI 失敗</Badge>{/if}
+                          {#if prs.some((p) => p.bot)}<span class="muted">{t('（ボット {n}）', { n: prs.filter((p) => p.bot).length })}</span>{/if}
+                          {#if prs.some((p) => p.ci?.state === 'failure')}<Badge tone="bad">{t('CI 失敗')}</Badge>{/if}
                         {:else}<span class="muted">—</span>{/if}
                       </td>
                       <td class="arts">
@@ -213,17 +214,17 @@ ${name}`;
                 </tbody>
               </table>
             {:else}
-              <div class="empty">条件に合う系列はありません</div>
+              <div class="empty">{t('条件に合う系列はありません')}</div>
             {/if}
           </div>
         </section>
 
         <section class="card">
-          <header><h2>リポジトリ</h2><span class="muted small">ブランチ・タグ・系列以外への PR</span></header>
+          <header><h2>{t('リポジトリ')}</h2><span class="muted small">{t('ブランチ・タグ・系列以外への PR')}</span></header>
           <div class="flush">
             <table>
               <thead>
-                <tr><th>システム</th><th>リポジトリ</th><th>既定のブランチ</th><th class="num">ブランチ</th><th class="num">ボット</th><th class="num">放置（90 日）</th><th class="num">タグ</th><th class="num">系列以外への PR</th><th>指摘</th></tr>
+                <tr><th>{t('システム')}</th><th>{t('リポジトリ')}</th><th>{t('既定のブランチ')}</th><th class="num">{t('ブランチ')}</th><th class="num">{t('ボット')}</th><th class="num">{t('放置（90 日）')}</th><th class="num">{t('タグ')}</th><th class="num">{t('系列以外への PR')}</th><th>{t('指摘')}</th></tr>
               </thead>
               <tbody>
                 {#each (d.inv.repos ?? []).filter((r) => !app || r.system === app) as r (key(r.system, r.repo))}
@@ -251,7 +252,7 @@ ${name}`;
 
         {#if d.inv.warnings?.length}
           <section class="card">
-            <header><h2>収集時の警告</h2></header>
+            <header><h2>{t('収集時の警告')}</h2></header>
             <div class="body small">
               {#each d.inv.warnings as w, n (n)}<div class="selectable">{w}</div>{/each}
             </div>

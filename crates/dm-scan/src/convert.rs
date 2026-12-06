@@ -81,7 +81,13 @@ fn label(c: &ComponentRef) -> String {
 }
 
 pub fn convert(doc: &Value, ctx: &Context) -> Result<Converted, String> {
-    let tool_v = doc.get("tool").ok_or("tool がありません（software-update-checker-cli の JSON ではないようです）")?;
+    let tool_v = doc.get("tool").ok_or(
+        dm_core::text!(
+            "tool がありません（software-update-checker-cli の JSON ではないようです）",
+            "No tool field (does not look like software-update-checker-cli JSON)"
+        )
+        .get(),
+    )?;
     let tool = format!(
         "{}-cli {}",
         s(tool_v, "name").unwrap_or_else(|| "software-update-checker".into()),
@@ -173,9 +179,16 @@ pub fn convert(doc: &Value, ctx: &Context) -> Result<Converted, String> {
             Some("eol") => {
                 let product = s(f, "product").unwrap_or_default();
                 let cycle = s(f, "cycle").unwrap_or_default();
-                let since =
-                    f.get("eolFrom").and_then(Value::as_str).map(|d| format!("（{d} から）")).unwrap_or_default();
-                let title = format!("{} はサポート終了: {product} {cycle}{since}", label(&c));
+                let since = f
+                    .get("eolFrom")
+                    .and_then(Value::as_str)
+                    .map(|d| dm_core::tr!("（{d} から）", " (since {d})"))
+                    .unwrap_or_default();
+                let title = dm_core::tr!(
+                    "{} はサポート終了: {product} {cycle}{since}",
+                    "{} is end-of-life: {product} {cycle}{since}",
+                    label(&c)
+                );
                 out.findings.push(base(
                     FindingKind::Eol,
                     Severity::Medium,
@@ -188,11 +201,16 @@ pub fn convert(doc: &Value, ctx: &Context) -> Result<Converted, String> {
             }
             Some("deprecated") => {
                 let reason = s(f, "reason").unwrap_or_default();
-                let title = format!("{} は非推奨: {reason}", label(&c));
+                let title = dm_core::tr!("{} は非推奨: {reason}", "{} is deprecated: {reason}", label(&c));
                 out.findings.push(base(FindingKind::Deprecated, Severity::Low, false, None, title, c, ""));
             }
-            Some(other) => out.warnings.push(format!("未対応の finding の種類 {other:?} を無視しました")),
-            None => out.warnings.push("type の無い finding を無視しました".into()),
+            Some(other) => out.warnings.push(dm_core::tr!(
+                "未対応の finding の種類 {other:?} を無視しました",
+                "Ignored an unsupported finding type {other:?}"
+            )),
+            None => out.warnings.push(
+                dm_core::text!("type の無い finding を無視しました", "Ignored a finding without a type").get().into(),
+            ),
         }
     }
 
@@ -215,7 +233,7 @@ pub fn convert(doc: &Value, ctx: &Context) -> Result<Converted, String> {
             _ => s(version, "latest"),
         }
         .or_else(|| s(version, "latest"));
-        let title = format!("{} → {}（{kind}）", label(&c), latest.as_deref().unwrap_or("?"));
+        let title = dm_core::tr!("{} → {}（{kind}）", "{} → {} ({kind})", label(&c), latest.as_deref().unwrap_or("?"));
         let mut finding = base(FindingKind::Outdated, Severity::Info, false, None, title, c, "");
         finding.latest = latest;
         finding.update_kind = Some(kind);

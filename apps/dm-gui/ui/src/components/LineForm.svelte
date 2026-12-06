@@ -2,6 +2,7 @@
   // 系列の追加・変更（line.create / line.update）。ブランチはリポジトリを読んで選ぶ（source.test）。
   // 保存したら、その系列だけ状態を集めて、系列の画面を開く
   import Modal from './Modal.svelte';
+  import { t } from '../lib/i18n.js';
   import ProbeResult from './ProbeResult.svelte';
   import { act, call, go, notice } from '../lib/state.svelte.js';
   import { lineStatusLabel } from '../lib/inventory.js';
@@ -144,24 +145,24 @@
           : {}),
       });
     }
-    if (!creating) await act(`系列 ${f.id} の変更`, 'line.update', input, { inDialog: true });
+    if (!creating) await act(t('系列 {id} の変更', { id: f.id }), 'line.update', input, { inDialog: true });
     else {
       for (const [k, v] of Object.entries(input)) if (v === '') delete input[k];
-      await act(`系列 ${f.id} の追加`, 'line.create', input, { inDialog: true });
+      await act(t('系列 {id} の追加', { id: f.id }), 'line.create', input, { inDialog: true });
       if (base) {
         // もとにした系列の成果物のうち、選んだものを写す（1 つずつ。失敗したらそこで止めて知らせる）
         for (const x of base.artifacts.filter((x) => copySel[x.id]?.on)) {
           const a = { system: system.id, line: f.id, artifact: x.id, kind: x.kind };
           if (x.kind === 'maven') Object.assign(a, { channel: x.channel, coordinates: x.coordinates });
           else Object.assign(a, { registry: x.registry, repository: x.repository, ...(copyTags(x) ? { tags: copyTags(x) } : {}) });
-          await act(`成果物 ${x.id} を写す`, 'artifact.create', a);
+          await act(t('成果物 {id} を写す', { id: x.id }), 'artifact.create', a);
         }
       }
     }
     if (collect) {
       const [app, id] = [system.id, f.id];
-      notice('info', `${app}/${id} の状態を集めています…`);
-      act(`${app}/${id} の状態の収集`, 'inventory.collect', { system: app, line: id })
+      notice('info', t('{target} の状態を集めています…', { target: `${app}/${id}` }));
+      act(t('{target} の状態の収集', { target: `${app}/${id}` }), 'inventory.collect', { system: app, line: id })
         .then(() => go('line', { app, line: id }))
         .catch(() => {});
     }
@@ -171,93 +172,93 @@
 {#if system}
   <Modal
     bind:open
-    title={!creating ? `系列 ${line.id}` : base ? `系列 ${base.id} をもとに追加` : `${system.name ?? system.id} に系列を追加`}
-    confirmLabel={!creating ? '保存する' : '追加する'}
+    title={!creating ? t('系列 {line}', { line: line.id }) : base ? t('系列 {id} をもとに追加', { id: base.id }) : t('{name} に系列を追加', { name: system.name ?? system.id })}
+    confirmLabel={!creating ? t('保存する') : t('追加する')}
     canConfirm={ok}
     onconfirm={save}>
-    <p class="small muted">系列は版の系統（リポジトリ × ブランチ）です。状態の観測と更新の提案の単位になり、成果物（Maven・イメージ）をここに付けます。</p>
+    <p class="small muted">{t('系列は版の系統（リポジトリ × ブランチ）です。状態の観測と更新の提案の単位になり、成果物（Maven・イメージ）をここに付けます。')}</p>
     {#if system.lines.some((l) => l.implicit)}
-      <p class="small warn-text">今はリポジトリごとの暗黙の系列（{system.lines.map((l) => l.id).join(', ')}）を使っています。系列を書くと、書いた系列だけを使います。</p>
+      <p class="small warn-text">{t('今はリポジトリごとの暗黙の系列（{list}）を使っています。系列を書くと、書いた系列だけを使います。', { list: system.lines.map((l) => l.id).join(', ') })}</p>
     {/if}
     {#if creating}
-      <label class="field">ID（例: 1.7、main。英小文字・数字・.-_）
+      <label class="field">{t('ID（例: 1.7、main。英小文字・数字・.-_）')}
         <input bind:value={f.id} placeholder="1.7" autocomplete="off" />
-        {#if f.id && !idOk}<span class="small bad-text">使えない ID か、既にある系列です</span>{/if}
+        {#if f.id && !idOk}<span class="small bad-text">{t('使えない ID か、既にある系列です')}</span>{/if}
       </label>
     {/if}
-    <label class="field">ソース管理のリポジトリ
+    <label class="field">{t('ソース管理のリポジトリ')}
       <select bind:value={f.source}>
-        {#each system.sources as r (r.id)}<option value={r.id}>{r.id}（{r.remotes.map((m) => m.path).join(', ')}）</option>{/each}
+        {#each system.sources as r (r.id)}<option value={r.id}>{t('{name}（{id}）', { name: r.id, id: r.remotes.map((m) => m.path).join(', ') })}</option>{/each}
       </select>
     </label>
-    <label class="field">ブランチ（空でリポジトリの既定のブランチ）
+    <label class="field">{t('ブランチ（空でリポジトリの既定のブランチ）')}
       <input bind:value={f.branch} class="mono" list="line-branches" placeholder={probe?.default_branch ?? ''} />
       <datalist id="line-branches">
         {#each probe?.branch_names ?? [] as b (b)}<option value={b}></option>{/each}
       </datalist>
     </label>
     <div class="row">
-      <button type="button" onclick={test} disabled={probing || !f.source}>{probing ? '確かめています…' : 'ブランチとタグを読む'}</button>
-      <span class="small muted">git ls-remote で読みます（読むだけ）。読めたブランチを候補に出します</span>
+      <button type="button" onclick={test} disabled={probing || !f.source}>{probing ? t('確かめています…') : t('ブランチとタグを読む')}</button>
+      <span class="small muted">{t('git ls-remote で読みます（読むだけ）。読めたブランチを候補に出します')}</span>
     </div>
     {#if probe?.error_message}
       <div class="bad-text small selectable">{probe.error_message}</div>
     {:else if probe}
       <ProbeResult r={probe} />
     {/if}
-    <label class="field">状態
+    <label class="field">{t('状態')}
       <select bind:value={f.status}>
-        {#each statuses as s (s)}<option value={s}>{lineStatusLabel[s] ?? s}（{s}）</option>{/each}
+        {#each statuses as s (s)}<option value={s}>{t('{name}（{id}）', { name: lineStatusLabel[s] ?? s, id: s })}</option>{/each}
       </select>
     </label>
-    <label class="field">版の形（この系列の版。* を使えます。例: 1.7.*）
+    <label class="field">{t('版の形（この系列の版。* を使えます。例: 1.7.*）')}
       <input bind:value={f.versions} class="mono" />
-      {#if suggest.versions}<span class="small muted">候補: <button type="button" class="ghost small mono" onclick={() => (f.versions = suggest.versions)}>{suggest.versions}</button></span>{/if}
+      {#if suggest.versions}<span class="small muted">{t('候補:')} <button type="button" class="ghost small mono" onclick={() => (f.versions = suggest.versions)}>{suggest.versions}</button></span>{/if}
     </label>
-    <label class="field">リリースの git タグの形（{'{version}'} を 1 つ。タグを打たない系列は空）
+    <label class="field">{t('リリースの git タグの形（{version} を 1 つ。タグを打たない系列は空）')}
       <input bind:value={f.release_tag} class="mono" placeholder={'v{version}'} />
-      {#if !tagOk}<span class="small bad-text">{'{version}'} を 1 つだけ含めてください</span>{/if}
-      {#if suggest.release_tag}<span class="small muted">候補（読めたタグから）: <button type="button" class="ghost small mono" onclick={() => (f.release_tag = suggest.release_tag)}>{suggest.release_tag}</button></span>{/if}
+      {#if !tagOk}<span class="small bad-text">{t('{version} を 1 つだけ含めてください')}</span>{/if}
+      {#if suggest.release_tag}<span class="small muted">{t('候補（読めたタグから）:')} <button type="button" class="ghost small mono" onclick={() => (f.release_tag = suggest.release_tag)}>{suggest.release_tag}</button></span>{/if}
     </label>
-    <label class="field">ビルドに使う JDK（メジャー版。更新の提案で使います。空ならソースの設定）
-      <input bind:value={f.jdk} class="mono" inputmode="numeric" placeholder="例: 21（空ならソースの設定）" />
-      {#if !jdkOk}<span class="small bad-text">数で指定してください</span>{/if}
+    <label class="field">{t('ビルドに使う JDK（メジャー版。更新の提案で使います。空ならソースの設定）')}
+      <input bind:value={f.jdk} class="mono" inputmode="numeric" placeholder={t('例: 21（空ならソースの設定）')} />
+      {#if !jdkOk}<span class="small bad-text">{t('数で指定してください')}</span>{/if}
     </label>
     <fieldset class="group">
-      <legend class="small">上流の版（取り込んでいる別のソフトウェア。例: Zabbix 本体）</legend>
+      <legend class="small">{t('上流の版（取り込んでいる別のソフトウェア。例: Zabbix 本体）')}</legend>
       {#if upstreamLocked}
-        <div class="small muted">上流が {line.upstream.length} つあるため、画面では変えられません（system.toml で書きます）</div>
+        <div class="small muted">{t('上流が {n} つあるため、画面では変えられません（system.toml で書きます）', { n: line.upstream.length })}</div>
       {:else}
-        <label class="field">名前（タグの形で {'{upstream.<名前>}'} として使えます。空で上流なし）
+        <label class="field">{t('名前（タグの形で {upstream.<名前>} として使えます。空で上流なし）')}
           <input bind:value={f.up_name} class="mono" placeholder="zabbix" />
         </label>
         {#if f.up_name.trim()}
           <div class="row small">
-            <label class="check"><input type="radio" bind:group={f.up_mode} value="path" /> 版を名前に含むパスから読む</label>
-            <label class="check"><input type="radio" bind:group={f.up_mode} value="file" /> ファイルの KEY=VALUE から読む</label>
+            <label class="check"><input type="radio" bind:group={f.up_mode} value="path" /> {t('版を名前に含むパスから読む')}</label>
+            <label class="check"><input type="radio" bind:group={f.up_mode} value="file" /> {t('ファイルの KEY=VALUE から読む')}</label>
           </div>
           {#if f.up_mode === 'path'}
-            <label class="field">パスの形（{'{version}'} を 1 つ）
+            <label class="field">{t('パスの形（{version} を 1 つ）')}
               <input bind:value={f.up_path} class="mono" placeholder={'sources/zabbix-{version}'} />
             </label>
           {:else}
-            <label class="field">ファイル<input bind:value={f.up_file} class="mono" placeholder="VERSION" /></label>
+            <label class="field">{t('ファイル')}<input bind:value={f.up_file} class="mono" placeholder="VERSION" /></label>
             <label class="field">KEY<input bind:value={f.up_key} class="mono" placeholder="ZABBIX_VERSION" /></label>
           {/if}
-          <label class="field">上流の git リポジトリ（新しい版をタグから探す。省略可）
+          <label class="field">{t('上流の git リポジトリ（新しい版をタグから探す。省略可）')}
             <input bind:value={f.up_source} class="mono" placeholder="https://github.com/zabbix/zabbix.git" />
           </label>
           {#if f.up_source.trim()}
-            <label class="field">上流のタグの形（省略時 {'{version}'}）<input bind:value={f.up_source_tag} class="mono" /></label>
-            <label class="field">追う版の範囲（省略時は今の版の先頭 2 つの数字）<input bind:value={f.up_track} class="mono" placeholder="7.0.*" /></label>
+            <label class="field">{t('上流のタグの形（省略時 {version}）')}<input bind:value={f.up_source_tag} class="mono" /></label>
+            <label class="field">{t('追う版の範囲（省略時は今の版の先頭 2 つの数字）')}<input bind:value={f.up_track} class="mono" placeholder="7.0.*" /></label>
           {/if}
-          {#if !upOk}<span class="small bad-text">名前は英小文字・数字・-・_。パスの形には {'{version}'} を 1 つ、ファイルなら KEY も入れてください</span>{/if}
+          {#if !upOk}<span class="small bad-text">{t('名前は英小文字・数字・-・_。パスの形には {version} を 1 つ、ファイルなら KEY も入れてください')}</span>{/if}
         {/if}
       {/if}
     </fieldset>
     {#if base && creating && base.artifacts.length}
       <fieldset class="group">
-        <legend class="small">写す成果物（タグの中の {base.id} は {f.id || '新しい ID'} に置き換えます。タグは直せます）</legend>
+        <legend class="small">{t('写す成果物（タグの中の {from} は {to} に置き換えます。タグは直せます）', { from: base.id, to: f.id || t('新しい ID') })}</legend>
         {#each base.artifacts.filter((x) => copySel[x.id]) as x (x.id)}
           <div class="row small">
             <label class="check"><input type="checkbox" bind:checked={copySel[x.id].on} /> <b class="mono">{x.id}</b></label>
@@ -276,13 +277,13 @@
       </fieldset>
     {/if}
     <details>
-      <summary class="small">表示名・説明</summary>
-      <label class="field">表示名<input bind:value={f.name} /></label>
-      <label class="field">説明<input bind:value={f.description} /></label>
+      <summary class="small">{t('表示名・説明')}</summary>
+      <label class="field">{t('表示名')}<input bind:value={f.name} /></label>
+      <label class="field">{t('説明')}<input bind:value={f.description} /></label>
     </details>
-    <label class="check small"><input type="checkbox" bind:checked={collect} /> 保存したら、この系列の状態を集めて開く（git の fetch と、成果物の置き場の読み取り）</label>
+    <label class="check small"><input type="checkbox" bind:checked={collect} /> {t('保存したら、この系列の状態を集めて開く（git の fetch と、成果物の置き場の読み取り）')}</label>
     <p class="small muted">
-      system.toml の [[line]] を{!creating ? '書き換えます（コメントは残します）' : '足します'}。{git ? '保存すると管理リポジトリにコミットします。' : '管理リポジトリが git ではないため、コミットはしません。'}
+      {!creating ? t('{file} の {table} を書き換えます（コメントは残します）。', { file: 'system.toml', table: '[[line]]' }) : t('{file} に {table} を足します。', { file: 'system.toml', table: '[[line]]' })}{git ? t('保存すると管理リポジトリにコミットします。') : t('管理リポジトリが git ではないため、コミットはしません。')}
     </p>
   </Modal>
 {/if}

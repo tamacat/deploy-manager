@@ -1,9 +1,10 @@
 <script>
+  import { t } from '../lib/i18n.js';
   // 確認ダイアログ。confirm が Promise を返す間はボタンを無効にする
   let {
     open = $bindable(false),
     title,
-    confirmLabel = '実行',
+    confirmLabel,
     tone = 'primary',
     canConfirm = true,
     onconfirm,
@@ -50,12 +51,12 @@
     <div class="content">{@render children()}</div>
     {#if error}<div class="error selectable" role="alert">{error}</div>{/if}
     <div class="actions">
-      <button type="button" disabled={busy} onclick={() => (open = false)}>キャンセル</button>
+      <button type="button" disabled={busy} onclick={() => (open = false)}>{t('キャンセル')}</button>
       <button
         type="button"
         class={tone === 'danger' ? 'danger solid' : 'primary'}
         disabled={busy || !canConfirm}
-        onclick={confirm}>{busy ? '実行中…' : confirmLabel}</button>
+        onclick={confirm}>{busy ? t('実行中…') : (confirmLabel ?? t('実行'))}</button>
     </div>
   </form>
 </dialog>

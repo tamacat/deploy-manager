@@ -1,6 +1,7 @@
 <script>
   // 非同期の読み込みを 1 か所で扱う（読み込み中・エラー・結果）
   import { untrack } from 'svelte';
+  import { t } from '../lib/i18n.js';
 
   let { load, deps = [], children } = $props();
   let state = $state({ loading: true, error: null, data: null });
@@ -25,11 +26,11 @@
 
 {#if state.error}
   <div class="error" role="alert">
-    <strong>読み込めませんでした</strong>
+    <strong>{t('読み込めませんでした')}</strong>
     <div class="selectable">{state.error.message}</div>
   </div>
 {:else if state.loading && state.data === null}
-  <div class="loading" aria-busy="true"><span class="spinner"></span>読み込み中…</div>
+  <div class="loading" aria-busy="true"><span class="spinner"></span>{t('読み込み中…')}</div>
 {:else}
   {@render children(state.data)}
 {/if}

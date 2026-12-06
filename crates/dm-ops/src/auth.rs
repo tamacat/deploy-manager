@@ -26,7 +26,7 @@ pub fn all() -> Vec<Op> {
     vec![
         Op {
             name: "auth.status",
-            summary: "クラウドへのサインイン状態と、git ホスティングごとの認証方式",
+            summary: dm_core::text!("クラウドへのサインイン状態と、git ホスティングごとの認証方式", "Cloud sign-in status and the authentication method of each git host").get(),
             access: Access::Read,
             ai: true,
             input: || object(vec![schema::project()]),
@@ -34,37 +34,37 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "auth.login",
-            summary: "クラウドにサインインする（AWS IAM Identity Center / Entra ID のデバイス認可。表示されるコードをブラウザで入力する）",
+            summary: dm_core::text!("クラウドにサインインする（AWS IAM Identity Center / Entra ID のデバイス認可。表示されるコードをブラウザで入力する）", "Sign in to a cloud (device authorization for AWS IAM Identity Center / Entra ID; enter the displayed code in a browser)").get(),
             access: Access::LocalWrite,
             ai: false,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("cloud", "クラウド ID（clouds/<id>.toml）", true),
-                    string("scope", "Entra ID のスコープ（既定: Azure DevOps）", false),
+                    string("cloud", dm_core::text!("クラウド ID（clouds/<id>.toml）", "Cloud ID (clouds/<id>.toml)").get(), true),
+                    string("scope", dm_core::text!("Entra ID のスコープ（既定: Azure DevOps）", "Entra ID scope (default: Azure DevOps)").get(), false),
                 ])
             },
             handler: auth_login,
         },
         Op {
             name: "auth.logout",
-            summary: "クラウドのサインイン情報（キャッシュしたトークン）を消す",
+            summary: dm_core::text!("クラウドのサインイン情報（キャッシュしたトークン）を消す", "Delete the cloud sign-in information (cached tokens)").get(),
             access: Access::LocalWrite,
             ai: false,
-            input: || object(vec![schema::project(), string("cloud", "クラウド ID", true)]),
+            input: || object(vec![schema::project(), string("cloud", dm_core::text!("クラウド ID", "Cloud ID").get(), true)]),
             handler: auth_logout,
         },
         Op {
             name: "git.credential",
-            summary: "git の資格情報ヘルパー（git から `dm git-credential get` として呼ばれる）",
+            summary: dm_core::text!("git の資格情報ヘルパー（git から `dm git-credential get` として呼ばれる）", "git credential helper (called by git as `dm git-credential get`)").get(),
             access: Access::LocalWrite,
             ai: false,
             input: || {
                 object(vec![
                     schema::project(),
                     string("protocol", "https", false),
-                    string("host", "ホスト", true),
-                    string("path", "パス（credential.useHttpPath）", false),
+                    string("host", dm_core::text!("ホスト", "Host").get(), true),
+                    string("path", dm_core::text!("パス（credential.useHttpPath）", "Path (credential.useHttpPath)").get(), false),
                 ])
             },
             handler: git_credential,
@@ -75,7 +75,12 @@ pub fn all() -> Vec<Op> {
 // ---------------------------------------------------------------- 設定の読み取り
 
 fn cloud<'a>(p: &'a Project, id: &str) -> Result<&'a CloudFile> {
-    p.clouds.get(id).ok_or_else(|| Error::not_found(format!("クラウド {id}（clouds/{id}.toml）がありません")))
+    p.clouds.get(id).ok_or_else(|| {
+        Error::not_found(dm_core::tr!(
+            "クラウド {id}（clouds/{id}.toml）がありません",
+            "Cloud {id} (clouds/{id}.toml) does not exist"
+        ))
+    })
 }
 
 fn setting(c: &CloudFile, key: &str) -> Option<String> {
@@ -95,11 +100,11 @@ fn credentials_dir(ctx: &Context) -> PathBuf {
 }
 
 fn entra(ctx: &Context, c: &CloudFile, id: &str) -> Result<Entra> {
-    let tenant =
-        setting(c, "tenant_id").ok_or_else(|| Error::invalid(format!("clouds/{id}.toml に tenant_id がありません")))?;
+    let tenant = setting(c, "tenant_id").ok_or_else(|| {
+        Error::invalid(dm_core::tr!("clouds/{id}.toml に tenant_id がありません", "clouds/{id}.toml has no tenant_id"))
+    })?;
     let client = setting(c, "client_id").ok_or_else(|| {
-        Error::invalid(format!(
-            "clouds/{id}.toml に client_id（組織で登録したパブリッククライアントのアプリケーション ID）がありません"
+        Error::invalid(dm_core::tr!("clouds/{id}.toml に client_id（組織で登録したパブリッククライアントのアプリケーション ID）がありません", "clouds/{id}.toml has no client_id (the application ID of the public client registered by your organization)"
         ))
     })?;
     let dir = credentials_dir(ctx);
@@ -108,22 +113,29 @@ fn entra(ctx: &Context, c: &CloudFile, id: &str) -> Result<Entra> {
     match setting(c, "credential_store").as_deref() {
         None | Some("os") => Ok(e),
         Some("file") => Ok(e.with_keystore(dm_cloud::keystore::Keystore::file(&dir))),
-        Some(other) => {
-            Err(Error::invalid(format!("clouds/{id}.toml の credential_store は os か file です（{other}）")))
-        }
+        Some(other) => Err(Error::invalid(dm_core::tr!(
+            "clouds/{id}.toml の credential_store は os か file です（{other}）",
+            "credential_store in clouds/{id}.toml must be os or file ({other})"
+        ))),
     }
 }
 
 fn sso(c: &CloudFile, id: &str) -> Result<SsoSession> {
     let name = setting(c, "sso_session").ok_or_else(|| {
-        Error::invalid(format!("clouds/{id}.toml に sso_session（~/.aws/config の sso-session 名）がありません"))
+        Error::invalid(dm_core::tr!(
+            "clouds/{id}.toml に sso_session（~/.aws/config の sso-session 名）がありません",
+            "clouds/{id}.toml has no sso_session (the sso-session name in ~/.aws/config)"
+        ))
     })?;
     // sso_start_url があればクラウドの定義だけで作る（~/.aws/config がなくてもよい）。キャッシュは AWS CLI と共有する
     let mut s = match setting(c, "sso_start_url") {
         Some(url) => {
-            let region = setting(c, "sso_region")
-                .or_else(|| setting(c, "region"))
-                .ok_or_else(|| Error::invalid(format!("clouds/{id}.toml に sso_region がありません")))?;
+            let region = setting(c, "sso_region").or_else(|| setting(c, "region")).ok_or_else(|| {
+                Error::invalid(dm_core::tr!(
+                    "clouds/{id}.toml に sso_region がありません",
+                    "clouds/{id}.toml has no sso_region"
+                ))
+            })?;
             let cache = dm_cloud::home_dir().map(|h| h.join(".aws").join("sso").join("cache")).unwrap_or_default();
             SsoSession::new(&name, &url, &region, cache)
         }
@@ -148,7 +160,10 @@ pub(crate) fn aws_credentials(
     let _ = ctx;
     let c = cloud(p, cloud_id)?;
     if c.kind != CloudKind::Aws {
-        return Err(Error::invalid(format!("クラウド {cloud_id} は AWS ではありません")));
+        return Err(Error::invalid(dm_core::tr!(
+            "クラウド {cloud_id} は AWS ではありません",
+            "Cloud {cloud_id} is not AWS"
+        )));
     }
     let region = setting(c, "region").unwrap_or_else(|| "us-east-1".into());
     let sts_host = format!("sts.{region}.amazonaws.com");
@@ -159,40 +174,59 @@ pub(crate) fn aws_credentials(
     }
     if setting(c, "sso_session").is_some() {
         let s = sso(c, cloud_id)?;
-        let account = setting(c, "account_id")
-            .ok_or_else(|| Error::invalid(format!("clouds/{cloud_id}.toml に account_id がありません")))?;
+        let account = setting(c, "account_id").ok_or_else(|| {
+            Error::invalid(dm_core::tr!(
+                "clouds/{cloud_id}.toml に account_id がありません",
+                "clouds/{cloud_id}.toml has no account_id"
+            ))
+        })?;
         let role = role.map(str::to_string).or_else(|| setting(c, "role")).ok_or_else(|| {
-            Error::invalid("使うロール（forges の auth.role または clouds の role）を指定してください")
+            Error::invalid(
+                dm_core::text!(
+                    "使うロール（forges の auth.role または clouds の role）を指定してください",
+                    "Specify the role to use (auth.role in forges or role in clouds)"
+                )
+                .get(),
+            )
         })?;
         return s.role_credentials(&Client::new(s.allowed_hosts()), &account, &role);
     }
     aws::env_credentials().ok_or_else(|| {
-        Error::denied(format!("AWS（{cloud_id}）の認証情報がありません。clouds/{cloud_id}.toml に sso_session を指定し、`dm auth login` を実行してください"))
+        Error::denied(dm_core::tr!("AWS（{cloud_id}）の認証情報がありません。clouds/{cloud_id}.toml に sso_session を指定し、`dm auth login` を実行してください", "No AWS ({cloud_id}) credentials. Set sso_session in clouds/{cloud_id}.toml and run `dm auth login`"))
     })
 }
 
 fn entra_token(ctx: &Context, p: &Project, cloud_id: &str, scope: &str) -> Result<Secret> {
     let c = cloud(p, cloud_id)?;
     if c.kind != CloudKind::Azure {
-        return Err(Error::invalid(format!("クラウド {cloud_id} は Azure ではありません")));
+        return Err(Error::invalid(dm_core::tr!(
+            "クラウド {cloud_id} は Azure ではありません",
+            "Cloud {cloud_id} is not Azure"
+        )));
     }
     let e = entra(ctx, c, cloud_id)?;
     e.access_token(&Client::new(e.allowed_hosts()), scope)
 }
 
 fn require_cloud(f: &ForgeFile, forge_id: &str) -> Result<String> {
-    auth_str(f, "cloud").ok_or_else(|| Error::invalid(format!("forges/{forge_id}.toml の auth に cloud がありません")))
+    auth_str(f, "cloud").ok_or_else(|| {
+        Error::invalid(dm_core::tr!(
+            "forges/{forge_id}.toml の auth に cloud がありません",
+            "auth in forges/{forge_id}.toml has no cloud"
+        ))
+    })
 }
 
 fn token_from_env(f: &ForgeFile, forge_id: &str) -> Result<Secret> {
     let var = auth_str(f, "env").ok_or_else(|| {
-        Error::invalid(format!("forges/{forge_id}.toml の auth に env（トークンを入れた環境変数名）がありません"))
+        Error::invalid(dm_core::tr!(
+            "forges/{forge_id}.toml の auth に env（トークンを入れた環境変数名）がありません",
+            "auth in forges/{forge_id}.toml has no env (the name of the environment variable holding the token)"
+        ))
     })?;
-    std::env::var(&var)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(Secret::new)
-        .ok_or_else(|| Error::denied(format!("環境変数 {var} にトークンがありません")))
+    std::env::var(&var).ok().filter(|v| !v.is_empty()).map(Secret::new).ok_or_else(|| {
+        Error::denied(dm_core::tr!("環境変数 {var} にトークンがありません", "Environment variable {var} has no token"))
+    })
 }
 
 /// ユーザーの git の資格情報ヘルパーから取得する（`git credential fill`）。
@@ -206,7 +240,12 @@ fn git_credential_fill(ctx: &Context, host: &str, path: Option<&str>) -> Result<
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| Error::tool(format!("git credential fill を実行できません: {e}")))?;
+        .map_err(|e| {
+            Error::tool(dm_core::tr!(
+                "git credential fill を実行できません: {e}",
+                "Cannot run git credential fill: {e}"
+            ))
+        })?;
     let mut input = format!("protocol=https\nhost={host}\n");
     if let Some(p) = path {
         input.push_str(&format!("path={p}\n"));
@@ -217,17 +256,26 @@ fn git_credential_fill(ctx: &Context, host: &str, path: Option<&str>) -> Result<
     }
     let out = child.wait_with_output().map_err(|e| Error::tool(e.to_string()))?;
     if !out.status.success() {
-        return Err(Error::denied(format!("git の資格情報ヘルパーから {host} の資格情報を取得できません")));
+        return Err(Error::denied(dm_core::tr!(
+            "git の資格情報ヘルパーから {host} の資格情報を取得できません",
+            "Cannot get credentials for {host} from the git credential helper"
+        )));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::to_string);
-    let password = field("password").ok_or_else(|| Error::denied(format!("{host} の資格情報がありません")))?;
+    let password = field("password")
+        .ok_or_else(|| Error::denied(dm_core::tr!("{host} の資格情報がありません", "No credentials for {host}")))?;
     Ok((field("username").unwrap_or_default(), Secret::new(password)))
 }
 
 /// git ホスティングの API の認証情報。
 pub(crate) fn forge_credential(ctx: &Context, p: &Project, forge_id: &str) -> Result<Credential> {
-    let f = p.forges.get(forge_id).ok_or_else(|| Error::not_found(format!("Forge 接続 {forge_id} がありません")))?;
+    let f = p.forges.get(forge_id).ok_or_else(|| {
+        Error::not_found(dm_core::tr!(
+            "Forge 接続 {forge_id} がありません",
+            "Forge connection {forge_id} does not exist"
+        ))
+    })?;
     match method(f).as_str() {
         "entra" => Ok(Credential::Bearer(entra_token(ctx, p, &require_cloud(f, forge_id)?, AZURE_DEVOPS_SCOPE)?)),
         "sigv4" => {
@@ -250,7 +298,10 @@ pub(crate) fn forge_credential(ctx: &Context, p: &Project, forge_id: &str) -> Re
                 .map(|(_, h)| h)
                 .unwrap_or_else(|| if f.kind == ForgeKind::Github { "github.com".into() } else { String::new() });
             if host.is_empty() {
-                return Err(Error::invalid(format!("forges/{forge_id}.toml に base_url がありません")));
+                return Err(Error::invalid(dm_core::tr!(
+                    "forges/{forge_id}.toml に base_url がありません",
+                    "forges/{forge_id}.toml has no base_url"
+                )));
             }
             let (user, password) = git_credential_fill(ctx, &host, None)?;
             Ok(match f.kind {
@@ -258,15 +309,21 @@ pub(crate) fn forge_credential(ctx: &Context, p: &Project, forge_id: &str) -> Re
                 _ => Credential::Basic { user, password },
             })
         }
-        other => Err(Error::invalid(format!(
-            "forges/{forge_id}.toml の auth.method = {other:?} では API を使えません（entra / sigv4 / token / git-credential）"
+        other => Err(Error::invalid(dm_core::tr!(
+            "forges/{forge_id}.toml の auth.method = {other:?} では API を使えません（entra / sigv4 / token / git-credential）",
+            "The API cannot be used with auth.method = {other:?} in forges/{forge_id}.toml (entra / sigv4 / token / git-credential)"
         ))),
     }
 }
 
 /// git ホスティングの API 用の HTTP クライアント。
 pub(crate) fn forge_client(p: &Project, forge_id: &str) -> Result<Client> {
-    let f = p.forges.get(forge_id).ok_or_else(|| Error::not_found(format!("Forge 接続 {forge_id} がありません")))?;
+    let f = p.forges.get(forge_id).ok_or_else(|| {
+        Error::not_found(dm_core::tr!(
+            "Forge 接続 {forge_id} がありません",
+            "Forge connection {forge_id} does not exist"
+        ))
+    })?;
     Ok(Client::new(dm_forge::api::api_hosts(f)))
 }
 
@@ -274,23 +331,36 @@ pub(crate) fn forge_client(p: &Project, forge_id: &str) -> Result<Client> {
 
 /// レジストリへの接続（`registries/<id>.toml` の auth から資格情報を作る）。
 pub(crate) fn registry(ctx: &Context, p: &Project, id: &str) -> Result<dm_oci::Registry> {
-    let r = p
-        .registries
-        .get(id)
-        .ok_or_else(|| Error::not_found(format!("レジストリ {id}（registries/{id}.toml）がありません")))?;
+    let r = p.registries.get(id).ok_or_else(|| {
+        Error::not_found(dm_core::tr!(
+            "レジストリ {id}（registries/{id}.toml）がありません",
+            "Registry {id} (registries/{id}.toml) does not exist"
+        ))
+    })?;
     let get = |k: &str| r.auth.get(k).and_then(|v| v.as_str()).map(str::to_string);
-    let need_cloud =
-        || get("cloud").ok_or_else(|| Error::invalid(format!("registries/{id}.toml の auth に cloud がありません")));
+    let need_cloud = || {
+        get("cloud").ok_or_else(|| {
+            Error::invalid(dm_core::tr!(
+                "registries/{id}.toml の auth に cloud がありません",
+                "auth in registries/{id}.toml has no cloud"
+            ))
+        })
+    };
     let creds = match get("method").as_deref().unwrap_or("none") {
         "none" => dm_oci::Credentials::Anonymous,
         "token" => {
             let var = get("env").ok_or_else(|| {
-                Error::invalid(format!("registries/{id}.toml の auth に env（トークンを入れた環境変数名）がありません"))
+                Error::invalid(dm_core::tr!(
+                    "registries/{id}.toml の auth に env（トークンを入れた環境変数名）がありません",
+                    "auth in registries/{id}.toml has no env (the name of the environment variable holding the token)"
+                ))
             })?;
-            let token = std::env::var(&var)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .ok_or_else(|| Error::denied(format!("環境変数 {var} にトークンがありません")))?;
+            let token = std::env::var(&var).ok().filter(|v| !v.is_empty()).ok_or_else(|| {
+                Error::denied(dm_core::tr!(
+                    "環境変数 {var} にトークンがありません",
+                    "Environment variable {var} has no token"
+                ))
+            })?;
             dm_oci::Credentials::Basic {
                 user: get("user").unwrap_or_else(|| "token".into()),
                 password: Secret::new(token),
@@ -300,7 +370,12 @@ pub(crate) fn registry(ctx: &Context, p: &Project, id: &str) -> Result<dm_oci::R
             let cloud_id = need_cloud()?;
             let region = get("region")
                 .or_else(|| cloud(p, &cloud_id).ok().and_then(|c| setting(c, "region")))
-                .ok_or_else(|| Error::invalid(format!("registries/{id}.toml の auth に region がありません")))?;
+                .ok_or_else(|| {
+                    Error::invalid(dm_core::tr!(
+                        "registries/{id}.toml の auth に region がありません",
+                        "auth in registries/{id}.toml has no region"
+                    ))
+                })?;
             let creds = aws_credentials(ctx, p, &cloud_id, get("role").as_deref())?;
             let http = Client::new(vec![dm_cloud::registry::ecr_api_host(&region)]);
             let (user, password) = dm_cloud::registry::ecr_credentials(&http, &creds, &region, None)?;
@@ -308,18 +383,21 @@ pub(crate) fn registry(ctx: &Context, p: &Project, id: &str) -> Result<dm_oci::R
         }
         "acr" => {
             let cloud_id = need_cloud()?;
-            let tenant = cloud(p, &cloud_id)
-                .ok()
-                .and_then(|c| setting(c, "tenant_id"))
-                .ok_or_else(|| Error::invalid(format!("clouds/{cloud_id}.toml に tenant_id がありません")))?;
+            let tenant = cloud(p, &cloud_id).ok().and_then(|c| setting(c, "tenant_id")).ok_or_else(|| {
+                Error::invalid(dm_core::tr!(
+                    "clouds/{cloud_id}.toml に tenant_id がありません",
+                    "clouds/{cloud_id}.toml has no tenant_id"
+                ))
+            })?;
             let aad = entra_token(ctx, p, &cloud_id, dm_cloud::registry::ACR_SCOPE)?;
             let host = dm_http::parse_url(&r.url).map(|(_, h)| h).unwrap_or_default();
             let rt = dm_cloud::registry::acr_refresh_token(&Client::new(vec![host]), &r.url, &tenant, &aad)?;
             dm_oci::Credentials::Basic { user: dm_cloud::registry::ACR_USER.into(), password: rt }
         }
         other => {
-            return Err(Error::invalid(format!(
-                "registries/{id}.toml の auth.method = {other:?} は使えません（ecr / acr / token / none）"
+            return Err(Error::invalid(dm_core::tr!(
+                "registries/{id}.toml の auth.method = {other:?} は使えません（ecr / acr / token / none）",
+                "auth.method = {other:?} in registries/{id}.toml cannot be used (ecr / acr / token / none)"
             )));
         }
     };
@@ -419,11 +497,17 @@ fn forge_for(p: &Project, host: &str, path: Option<&str>) -> Option<(String, Str
 fn git_credential(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     if opt(input, "protocol").is_some_and(|x| x != "https") {
-        return Err(Error::denied("https 以外には資格情報を渡しません"));
+        return Err(Error::denied(
+            dm_core::text!("https 以外には資格情報を渡しません", "Credentials are only passed over https").get(),
+        ));
     }
     let host = req(input, "host")?;
-    let (forge_id, path) = forge_for(&p, host, opt(input, "path"))
-        .ok_or_else(|| Error::not_found(format!("{host} はこのプロジェクトのリモートではありません")))?;
+    let (forge_id, path) = forge_for(&p, host, opt(input, "path")).ok_or_else(|| {
+        Error::not_found(dm_core::tr!(
+            "{host} はこのプロジェクトのリモートではありません",
+            "{host} is not a remote of this project"
+        ))
+    })?;
     let f = &p.forges[&forge_id];
     let (username, password) = match method(f).as_str() {
         "entra" => ("dm".to_string(), entra_token(ctx, &p, &require_cloud(f, &forge_id)?, AZURE_DEVOPS_SCOPE)?),
@@ -443,7 +527,12 @@ fn git_credential(ctx: &Context, input: &Value) -> Result<Value> {
                 .unwrap_or_else(|| if f.kind == ForgeKind::Github { "x-access-token".into() } else { "dm".into() });
             (user, token_from_env(f, &forge_id)?)
         }
-        other => return Err(Error::invalid(format!("auth.method = {other:?} の資格情報は dm からは渡しません"))),
+        other => {
+            return Err(Error::invalid(dm_core::tr!(
+                "auth.method = {other:?} の資格情報は dm からは渡しません",
+                "dm does not pass credentials for auth.method = {other:?}"
+            )));
+        }
     };
     Ok(json!({ "forge": forge_id, "username": username, "password": password.expose() }))
 }

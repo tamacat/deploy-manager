@@ -56,7 +56,7 @@ pub fn diff(from: &Value, to: &Value) -> Vec<Value> {
                 Some(&b["line"]),
                 None,
                 "line_added",
-                "系列が増えました".into(),
+                dm_core::text!("系列が増えました", "Line added").get().into(),
                 Value::Null,
                 Value::Null,
             ));
@@ -71,7 +71,7 @@ pub fn diff(from: &Value, to: &Value) -> Vec<Value> {
                 Some(&a["line"]),
                 None,
                 "line_removed",
-                "系列が無くなりました".into(),
+                dm_core::text!("系列が無くなりました", "Line removed").get().into(),
                 Value::Null,
                 Value::Null,
             ));
@@ -96,7 +96,13 @@ fn diff_line(a: &Value, b: &Value, out: &mut Vec<Value>) {
     if ha != hb && !hb.is_empty() {
         push(
             "head",
-            format!("HEAD が {} → {}（{}）", short(ha), short(hb), str_of(&b["head"]["subject"])),
+            dm_core::tr!(
+                "HEAD が {} → {}（{}）",
+                "HEAD {} → {} ({})",
+                short(ha),
+                short(hb),
+                str_of(&b["head"]["subject"])
+            ),
             json!(ha),
             json!(hb),
         );
@@ -105,14 +111,19 @@ fn diff_line(a: &Value, b: &Value, out: &mut Vec<Value>) {
     if ta != tb && !tb.is_null() {
         push(
             "release",
-            format!("リリース {}（前回 {}）", str_of(tb), if ta.is_null() { "なし" } else { str_of(ta) }),
+            dm_core::tr!(
+                "リリース {}（前回 {}）",
+                "Release {} (previously {})",
+                str_of(tb),
+                if ta.is_null() { dm_core::text!("なし", "none").get() } else { str_of(ta) }
+            ),
             ta.clone(),
             tb.clone(),
         );
     }
     let (ca, cb) = (&a["ci"]["state"], &b["ci"]["state"]);
     if ca != cb && !ca.is_null() && !cb.is_null() {
-        push("ci", format!("CI が {} → {}", str_of(ca), str_of(cb)), ca.clone(), cb.clone());
+        push("ci", dm_core::tr!("CI が {} → {}", "CI {} → {}", str_of(ca), str_of(cb)), ca.clone(), cb.clone());
     }
 
     // PR
@@ -128,10 +139,20 @@ fn diff_line(a: &Value, b: &Value, out: &mut Vec<Value>) {
     // 前回が no_network などで PR を集めていない場合は比べない
     if a["pull_requests"].is_array() && b["pull_requests"].is_array() {
         for (id, title) in pb.iter().filter(|(id, _)| !pa.contains_key(*id)) {
-            push("pr_opened", format!("PR #{id} が開かれました（{title}）"), Value::Null, json!(id));
+            push(
+                "pr_opened",
+                dm_core::tr!("PR #{id} が開かれました（{title}）", "PR #{id} opened ({title})"),
+                Value::Null,
+                json!(id),
+            );
         }
         for (id, title) in pa.iter().filter(|(id, _)| !pb.contains_key(*id)) {
-            push("pr_closed", format!("PR #{id} が閉じられました（{title}）"), json!(id), Value::Null);
+            push(
+                "pr_closed",
+                dm_core::tr!("PR #{id} が閉じられました（{title}）", "PR #{id} closed ({title})"),
+                json!(id),
+                Value::Null,
+            );
         }
     }
 
@@ -149,7 +170,12 @@ fn diff_line(a: &Value, b: &Value, out: &mut Vec<Value>) {
         if let Some(va) = ua.get(name)
             && va != vb
         {
-            push("upstream", format!("上流 {name} が {} → {}", str_of(va), str_of(vb)), va.clone(), vb.clone());
+            push(
+                "upstream",
+                dm_core::tr!("上流 {name} が {} → {}", "Upstream {name} {} → {}", str_of(va), str_of(vb)),
+                va.clone(),
+                vb.clone(),
+            );
         }
     }
     // 上流で出た新しい版
@@ -168,7 +194,12 @@ fn diff_line(a: &Value, b: &Value, out: &mut Vec<Value>) {
         {
             push(
                 "upstream_release",
-                format!("上流 {name} の新しい版 {}（前回 {}）", str_of(vb), str_of(va)),
+                dm_core::tr!(
+                    "上流 {name} の新しい版 {}（前回 {}）",
+                    "New version {} of upstream {name} (previously {})",
+                    str_of(vb),
+                    str_of(va)
+                ),
                 va.clone(),
                 vb.clone(),
             );
@@ -190,7 +221,12 @@ fn diff_line(a: &Value, b: &Value, out: &mut Vec<Value>) {
             _ => (xa["version_tags"][0]["tag"].clone(), xb["version_tags"][0]["tag"].clone()),
         };
         if va != vb && !vb.is_null() {
-            push("artifact", format!("{id} の最新が {} → {}", str_of(&va), str_of(&vb)), va, vb);
+            push(
+                "artifact",
+                dm_core::tr!("{id} の最新が {} → {}", "Latest of {id} {} → {}", str_of(&va), str_of(&vb)),
+                va,
+                vb,
+            );
         }
         let moving = |x: &Value| -> BTreeMap<String, Value> {
             x["moving_tags"]
@@ -213,7 +249,7 @@ fn diff_line(a: &Value, b: &Value, out: &mut Vec<Value>) {
                 };
                 push(
                     "moving_tag",
-                    format!("{id}:{tag} が {} → {}", to(ma), to(mb)),
+                    dm_core::tr!("{id}:{tag} が {} → {}", "{id}:{tag} {} → {}", to(ma), to(mb)),
                     ma["digest"].clone(),
                     mb["digest"].clone(),
                 );
@@ -245,7 +281,7 @@ fn diff_repo(a: &Value, b: &Value, out: &mut Vec<Value>) {
             None,
             Some(&b["repo"]),
             "branches_added",
-            format!("ブランチが {} 本増えました: {}", added.len(), list(&added)),
+            dm_core::tr!("ブランチが {} 本増えました: {}", "{} branches added: {}", added.len(), list(&added)),
             Value::Null,
             json!(added),
         ));
@@ -256,7 +292,12 @@ fn diff_repo(a: &Value, b: &Value, out: &mut Vec<Value>) {
             None,
             Some(&b["repo"]),
             "branches_removed",
-            format!("ブランチが {} 本無くなりました: {}", removed.len(), list(&removed)),
+            dm_core::tr!(
+                "ブランチが {} 本無くなりました: {}",
+                "{} branches removed: {}",
+                removed.len(),
+                list(&removed)
+            ),
             json!(removed),
             Value::Null,
         ));
@@ -269,7 +310,7 @@ fn diff_repo(a: &Value, b: &Value, out: &mut Vec<Value>) {
             None,
             Some(&b["repo"]),
             "tags",
-            format!("タグが {ta} → {tb}"),
+            dm_core::tr!("タグが {ta} → {tb}", "Tags {ta} → {tb}"),
             json!(ta),
             json!(tb),
         ));

@@ -33,7 +33,7 @@ pub fn boolean(name: &'static str, description: &str) -> Prop {
 }
 
 pub fn project() -> Prop {
-    string("project", "プロジェクト ID", true)
+    string("project", dm_core::text!("プロジェクト ID", "Project ID").get(), true)
 }
 
 pub fn object(props: Vec<Prop>) -> Value {
@@ -63,43 +63,64 @@ fn type_name(v: &Value) -> &'static str {
 /// 入力をスキーマで検証する。
 pub fn validate(schema: &Value, input: &Value) -> Result<()> {
     let Some(obj) = input.as_object() else {
-        return Err(Error::invalid(format!("入力はオブジェクトにしてください（{}）", type_name(input))));
+        return Err(Error::invalid(dm_core::tr!(
+            "入力はオブジェクトにしてください（{}）",
+            "The input must be an object ({})",
+            type_name(input)
+        )));
     };
     let props = schema.get("properties").and_then(Value::as_object).cloned().unwrap_or_default();
     for req in schema.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
         if !obj.contains_key(req) {
-            return Err(Error::invalid(format!("{req} を指定してください")));
+            return Err(Error::invalid(dm_core::tr!("{req} を指定してください", "Specify {req}")));
         }
     }
     for (key, value) in obj {
         let Some(p) = props.get(key) else {
             if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
                 let known: Vec<&str> = props.keys().map(String::as_str).collect();
-                return Err(Error::invalid(format!("{key} は使えません（使える項目: {}）", known.join(", "))));
+                return Err(Error::invalid(dm_core::tr!(
+                    "{key} は使えません（使える項目: {}）",
+                    "{key} cannot be used (available fields: {})",
+                    known.join(", ")
+                )));
             }
             continue;
         };
         let want = p.get("type").and_then(Value::as_str).unwrap_or("string");
         let got = type_name(value);
         if want != got {
-            return Err(Error::invalid(format!("{key} は {want} で指定してください（{got} が渡されました）")));
+            return Err(Error::invalid(dm_core::tr!(
+                "{key} は {want} で指定してください（{got} が渡されました）",
+                "{key} must be a {want} ({got} was given)"
+            )));
         }
         if let Some(allowed) = p.get("enum").and_then(Value::as_array)
             && !allowed.contains(value)
         {
             let list: Vec<String> = allowed.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
-            return Err(Error::invalid(format!("{key} は {} のいずれかにしてください", list.join(" / "))));
+            return Err(Error::invalid(dm_core::tr!(
+                "{key} は {} のいずれかにしてください",
+                "{key} must be one of {}",
+                list.join(" / ")
+            )));
         }
         if let Some(n) = value.as_i64() {
             if let Some(min) = p.get("minimum").and_then(Value::as_i64)
                 && n < min
             {
-                return Err(Error::invalid(format!("{key} は {min} 以上にしてください")));
+                return Err(Error::invalid(dm_core::tr!(
+                    "{key} は {min} 以上にしてください",
+                    "{key} must be at least {min}"
+                )));
             }
             if let Some(max) = p.get("maximum").and_then(Value::as_i64)
                 && n > max
             {
-                return Err(Error::invalid(format!("{key} は {max} 以下にしてください")));
+                return Err(Error::invalid(dm_core::tr!(
+                    "{key} は {max} 以下にしてください",
+                    "{key} must be at most {max}"
+                )));
             }
         }
     }

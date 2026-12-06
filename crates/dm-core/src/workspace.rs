@@ -111,7 +111,12 @@ impl Workspace {
         let mut seen = std::collections::BTreeSet::new();
         for p in &def.projects {
             if !seen.insert(&p.id) {
-                return Err(Error::invalid(format!("{}: プロジェクト {} が重複しています", file.display(), p.id)));
+                return Err(Error::invalid(dm_core::tr!(
+                    "{}: プロジェクト {} が重複しています",
+                    "{}: project {} is duplicated",
+                    file.display(),
+                    p.id
+                )));
             }
         }
         Ok(Workspace { file, def, state_dir })
@@ -133,8 +138,9 @@ impl Workspace {
 
     pub fn entry(&self, project: &str) -> Result<&ProjectEntry> {
         self.def.projects.iter().find(|p| p.id == project).ok_or_else(|| {
-            Error::not_found(format!(
+            Error::not_found(dm_core::tr!(
                 "プロジェクト {project} はワークスペース（{}）に登録されていません",
+                "Project {project} is not registered in the workspace ({})",
                 self.file.display()
             ))
         })
@@ -145,8 +151,9 @@ impl Workspace {
         let entry = self.entry(project)?;
         let p = Project::load(&self.resolve(&entry.path))?;
         if p.id() != project {
-            return Err(Error::invalid(format!(
+            return Err(Error::invalid(dm_core::tr!(
                 "ワークスペースでは {project} として登録されていますが、project.toml の id は {} です",
+                "Registered as {project} in the workspace, but the id in project.toml is {}",
                 p.id()
             )));
         }

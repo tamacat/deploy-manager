@@ -5,6 +5,7 @@
   import Modal from '../components/Modal.svelte';
   import ProposeProgress from '../components/ProposeProgress.svelte';
   import Tabs from '../components/Tabs.svelte';
+  import { t, tmap } from '../lib/i18n.js';
   import { actor, severityLabel, shortDigest, stateLabel, stateTone, time } from '../lib/format.js';
   import {
     ciLabel,
@@ -55,7 +56,7 @@
   async function collect() {
     collecting = true;
     try {
-      await act(`${app}/${line} の収集`, 'inventory.collect', { system: app, line });
+      await act(t('{target} の収集', { target: `${app}/${line}` }), 'inventory.collect', { system: app, line });
     } catch {
       /* 通知済み */
     } finally {
@@ -74,7 +75,7 @@
   async function doPropose() {
     running = true;
     try {
-      opened(await act(`${app}/${line} の更新の提案`, 'change.propose', { system: app, line }, { inDialog: true }));
+      opened(await act(t('{target} の更新の提案', { target: `${app}/${line}` }), 'change.propose', { system: app, line }, { inDialog: true }));
     } finally {
       running = false;
     }
@@ -83,7 +84,7 @@
   async function adopt(pr) {
     adopting = pr;
     try {
-      opened(await act(`PR #${pr} の取り込み`, 'change.adopt', { system: app, line, pr }));
+      opened(await act(t('PR #{n} の取り込み', { n: pr }), 'change.adopt', { system: app, line, pr }));
     } catch {
       /* 通知済み */
     } finally {
@@ -91,7 +92,7 @@
     }
   }
 
-  const basisText = { release_tag: 'git のリリースタグ', label: 'イメージのラベル（revision）', time: 'イメージの作成日時', version: '版' };
+  const basisText = tmap({ release_tag: 'git のリリースタグ', label: 'イメージのラベル（revision）', time: 'イメージの作成日時', version: '版' });
   const linkFor = (link, id) => link?.artifacts?.find((a) => a.id === id);
 </script>
 
@@ -101,15 +102,15 @@
       {@const l = d.l}
       <header class="row spread wrap">
         <div class="row wrap">
-          <button class="ghost" onclick={() => go('inventory')} aria-label="状態に戻る">←</button>
+          <button class="ghost" onclick={() => go('inventory')} aria-label={t('状態に戻る')}>←</button>
           <h1>{app} / {line}</h1>
           <Badge tone={lineStatusTone[l.status]}>{lineStatusLabel[l.status] ?? l.status}</Badge>
           <span class="mono small muted">{l.repo}@{l.branch ?? '—'}</span>
         </div>
         <div class="row">
-          <span class="muted small">{time(d.inv.collected_at)} に収集</span>
-          <button disabled={collecting} onclick={collect}>{collecting ? '収集中…' : 'この系列を収集'}</button>
-          <button class="primary" onclick={() => (proposing = true)}>更新を提案</button>
+          <span class="muted small">{t('{time} に収集', { time: time(d.inv.collected_at) })}</span>
+          <button disabled={collecting} onclick={collect}>{collecting ? t('収集中…') : t('この系列を収集')}</button>
+          <button class="primary" onclick={() => (proposing = true)}>{t('更新を提案')}</button>
         </div>
       </header>
 
@@ -119,13 +120,13 @@
 
       <Tabs
         tabs={[
-          { id: 'overview', label: '概要' },
-          { id: 'artifacts', label: '成果物', count: l.artifacts?.length ?? 0 },
+          { id: 'overview', label: t('概要') },
+          { id: 'artifacts', label: t('成果物'), count: l.artifacts?.length ?? 0 },
           { id: 'prs', label: 'PR', count: l.pull_requests?.length ?? 0 },
-          { id: 'findings', label: '指摘', count: d.findings.length },
-          { id: 'scan', label: '依存の検出', count: d.scan?.findings?.length ?? 0 },
-          { id: 'crs', label: '変更', count: d.crs.length },
-          { id: 'changes', label: '前回からの変化', count: d.changes.length },
+          { id: 'findings', label: t('指摘'), count: d.findings.length },
+          { id: 'scan', label: t('依存の検出'), count: d.scan?.findings?.length ?? 0 },
+          { id: 'crs', label: t('変更'), count: d.crs.length },
+          { id: 'changes', label: t('前回からの変化'), count: d.changes.length },
         ]}
         bind:active={tab} />
 
@@ -136,25 +137,25 @@
             <div class="body">
               {#if l.head}
                 <dl class="props">
-                  <dt>コミット</dt><dd class="mono selectable">{l.head.commit}</dd>
-                  <dt>日時</dt><dd>{time(l.head.date)}</dd>
-                  <dt>件名</dt><dd class="selectable">{l.head.subject}</dd>
-                  {#if l.ci?.failed?.length}<dt>失敗した CI</dt><dd class="bad-text">{l.ci.failed.join(', ')}</dd>{/if}
-                  {#if l.ci?.pending?.length}<dt>実行中の CI</dt><dd>{l.ci.pending.join(', ')}</dd>{/if}
+                  <dt>{t('コミット')}</dt><dd class="mono selectable">{l.head.commit}</dd>
+                  <dt>{t('日時')}</dt><dd>{time(l.head.date)}</dd>
+                  <dt>{t('件名')}</dt><dd class="selectable">{l.head.subject}</dd>
+                  {#if l.ci?.failed?.length}<dt>{t('失敗した CI')}</dt><dd class="bad-text">{l.ci.failed.join(', ')}</dd>{/if}
+                  {#if l.ci?.pending?.length}<dt>{t('実行中の CI')}</dt><dd>{l.ci.pending.join(', ')}</dd>{/if}
                   {#each l.remotes ?? [] as r (r.remote)}
                     <dt>{r.remote}</dt>
                     <dd>
-                      {#if r.exists === false}<Badge tone="warn">ブランチなし</Badge>
-                      {:else if r.missing || r.extra}<Badge tone="warn">未反映 {r.missing} / 独自 {r.extra}</Badge> <span class="mono small">{r.commit?.slice(0, 10)}</span>
-                      {:else}<Badge tone="ok">同じ</Badge>{/if}
+                      {#if r.exists === false}<Badge tone="warn">{t('ブランチなし')}</Badge>
+                      {:else if r.missing || r.extra}<Badge tone="warn">{t('未反映 {missing} / 独自 {extra}', { missing: r.missing, extra: r.extra })}</Badge> <span class="mono small">{r.commit?.slice(0, 10)}</span>
+                      {:else}<Badge tone="ok">{t('同じ')}</Badge>{/if}
                     </dd>
                   {/each}
                   {#each l.upstream ?? [] as u (u.name)}
-                    <dt>上流 {u.name}</dt>
+                    <dt>{t('上流 {name}', { name: u.name })}</dt>
                     <dd>
                       <span class="mono">{u.value ?? ''}</span>{#if u.error}<span class="bad-text">{u.error}</span>{/if}
-                      {#if u.outdated}<Badge tone="warn">新しい版 {u.latest}</Badge>{:else if u.latest}<Badge tone="ok">最新</Badge>{/if}
-                      {#if u.track}<span class="small muted">（追う範囲 {u.track}）</span>{/if}
+                      {#if u.outdated}<Badge tone="warn">{t('新しい版 {version}', { version: u.latest })}</Badge>{:else if u.latest}<Badge tone="ok">{t('最新')}</Badge>{/if}
+                      {#if u.track}<span class="small muted">{t('（追う範囲 {range}）', { range: u.track })}</span>{/if}
                       {#if u.source_error}<div class="bad-text small selectable">{u.source_error}</div>{/if}
                     </dd>
                   {/each}
@@ -166,18 +167,18 @@
           </section>
 
           <section class="card">
-            <header><h2>リリース</h2>{#if l.release?.commits_since > 0}<Badge tone="warn">未リリース {l.release.commits_since}</Badge>{/if}</header>
+            <header><h2>{t('リリース')}</h2>{#if l.release?.commits_since > 0}<Badge tone="warn">{t('未リリース {n}', { n: l.release.commits_since })}</Badge>{/if}</header>
             <div class="body stack">
               {#if l.release}
                 <dl class="props">
-                  <dt>タグ</dt><dd class="mono selectable">{l.release.tag}</dd>
-                  <dt>版</dt><dd class="mono">{l.release.version}</dd>
-                  <dt>コミット</dt><dd class="mono selectable">{l.release.commit}</dd>
-                  <dt>日時</dt><dd>{time(l.release.date)}</dd>
+                  <dt>{t('タグ')}</dt><dd class="mono selectable">{l.release.tag}</dd>
+                  <dt>{t('版')}</dt><dd class="mono">{l.release.version}</dd>
+                  <dt>{t('コミット')}</dt><dd class="mono selectable">{l.release.commit}</dd>
+                  <dt>{t('日時')}</dt><dd>{time(l.release.date)}</dd>
                 </dl>
                 {#if l.release.unreleased?.length}
                   <div>
-                    <h3>リリース後のコミット</h3>
+                    <h3>{t('リリース後のコミット')}</h3>
                     <ul class="commits">
                       {#each l.release.unreleased as c (c.commit)}
                         <li><span class="mono small">{c.commit.slice(0, 8)}</span> <span class="muted small">{day(c.date)}</span> {c.subject}</li>
@@ -186,13 +187,13 @@
                   </div>
                 {/if}
               {:else if 'release' in l}
-                <div class="muted">リリースのタグ（release_tag と versions に合うもの）がありません</div>
+                <div class="muted">{t('リリースのタグ（release_tag と versions に合うもの）がありません')}</div>
               {:else}
-                <div class="muted small">この系列は release_tag を持たず、ブランチから成果物を作ります。成果物とコミットはラベルか作成日時で紐づけます。</div>
+                <div class="muted small">{t('この系列は release_tag を持たず、ブランチから成果物を作ります。成果物とコミットはラベルか作成日時で紐づけます。')}</div>
               {/if}
               {#if l.releases?.length > 1}
                 <div>
-                  <h3>これまでのリリース</h3>
+                  <h3>{t('これまでのリリース')}</h3>
                   <table class="compact">
                     <tbody>
                       {#each l.releases as r (r.tag)}
@@ -213,50 +214,50 @@
             <header>
               <div class="row wrap">
                 <h2>{a.id}</h2>
-                <Badge tone="muted">{a.kind === 'maven' ? 'Maven' : 'イメージ'}</Badge>
+                <Badge tone="muted">{a.kind === 'maven' ? 'Maven' : t('イメージ')}</Badge>
                 <span class="mono small muted selectable">{a.coordinates ?? `${a.registry}/${a.repository}`}</span>
               </div>
-              {#if lk?.basis}<span class="small muted">紐づけ: {basisText[lk.basis] ?? lk.basis}</span>{/if}
+              {#if lk?.basis}<span class="small muted">{t('紐づけ: {basis}', { basis: basisText[lk.basis] ?? lk.basis })}</span>{/if}
             </header>
             <div class="body stack">
               {#each fs as f, n (n)}<div><Badge tone={severityTone[f.severity]}>{severityText[f.severity]}</Badge> {f.message}</div>{/each}
               {#if a.note === 'no_network'}
-                <div class="muted">ネットワークに問い合わせずに収集したため、成果物は読み取っていません</div>
+                <div class="muted">{t('ネットワークに問い合わせずに収集したため、成果物は読み取っていません')}</div>
               {:else if a.errors?.length}
                 {#each a.errors as e, n (n)}<div class="bad-text selectable">{e}</div>{/each}
               {:else if a.kind === 'maven'}
                 <dl class="props">
-                  <dt>最新</dt><dd class="mono">{a.latest ?? '—'}</dd>
-                  {#if l.release}<dt>リリース {l.release.version}</dt><dd>{#if a.has_release}<Badge tone="ok">配置済み</Badge>{:else}<Badge tone="bad">無い</Badge>{/if}</dd>{/if}
-                  <dt>metadata の release</dt><dd class="mono">{a.metadata_release ?? '—'}</dd>
-                  <dt>更新</dt><dd class="mono small">{a.last_updated ?? '—'}</dd>
-                  <dt>系列の版（{a.versions_total}）</dt><dd class="mono small">{a.versions?.join(', ')}</dd>
+                  <dt>{t('最新')}</dt><dd class="mono">{a.latest ?? '—'}</dd>
+                  {#if l.release}<dt>{t('リリース {version}', { version: l.release.version })}</dt><dd>{#if a.has_release}<Badge tone="ok">{t('配置済み')}</Badge>{:else}<Badge tone="bad">{t('無い')}</Badge>{/if}</dd>{/if}
+                  <dt>{t('metadata の release')}</dt><dd class="mono">{a.metadata_release ?? '—'}</dd>
+                  <dt>{t('更新')}</dt><dd class="mono small">{a.last_updated ?? '—'}</dd>
+                  <dt>{t('系列の版（{n}）', { n: a.versions_total })}</dt><dd class="mono small">{a.versions?.join(', ')}</dd>
                 </dl>
               {:else}
                 <dl class="props">
                   {#if a.current}
-                    <dt>期待するタグ</dt>
+                    <dt>{t('期待するタグ')}</dt>
                     <dd>
                       <span class="mono small">{Object.entries(a.current.expected).map(([k, v]) => `${k}=${v}`).join(', ')}</span> →
-                      {#if a.current.tag}<span class="mono">{a.current.tag}</span> <span class="mono small muted">{shortDigest(lk?.digest)}</span>{:else}<Badge tone="bad">無い</Badge>{/if}
+                      {#if a.current.tag}<span class="mono">{a.current.tag}</span> <span class="mono small muted">{shortDigest(lk?.digest)}</span>{:else}<Badge tone="bad">{t('無い')}</Badge>{/if}
                     </dd>
                   {/if}
                   {#if a.latest}
-                    <dt>最新のイメージ</dt>
+                    <dt>{t('最新のイメージ')}</dt>
                     <dd><span class="mono">{a.latest.tag}</span> <span class="muted small">{time(a.latest.created)}</span>
-                      {#if lk?.at_head === false}<Badge tone="warn">HEAD より前</Badge>{:else if lk?.at_head}<Badge tone="ok">HEAD 以降</Badge>{/if}</dd>
-                    <dt>ラベル</dt>
+                      {#if lk?.at_head === false}<Badge tone="warn">{t('HEAD より前')}</Badge>{:else if lk?.at_head}<Badge tone="ok">{t('HEAD 以降')}</Badge>{/if}</dd>
+                    <dt>{t('ラベル')}</dt>
                     <dd class="mono small selectable">
-                      {#each Object.entries(a.latest.labels ?? {}) as [k, v] (k)}<div>{k}={v}</div>{:else}<span class="muted">なし</span>{/each}
+                      {#each Object.entries(a.latest.labels ?? {}) as [k, v] (k)}<div>{k}={v}</div>{:else}<span class="muted">{t('なし')}</span>{/each}
                     </dd>
                   {/if}
-                  <dt>タグ</dt><dd>{a.tags_total} 件（版のタグ {a.version_tags_total}）</dd>
+                  <dt>{t('タグ')}</dt><dd>{t('{n} 件（版のタグ {v}）', { n: a.tags_total, v: a.version_tags_total })}</dd>
                 </dl>
                 {#if a.moving_tags?.length}
                   <div>
-                    <h3>動くタグ</h3>
+                    <h3>{t('動くタグ')}</h3>
                     <table class="compact">
-                      <thead><tr><th>タグ</th><th>digest</th><th>指している版のタグ</th></tr></thead>
+                      <thead><tr><th>{t('タグ')}</th><th>digest</th><th>{t('指している版のタグ')}</th></tr></thead>
                       <tbody>
                         {#each a.moving_tags as m (m.tag)}
                           {@const stale = a.version_tags?.[0] && m.exists && !m.points_to?.includes(a.version_tags[0].tag)}
@@ -264,9 +265,9 @@
                             <td class="mono">{m.tag}</td>
                             <td class="mono small">{m.exists ? shortDigest(m.digest) : '—'}</td>
                             <td>
-                              {#if !m.exists}<Badge tone="warn">タグが無い</Badge>
-                              {:else if m.points_to?.length}<span class="mono small">{m.points_to.join(', ')}</span>{#if stale} <Badge tone="warn">最新ではない</Badge>{/if}
-                              {:else}<Badge tone="warn">新しい版のタグに無い</Badge>{/if}
+                              {#if !m.exists}<Badge tone="warn">{t('タグが無い')}</Badge>
+                              {:else if m.points_to?.length}<span class="mono small">{m.points_to.join(', ')}</span>{#if stale} <Badge tone="warn">{t('最新ではない')}</Badge>{/if}
+                              {:else}<Badge tone="warn">{t('新しい版のタグに無い')}</Badge>{/if}
                             </td>
                           </tr>
                         {/each}
@@ -276,9 +277,9 @@
                 {/if}
                 {#if a.version_tags?.length}
                   <div>
-                    <h3>新しい版のタグ</h3>
+                    <h3>{t('新しい版のタグ')}</h3>
                     <table class="compact">
-                      <thead><tr><th>タグ</th><th>置き換え</th><th>digest</th></tr></thead>
+                      <thead><tr><th>{t('タグ')}</th><th>{t('置き換え')}</th><th>digest</th></tr></thead>
                       <tbody>
                         {#each a.version_tags as t (t.tag)}
                           <tr>
@@ -295,20 +296,20 @@
             </div>
           </section>
         {:else}
-          <div class="card"><div class="empty">この系列には成果物の定義がありません</div></div>
+          <div class="card"><div class="empty">{t('この系列には成果物の定義がありません')}</div></div>
         {/each}
       {:else if tab === 'prs'}
         <section class="card">
           <div class="flush">
             {#if l.pull_requests?.length}
               <table>
-                <thead><tr><th>#</th><th>題名</th><th>作成者</th><th>ブランチ</th><th>CI</th><th>更新</th><th></th></tr></thead>
+                <thead><tr><th>#</th><th>{t('題名')}</th><th>{t('作成者')}</th><th>{t('ブランチ')}</th><th>CI</th><th>{t('更新')}</th><th></th></tr></thead>
                 <tbody>
                   {#each l.pull_requests as p (p.id)}
                     <tr>
                       <td class="mono">{p.id}</td>
-                      <td>{p.title} {#if p.bot}<Badge tone="accent">ボット</Badge>{/if}{#if p.draft}<Badge>下書き</Badge>{/if}
-                        <div class="mono small muted selectable" title="外部のページは開きません">{p.url}</div></td>
+                      <td>{p.title} {#if p.bot}<Badge tone="accent">{t('ボット')}</Badge>{/if}{#if p.draft}<Badge>{t('下書き')}</Badge>{/if}
+                        <div class="mono small muted selectable" title={t('外部のページは開きません')}>{p.url}</div></td>
                       <td class="small">{p.author ?? '—'}</td>
                       <td class="mono small">{p.source_branch} → {p.target_branch}</td>
                       <td>{#if p.ci}<Badge tone={ciTone[p.ci.state]} title={p.ci.failed?.join(', ')}>{ciLabel[p.ci.state] ?? p.ci.state}</Badge>{:else}—{/if}</td>
@@ -317,8 +318,8 @@
                         {#if d.adopted.has(p.id)}
                           <button class="ghost" onclick={() => go('change', { app, change: d.adopted.get(p.id) })}>{d.adopted.get(p.id)}</button>
                         {:else}
-                          <button disabled={adopting != null} title="PR の head を取得して ChangeRequest にします（GitHub には書き込みません）" onclick={() => adopt(p.id)}>
-                            {adopting === p.id ? '取り込み中…' : '取り込む'}
+                          <button disabled={adopting != null} title={t('PR の head を取得して ChangeRequest にします（GitHub には書き込みません）')} onclick={() => adopt(p.id)}>
+                            {adopting === p.id ? t('取り込み中…') : t('取り込む')}
                           </button>
                         {/if}
                       </td>
@@ -327,7 +328,7 @@
                 </tbody>
               </table>
             {:else}
-              <div class="empty">{'pull_requests' in l ? 'この系列への開いている PR はありません' : 'PR は読み取っていません'}</div>
+              <div class="empty">{'pull_requests' in l ? t('この系列への開いている PR はありません') : t('PR は読み取っていません')}</div>
             {/if}
           </div>
         </section>
@@ -343,25 +344,25 @@
                 </tbody>
               </table>
             {:else}
-              <div class="empty">指摘はありません</div>
+              <div class="empty">{t('指摘はありません')}</div>
             {/if}
           </div>
         </section>
       {:else if tab === 'scan'}
         <section class="card">
           <header>
-            <h2>依存の検出（スキャン）</h2>
-            <span class="muted small">系列のブランチ {l.branch ?? ''} の依存の脆弱性・更新候補{#if d.scan?.scanned?.[0]?.scanned_at} · {time(d.scan.scanned[0].scanned_at)}{/if}</span>
-            <button class="small" onclick={() => go('findings', { system: app, line })}>Finding の画面で見る</button>
+            <h2>{t('依存の検出（スキャン）')}</h2>
+            <span class="muted small">{t('系列のブランチ {branch} の依存の脆弱性・更新候補', { branch: l.branch ?? '' })}{#if d.scan?.scanned?.[0]?.scanned_at} · {time(d.scan.scanned[0].scanned_at)}{/if}</span>
+            <button class="small" onclick={() => go('findings', { system: app, line })}>{t('Finding の画面で見る')}</button>
           </header>
           <div class="flush">
             {#if !d.scan}
-              <div class="empty">読めませんでした</div>
+              <div class="empty">{t('読めませんでした')}</div>
             {:else if d.scan.not_scanned?.length}
-              <div class="empty">まだスキャンしていません（スキャンの画面で、このシステムをスキャンします）</div>
+              <div class="empty">{t('まだスキャンしていません（スキャンの画面で、このシステムをスキャンします）')}</div>
             {:else if d.scan.findings.length}
               <table>
-                <thead><tr><th>深刻度</th><th>コンポーネント</th><th>現在 → 修正</th><th>内容</th></tr></thead>
+                <thead><tr><th>{t('深刻度')}</th><th>{t('コンポーネント')}</th><th>{t('現在 → 修正')}</th><th>{t('内容')}</th></tr></thead>
                 <tbody>
                   {#each d.scan.findings as f (f.id)}
                     <tr>
@@ -374,7 +375,7 @@
                 </tbody>
               </table>
             {:else}
-              <div class="empty">この系列のブランチには検出事項がありません（系列ごとのスキャンより前の結果なら、もう一度スキャンします）</div>
+              <div class="empty">{t('この系列のブランチには検出事項がありません（系列ごとのスキャンより前の結果なら、もう一度スキャンします）')}</div>
             {/if}
           </div>
         </section>
@@ -383,7 +384,7 @@
           <div class="flush">
             {#if d.crs.length}
               <table>
-                <thead><tr><th>ChangeRequest</th><th>題名</th><th>状態</th><th>反映済みの環境</th><th>提案者</th><th>作成</th></tr></thead>
+                <thead><tr><th>ChangeRequest</th><th>{t('題名')}</th><th>{t('状態')}</th><th>{t('反映済みの環境')}</th><th>{t('提案者')}</th><th>{t('作成')}</th></tr></thead>
                 <tbody>
                   {#each d.crs as c (c.change)}
                     <tr class="clickable" onclick={() => go('change', { app, change: c.change })}>
@@ -398,19 +399,19 @@
                 </tbody>
               </table>
             {:else}
-              <div class="empty">この系列の ChangeRequest はありません</div>
+              <div class="empty">{t('この系列の ChangeRequest はありません')}</div>
             {/if}
           </div>
         </section>
       {:else if tab === 'changes'}
         <section class="card">
           <header>
-            <h2>前回からの変化</h2>
+            <h2>{t('前回からの変化')}</h2>
             {#if d.diff}<span class="small muted">{time(d.diff.from.collected_at)} → {time(d.diff.to.collected_at)}</span>{/if}
           </header>
           <div class="flush">
             {#if !d.diff}
-              <div class="empty">比べるスナップショットがまだありません（2 回以上集めると出ます）</div>
+              <div class="empty">{t('比べるスナップショットがまだありません（2 回以上集めると出ます）')}</div>
             {:else if d.changes.length}
               <table>
                 <tbody>
@@ -420,7 +421,7 @@
                 </tbody>
               </table>
             {:else}
-              <div class="empty">前回から変化はありません</div>
+              <div class="empty">{t('前回から変化はありません')}</div>
             {/if}
           </div>
         </section>
@@ -431,29 +432,28 @@
 
 <Modal
   bind:open={proposing}
-  title={`${app} / ${line} の更新を提案する`}
-  confirmLabel="提案する"
+  title={t('{target} の更新を提案する', { target: `${app} / ${line}` })}
+  confirmLabel={t('提案する')}
   canConfirm={!!(cfg?.updater && cfg?.build_jdk)}
   onconfirm={doPropose}>
   <p class="muted small" style="margin:0">
-    系列のブランチを別の場所に clone し、更新ツールを実行します。候補ごとにビルドとテストを行い、
-    通った更新だけをコミットします。数分かかることがあります。元の作業コピーとリモートには書き込みません。
+    {t('系列のブランチを別の場所に clone し、更新ツールを実行します。候補ごとにビルドとテストを行い、通った更新だけをコミットします。数分かかることがあります。元の作業コピーとリモートには書き込みません。')}
   </p>
   {#if !cfg}
-    <div class="small muted">系列の設定を読んでいます…</div>
+    <div class="small muted">{t('系列の設定を読んでいます…')}</div>
   {:else if cfg.error}
     <div class="small bad-text">{cfg.error}</div>
   {:else}
     <dl class="kv small">
-      <dt>元のブランチ</dt><dd class="mono">{cfg.repo}@{cfg.branch ?? '（既定のブランチ）'}</dd>
-      <dt>更新アダプタ</dt><dd>{cfg.updater ?? '—'}</dd>
-      <dt>ビルドの JDK</dt><dd>{cfg.build_jdk ?? '—'}{#if cfg.build_jdk && !cfg.jdk}<span class="muted">（ソースの設定）</span>{/if}</dd>
+      <dt>{t('元のブランチ')}</dt><dd class="mono">{cfg.repo}@{cfg.branch ?? t('（既定のブランチ）')}</dd>
+      <dt>{t('更新アダプタ')}</dt><dd>{cfg.updater ?? '—'}</dd>
+      <dt>{t('ビルドの JDK')}</dt><dd>{cfg.build_jdk ?? '—'}{#if cfg.build_jdk && !cfg.jdk}<span class="muted">{t('（ソースの設定）')}</span>{/if}</dd>
     </dl>
     {#if !cfg.updater}
-      <div class="small bad-text">更新アダプタがありません。構成の画面で、ソース {cfg.repo} の「更新アダプタ」を Maven にしてください</div>
+      <div class="small bad-text">{t('更新アダプタがありません。構成の画面で、ソース {repo} の「更新アダプタ」を Maven にしてください', { repo: cfg.repo })}</div>
     {:else if !cfg.build_jdk}
-      <div class="small bad-text">ビルドに使う JDK が決まっていません。構成の画面で系列 {line} を編集し、「ビルドに使う JDK」にメジャー版（例: 21）を入れてください</div>
-      <div><button class="small" onclick={() => ((proposing = false), go('structure', { system: app }))}>構成の画面を開く</button></div>
+      <div class="small bad-text">{t('ビルドに使う JDK が決まっていません。構成の画面で系列 {line} を編集し、「ビルドに使う JDK」にメジャー版（例: 21）を入れてください', { line })}</div>
+      <div><button class="small" onclick={() => ((proposing = false), go('structure', { system: app }))}>{t('構成の画面を開く')}</button></div>
     {/if}
   {/if}
   <ProposeProgress active={running} system={app} {line} />

@@ -32,7 +32,11 @@ pub struct KeyPath {
 
 impl KeyPath {
     pub fn display(&self) -> String {
-        if self.key.is_empty() { format!("{}（内容）", self.file) } else { format!("{}:{}", self.file, self.key) }
+        if self.key.is_empty() {
+            dm_core::tr!("{}（内容）", "{} (content)", self.file)
+        } else {
+            format!("{}:{}", self.file, self.key)
+        }
     }
 }
 
@@ -75,7 +79,8 @@ fn load_dir(dir: &Path, origin: &'static str, out: &mut ConfigSet) -> Result<()>
         let map = match parse::parse(format, &text) {
             Ok(m) => m,
             Err(e) => {
-                out.warnings.push(format!("{rel}: {e}（テキストとして比較します）"));
+                out.warnings
+                    .push(dm_core::tr!("{rel}: {e}（テキストとして比較します）", "{rel}: {e} (compared as text)"));
                 format = Format::Text;
                 parse::parse(Format::Text, &text).unwrap_or_default()
             }
@@ -116,7 +121,11 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
 /// システムの環境の設定を作る（base + overlay）。
 pub fn resolve(app: &App, env: &str) -> Result<ConfigSet> {
     if !app.envs.iter().any(|e| e == env) {
-        return Err(Error::not_found(format!("システム {} に環境 {env} はありません", app.id)));
+        return Err(Error::not_found(dm_core::tr!(
+            "システム {} に環境 {env} はありません",
+            "System {} has no environment {env}",
+            app.id
+        )));
     }
     let mut set = ConfigSet::default();
     load_dir(&app.config_base_dir(), "base", &mut set)?;
@@ -191,7 +200,7 @@ pub fn display_value(kp: &KeyPath, value: &str, class: KeyClass) -> String {
     if kp.key.is_empty() {
         let lines = value.lines().count();
         let hash = dm_core::id::sha256_hex(value.as_bytes());
-        return format!("sha256:{}（{lines} 行）", &hash[..12]);
+        return dm_core::tr!("sha256:{}（{lines} 行）", "sha256:{} ({lines} lines)", &hash[..12]);
     }
     value.to_string()
 }
@@ -339,8 +348,9 @@ pub fn check(app: &App) -> Result<Vec<CheckIssue>> {
                         rule: "plain_secret",
                         file: kp.file.clone(),
                         key: kp.key.clone(),
-                        message: format!(
+                        message: dm_core::tr!(
                             "{env}: シークレットが参照ではなく値で書かれています（{} などの参照にしてください）",
+                            "{env}: a secret is written as a value, not a reference (use a reference such as {})",
                             SECRET_REF_SCHEMES[0]
                         ),
                         values: BTreeMap::from([(env.clone(), MASK.to_string())]),
@@ -360,10 +370,20 @@ pub fn check(app: &App) -> Result<Vec<CheckIssue>> {
                     rule: "must_equal",
                     file: kp.file.clone(),
                     key: kp.key.clone(),
-                    message: format!("{} で値が一致していません", attr.must_equal.join(" / ")),
+                    message: dm_core::tr!(
+                        "{} で値が一致していません",
+                        "Values do not match in {}",
+                        attr.must_equal.join(" / ")
+                    ),
                     values: values
                         .into_iter()
-                        .map(|(e, v)| (e, v.map(|v| display_value(kp, v, class)).unwrap_or_else(|| "（なし）".into())))
+                        .map(|(e, v)| {
+                            (
+                                e,
+                                v.map(|v| display_value(kp, v, class))
+                                    .unwrap_or_else(|| dm_core::text!("（なし）", "(none)").get().into()),
+                            )
+                        })
                         .collect(),
                 });
             }

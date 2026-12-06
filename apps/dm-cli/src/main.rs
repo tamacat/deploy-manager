@@ -26,23 +26,29 @@ struct Global {
 
 fn usage() -> String {
     let mut s = String::from(
-        "Usage: dm [options] <noun> <verb> [--<name> <value> ...]\n\n\
+        dm_core::text!("Usage: dm [options] <noun> <verb> [--<name> <value> ...]\n\n\
          Options:\n  \
            -w, --workspace <file>   workspace.toml（既定: DM_WORKSPACE または OS の設定ディレクトリ）\n  \
            -p, --project <id>       対象のプロジェクト\n  \
            --json                   結果を JSON で出す\n  \
            --actor <human|ci|agent> 監査ログに記録する操作主体の種別（既定: DM_ACTOR または human。ID は DM_ACTOR_ID またはログオン名）\n  \
            -h, --help               ヘルプ（操作の後ろに付けると、その操作の入力）\n  \
-           -V, --version            版を表示\n\nCommands:\n",
+           -V, --version            版を表示\n\nCommands:\n", "Usage: dm [options] <noun> <verb> [--<name> <value> ...]\n\nOptions:\n  -w, --workspace <file>   workspace.toml (default: DM_WORKSPACE or the OS config directory)\n  -p, --project <id>       target project\n  --json                   output results as JSON\n  --actor <human|ci|agent> kind of actor recorded in the audit log (default: DM_ACTOR or human; the ID is DM_ACTOR_ID or the logon name)\n  -h, --help               help (after an operation, shows its input)\n  -V, --version            show the version\n\nCommands:\n").get(),
     );
     let ops = dm_ops::registry();
     let width = ops.iter().map(|o| o.name.len()).max().unwrap_or(0) + 2;
     for op in &ops {
         let cmd = op.name.replace('.', " ");
-        let flag = if op.ai { "" } else { "（人のみ）" };
+        let flag = if op.ai { "" } else { dm_core::text!("（人のみ）", " (humans only)").get() };
         s.push_str(&format!("  {cmd:<width$} {}{flag}\n", op.summary));
     }
-    s.push_str("\nExit codes: 0 成功、1 失敗、2 使い方の誤り\n");
+    s.push_str(
+        dm_core::text!(
+            "\nExit codes: 0 成功、1 失敗、2 使い方の誤り\n",
+            "\nExit codes: 0 success, 1 failure, 2 usage error\n"
+        )
+        .get(),
+    );
     s
 }
 
@@ -53,7 +59,7 @@ fn op_help(op: &Op) -> String {
     let mut s = format!("dm {} — {}\n\n", op.name.replace('.', " "), op.summary);
     let props = schema["properties"].as_object().cloned().unwrap_or_default();
     if props.is_empty() {
-        s.push_str("入力はありません\n");
+        s.push_str(dm_core::text!("入力はありません\n", "No input\n").get());
     }
     for (name, p) in props {
         let flag =
@@ -67,11 +73,18 @@ fn op_help(op: &Op) -> String {
                 None => " <value>".into(),
             },
         };
-        let req = if required.contains(&name.as_str()) { "（必須）" } else { "" };
+        let req =
+            if required.contains(&name.as_str()) { dm_core::text!("（必須）", " (required)").get() } else { "" };
         s.push_str(&format!("  {flag}{arg}\n      {}{req}\n", p["description"].as_str().unwrap_or("")));
     }
     if !op.ai {
-        s.push_str("\nこの操作は AI（MCP）には公開していません。\n");
+        s.push_str(
+            dm_core::text!(
+                "\nこの操作は AI（MCP）には公開していません。\n",
+                "\nThis operation is not exposed to AI (MCP).\n"
+            )
+            .get(),
+        );
     }
     s
 }
@@ -107,7 +120,12 @@ fn parse(args: Vec<String>) -> Result<Parsed, String> {
             Some((n, v)) if n.starts_with("--") => (n.to_string(), Some(v.to_string())),
             _ => (arg.clone(), None),
         };
-        let mut value = |n: &str| inline.clone().or_else(|| it.next()).ok_or_else(|| format!("{n} には値が必要です"));
+        let mut value = |n: &str| {
+            inline
+                .clone()
+                .or_else(|| it.next())
+                .ok_or_else(|| dm_core::tr!("{n} には値が必要です", "{n} requires a value"))
+        };
         match name.as_str() {
             "-h" | "--help" => help = true,
             "-V" | "--version" => return Ok(Parsed::Version),
@@ -116,8 +134,10 @@ fn parse(args: Vec<String>) -> Result<Parsed, String> {
             "--json" => global.json = true,
             "--actor" => {
                 let v = value(&name)?;
-                global.actor =
-                    ActorKind::parse(&v).ok_or(format!("--actor は human / ci / agent のいずれかです: {v}"))?;
+                global.actor = ActorKind::parse(&v).ok_or(dm_core::tr!(
+                    "--actor は human / ci / agent のいずれかです: {v}",
+                    "--actor must be one of human / ci / agent: {v}"
+                ))?;
             }
             _ if words.len() < 2 && !arg.starts_with('-') => words.push(arg),
             _ => {
@@ -144,10 +164,16 @@ fn parse(args: Vec<String>) -> Result<Parsed, String> {
         return Ok(Parsed::Help(usage()));
     }
     if words.len() < 2 {
-        return Err(format!("{} の後に操作を指定してください（dm --help で一覧）", words[0]));
+        return Err(dm_core::tr!(
+            "{} の後に操作を指定してください（dm --help で一覧）",
+            "Specify an operation after {} (see dm --help)",
+            words[0]
+        ));
     }
     let name = format!("{}.{}", words[0], words[1]);
-    let op = dm_ops::find(&name).ok_or_else(|| format!("操作 {name} はありません（dm --help で一覧）"))?;
+    let op = dm_ops::find(&name).ok_or_else(|| {
+        dm_core::tr!("操作 {name} はありません（dm --help で一覧）", "There is no operation {name} (see dm --help)")
+    })?;
     if help {
         return Ok(Parsed::Help(op_help(&op)));
     }
@@ -169,7 +195,10 @@ fn op_input(op: &Op, rest: &[String], project: Option<&str>) -> Result<Value, St
     while i < rest.len() {
         let arg = &rest[i];
         let Some(flag) = arg.strip_prefix("--") else {
-            return Err(format!("{arg} は使えません（--<name> <value> の形で指定してください）"));
+            return Err(dm_core::tr!(
+                "{arg} は使えません（--<name> <value> の形で指定してください）",
+                "{arg} cannot be used (use the form --<name> <value>)"
+            ));
         };
         let (flag, inline) = match flag.split_once('=') {
             Some((f, v)) => (f, Some(v.to_string())),
@@ -178,7 +207,12 @@ fn op_input(op: &Op, rest: &[String], project: Option<&str>) -> Result<Value, St
         let key = flag.replace('-', "_");
         let Some(p) = props.get(&key) else {
             let known: Vec<String> = props.keys().map(|k| format!("--{}", k.replace('_', "-"))).collect();
-            return Err(format!("--{flag} は {} では使えません（使える引数: {}）", op.name, known.join(" ")));
+            return Err(dm_core::tr!(
+                "--{flag} は {} では使えません（使える引数: {}）",
+                "--{flag} cannot be used with {} (available arguments: {})",
+                op.name,
+                known.join(" ")
+            ));
         };
         let ty = p["type"].as_str().unwrap_or("string");
         let value = if ty == "boolean" && inline.is_none() {
@@ -188,13 +222,15 @@ fn op_input(op: &Op, rest: &[String], project: Option<&str>) -> Result<Value, St
                 Some(v) => v,
                 None => {
                     i += 1;
-                    rest.get(i).cloned().ok_or_else(|| format!("--{flag} には値が必要です"))?
+                    rest.get(i)
+                        .cloned()
+                        .ok_or_else(|| dm_core::tr!("--{flag} には値が必要です", "--{flag} requires a value"))?
                 }
             };
             match ty {
-                "integer" => {
-                    Value::from(raw.parse::<i64>().map_err(|_| format!("--{flag} は整数で指定してください: {raw}"))?)
-                }
+                "integer" => Value::from(raw.parse::<i64>().map_err(|_| {
+                    dm_core::tr!("--{flag} は整数で指定してください: {raw}", "--{flag} must be an integer: {raw}")
+                })?),
                 "boolean" => Value::Bool(matches!(raw.as_str(), "true" | "1" | "yes")),
                 _ => Value::String(raw),
             }
@@ -213,6 +249,7 @@ fn actor_id() -> String {
 }
 
 fn main() -> ExitCode {
+    dm_core::i18n::init_from_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (global, op, input) = match parse(args) {
         Ok(Parsed::Help(text)) => {

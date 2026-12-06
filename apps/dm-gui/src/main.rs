@@ -10,6 +10,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use dm_core::audit::{Actor, ActorKind};
+use dm_core::i18n::{Language, set_language};
 use dm_core::workspace::Workspace;
 use dm_ops::{Access, Channel, Context};
 use serde::Serialize;
@@ -69,10 +70,15 @@ fn op_list() -> Vec<OpInfo> {
 
 fn run_op(gui: &Gui, name: &str, input: &Value) -> Result<Value, ErrorOut> {
     if HIDDEN.contains(&name) {
-        return Err(ErrorOut { kind: "denied".into(), message: format!("{name} は GUI からは使えません") });
+        return Err(ErrorOut {
+            kind: "denied".into(),
+            message: dm_core::tr!("{name} は GUI からは使えません", "{name} cannot be used from the GUI"),
+        });
     }
-    let op = dm_ops::find(name)
-        .ok_or_else(|| ErrorOut { kind: "not_found".into(), message: format!("操作 {name} はありません") })?;
+    let op = dm_ops::find(name).ok_or_else(|| ErrorOut {
+        kind: "not_found".into(),
+        message: dm_core::tr!("操作 {name} はありません", "There is no operation {name}"),
+    })?;
     let _guard = match op.access {
         Access::Read => None,
         _ => Some(gui.write_lock.lock().unwrap_or_else(|e| e.into_inner())),
@@ -83,8 +89,15 @@ fn run_op(gui: &Gui, name: &str, input: &Value) -> Result<Value, ErrorOut> {
     Ok(dm_ops::execute(&ctx, name, input)?)
 }
 
+/// 画面の表示言語（`ja` / `en`）。操作の説明・エラー・結果の文をこの言語で作る。
+/// 画面は 1 人で使うため、プロセスの言語として持つ（操作の中で別スレッドを使っても同じ言語になる）
+fn set_lang(code: Option<&str>) {
+    set_language(code.map(Language::parse).unwrap_or(Language::Japanese));
+}
+
 #[tauri::command]
-fn ops() -> Vec<OpInfo> {
+fn ops(lang: Option<String>) -> Vec<OpInfo> {
+    set_lang(lang.as_deref());
     op_list()
 }
 
@@ -99,10 +112,19 @@ fn session(gui: State<'_, Arc<Gui>>) -> Value {
 
 /// 操作を実行する。時間のかかる操作（スキャン・提案・push・サインイン）で画面を止めないよう、別スレッドで動かす
 #[tauri::command]
-async fn run(gui: State<'_, Arc<Gui>>, name: String, input: Value) -> Result<Value, ErrorOut> {
+async fn run(gui: State<'_, Arc<Gui>>, name: String, input: Value, lang: Option<String>) -> Result<Value, ErrorOut> {
     let gui = Arc::clone(gui.inner());
+    set_lang(lang.as_deref());
     tauri::async_runtime::spawn_blocking(move || run_op(&gui, &name, &input)).await.unwrap_or_else(|_| {
-        Err(ErrorOut { kind: "internal".into(), message: "操作の実行中にエラーが起きました".into() })
+        Err(ErrorOut {
+            kind: "internal".into(),
+            message: dm_core::text!(
+                "操作の実行中にエラーが起きました",
+                "An error occurred while running the operation"
+            )
+            .get()
+            .into(),
+        })
     })
 }
 
@@ -118,11 +140,21 @@ fn workspace_arg(args: &[String]) -> Result<PathBuf, String> {
     let mut path = None;
     while let Some(a) = it.next() {
         match a.as_str() {
-            "-w" | "--workspace" => path = Some(PathBuf::from(it.next().ok_or("--workspace に値がありません")?)),
-            "-h" | "--help" => {
-                return Err("Usage: dm-gui [--workspace <workspace.toml>]\nDM_WORKSPACE も使えます。".into());
+            "-w" | "--workspace" => {
+                path = Some(PathBuf::from(
+                    it.next()
+                        .ok_or(dm_core::text!("--workspace に値がありません", "--workspace has no value").get())?,
+                ))
             }
-            other => return Err(format!("不明な引数です: {other}")),
+            "-h" | "--help" => {
+                return Err(dm_core::text!(
+                    "Usage: dm-gui [--workspace <workspace.toml>]\nDM_WORKSPACE も使えます。",
+                    "Usage: dm-gui [--workspace <workspace.toml>]\nDM_WORKSPACE can also be used."
+                )
+                .get()
+                .into());
+            }
+            other => return Err(dm_core::tr!("不明な引数です: {other}", "Unknown argument: {other}")),
         }
     }
     Ok(path.unwrap_or_else(Workspace::default_path))
@@ -146,7 +178,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![ops, session, run])
         .run(tauri::generate_context!())
-        .expect("GUI を起動できません");
+        .unwrap_or_else(|e| panic!("{}: {e}", dm_core::text!("GUI を起動できません", "Cannot start the GUI").get()));
 }
 
 #[cfg(test)]

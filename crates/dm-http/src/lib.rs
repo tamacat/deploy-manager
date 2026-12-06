@@ -108,8 +108,13 @@ impl Response {
         String::from_utf8_lossy(&self.body).to_string()
     }
     pub fn json(&self) -> Result<serde_json::Value> {
-        serde_json::from_slice(&self.body)
-            .map_err(|e| Error::tool(format!("応答を JSON として読めません（HTTP {}）: {e}", self.status)))
+        serde_json::from_slice(&self.body).map_err(|e| {
+            Error::tool(dm_core::tr!(
+                "応答を JSON として読めません（HTTP {}）: {e}",
+                "Cannot read the response as JSON (HTTP {}): {e}",
+                self.status
+            ))
+        })
     }
     /// 2xx でなければエラーにする（本文の先頭だけをメッセージに含める）。
     pub fn error_for_status(self, what: &str) -> Result<Response> {
@@ -118,7 +123,7 @@ impl Response {
         }
         let mut text: String = self.text().chars().take(300).collect();
         if text.is_empty() {
-            text = "（本文なし）".into();
+            text = dm_core::text!("（本文なし）", "(no body)").get().into();
         }
         let msg = format!("{what}: HTTP {} {text}", self.status);
         Err(match self.status {
@@ -192,14 +197,20 @@ impl Client {
     }
 
     pub fn send(&self, req: &Request) -> Result<Response> {
-        let (scheme, host) =
-            parse_url(&req.url).ok_or_else(|| Error::invalid(format!("URL {:?} は使えません", redact(&req.url))))?;
+        let (scheme, host) = parse_url(&req.url).ok_or_else(|| {
+            Error::invalid(dm_core::tr!("URL {:?} は使えません", "URL {:?} cannot be used", redact(&req.url)))
+        })?;
         if scheme != "https" && !(scheme == "http" && is_loopback(&host)) {
-            return Err(Error::denied(format!("https 以外では通信しません: {}", redact(&req.url))));
+            return Err(Error::denied(dm_core::tr!(
+                "https 以外では通信しません: {}",
+                "Only https is allowed: {}",
+                redact(&req.url)
+            )));
         }
         if !is_loopback(&host) && !host_allowed(&self.allowed, &host) {
-            return Err(Error::denied(format!(
-                "{host} への通信は許可されていません（プロジェクトの forges / clouds に無い通信先）"
+            return Err(Error::denied(dm_core::tr!(
+                "{host} への通信は許可されていません（プロジェクトの forges / clouds に無い通信先）",
+                "Connections to {host} are not allowed (not among the project's forges / clouds)"
             )));
         }
         let mut builder = ureq::http::Request::builder().method(req.method.as_str()).uri(&req.url);
@@ -209,25 +220,30 @@ impl Client {
         for (n, v) in &req.secret_headers {
             builder = builder.header(n.as_str(), v.expose());
         }
-        let http_req = builder
-            .body(req.body.clone().unwrap_or_default())
-            .map_err(|e| Error::invalid(format!("リクエストを作れません: {e}")))?;
-        let mut resp = self
-            .agent
-            .run(http_req)
-            .map_err(|e| Error::tool(format!("{} {} に接続できません: {e}", req.method, redact(&req.url))))?;
+        let http_req = builder.body(req.body.clone().unwrap_or_default()).map_err(|e| {
+            Error::invalid(dm_core::tr!("リクエストを作れません: {e}", "Cannot build the request: {e}"))
+        })?;
+        let mut resp = self.agent.run(http_req).map_err(|e| {
+            Error::tool(dm_core::tr!(
+                "{} {} に接続できません: {e}",
+                "Cannot connect to {} {}: {e}",
+                req.method,
+                redact(&req.url)
+            ))
+        })?;
         let status = resp.status().as_u16();
         let headers = resp
             .headers()
             .iter()
             .map(|(n, v)| (n.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
             .collect();
-        let body = resp
-            .body_mut()
-            .with_config()
-            .limit(MAX_BODY)
-            .read_to_vec()
-            .map_err(|e| Error::tool(format!("{} の応答を読めません: {e}", redact(&req.url))))?;
+        let body = resp.body_mut().with_config().limit(MAX_BODY).read_to_vec().map_err(|e| {
+            Error::tool(dm_core::tr!(
+                "{} の応答を読めません: {e}",
+                "Cannot read the response of {}: {e}",
+                redact(&req.url)
+            ))
+        })?;
         Ok(Response { status, headers, body })
     }
 }

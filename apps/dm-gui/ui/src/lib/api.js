@@ -1,6 +1,9 @@
 // バックエンド（dm-ops）の呼び出し。
 // Tauri の中では `run` コマンド、`npm run dev` のブラウザでは開発用ブリッジ（vite.config.js）を使う。
 
+import { prefs } from './prefs.svelte.js';
+import { t } from './i18n.js';
+
 const tauri = typeof window !== 'undefined' ? window.__TAURI__ : undefined;
 
 export class OpError extends Error {
@@ -14,7 +17,7 @@ export class OpError extends Error {
 export async function run(name, input = {}) {
   if (tauri) {
     try {
-      return await tauri.core.invoke('run', { name, input });
+      return await tauri.core.invoke('run', { name, input, lang: prefs.locale });
     } catch (e) {
       throw new OpError(e?.kind ?? 'internal', e?.message ?? String(e));
     }
@@ -24,10 +27,10 @@ export async function run(name, input = {}) {
     r = await fetch('/__dm/run', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name, input }),
+      body: JSON.stringify({ name, input, lang: prefs.locale }),
     });
   } catch (e) {
-    throw new OpError('internal', `バックエンドに接続できません: ${e.message}`);
+    throw new OpError('internal', t('バックエンドに接続できません: {message}', { message: e.message }));
   }
   const v = await r.json().catch(() => ({}));
   if (!r.ok) throw new OpError(v.error?.kind ?? 'internal', v.error?.message ?? r.statusText);

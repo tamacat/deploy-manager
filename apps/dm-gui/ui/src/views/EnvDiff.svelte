@@ -1,5 +1,6 @@
 <script>
   import Badge from '../components/Badge.svelte';
+  import { t } from '../lib/i18n.js';
   import Loader from '../components/Loader.svelte';
   import { statusLabel } from '../lib/format.js';
   import { call, ui } from '../lib/state.svelte.js';
@@ -30,23 +31,23 @@
 
 <div class="stack">
   <header class="row spread wrap">
-    <h1>環境差分</h1>
+    <h1>{t('環境差分')}</h1>
     <div class="row wrap">
-      <select value={app} onchange={(e) => pick(e.currentTarget.value)} aria-label="システム">
+      <select value={app} onchange={(e) => pick(e.currentTarget.value)} aria-label={t('システム')}>
         {#each apps as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
       </select>
-      <select bind:value={from} aria-label="比較元">
+      <select bind:value={from} aria-label={t('比較元')}>
         {#each envs as e (e)}<option value={e}>{e}</option>{/each}
       </select>
       <span class="muted">→</span>
-      <select bind:value={to} aria-label="比較先">
+      <select bind:value={to} aria-label={t('比較先')}>
         {#each envs as e (e)}<option value={e}>{e}</option>{/each}
       </select>
-      <select bind:value={view} aria-label="ビュー">
-        <option value="normalized">正規化（環境依存・シークレットを除く）</option>
-        <option value="raw">素の差分</option>
+      <select bind:value={view} aria-label={t('ビュー')}>
+        <option value="normalized">{t('正規化（環境依存・シークレットを除く）')}</option>
+        <option value="raw">{t('素の差分')}</option>
       </select>
-      <label class="row small"><input type="checkbox" bind:checked={hideSame} /> 同じ値を隠す</label>
+      <label class="row small"><input type="checkbox" bind:checked={hideSame} /> {t('同じ値を隠す')}</label>
     </div>
   </header>
 
@@ -56,8 +57,8 @@
         {#snippet children(d)}
           {@const rows = hideSame ? d.entries.filter((e) => e.status !== 'same') : d.entries}
           <div class="meta small muted">
-            {d.from} → {d.to} · 差分 {d.entries.filter((e) => e.status !== 'same').length} 件
-            {#if d.excluded}· 除外 {d.excluded} 件（環境依存・シークレット）{/if}
+            {d.from} → {d.to} · {t('差分 {n} 件', { n: d.entries.filter((e) => e.status !== 'same').length })}
+            {#if d.excluded}· {t('除外 {n} 件（環境依存・シークレット）', { n: d.excluded })}{/if}
           </div>
           {#each d.warnings as w, i (i)}
             <div class="warning small">⚠ {w}</div>
@@ -65,7 +66,7 @@
           <div class="flush">
             {#if rows.length}
               <table>
-                <thead><tr><th>ファイル</th><th>キー</th><th>状態</th><th>{d.from}</th><th>{d.to}</th></tr></thead>
+                <thead><tr><th>{t('ファイル')}</th><th>{t('キー')}</th><th>{t('状態')}</th><th>{d.from}</th><th>{d.to}</th></tr></thead>
                 <tbody>
                   {#each rows as e, i (i)}
                     <tr>
@@ -79,7 +80,7 @@
                 </tbody>
               </table>
             {:else}
-              <div class="empty">差分はありません</div>
+              <div class="empty">{t('差分はありません')}</div>
             {/if}
           </div>
         {/snippet}

@@ -80,7 +80,8 @@ function devBridge(env) {
           if (call.name === 'git.credential') return send(res, 403, { error: { kind: 'denied', message: 'GUI からは使えません' } });
           const child = spawn(bin, args(call.name, call.input), {
             windowsHide: true,
-            env: { ...process.env, DM_ACTOR_ID: actorId },
+            // 表示言語（画面の設定）。操作の説明・エラー・結果の文をこの言語で作る
+            env: { ...process.env, DM_ACTOR_ID: actorId, DM_LANG: call.lang === 'en' ? 'en' : 'ja' },
           });
           let out = '';
           let err = '';

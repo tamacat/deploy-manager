@@ -1,6 +1,9 @@
-/* deploy-manager GUI。フォントは OS のものだけを使う（リモートのコンテンツを読み込まない） */
+/* deploy-manager GUI。フォントは OS のものだけを使う（リモートのコンテンツを読み込まない）
+ * テーマは <html data-theme="light | dark | contrast">（表示の設定。「OS に合わせる」は画面の側で解く） */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
+  /* 表示の設定の「文字サイズ」の倍率 */
+  --font-scale: 1;
   --font: system-ui, -apple-system, 'Segoe UI', 'Yu Gothic UI', 'Hiragino Sans', 'Noto Sans JP', sans-serif;
   --mono: ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, 'BIZ UDGothic', monospace;
 
@@ -45,47 +48,89 @@
   --shadow: 0 1px 2px rgb(16 24 40 / 6%), 0 1px 3px rgb(16 24 40 / 8%);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #11151c;
-    --surface: #181d26;
-    --surface-2: #1f2531;
-    --sidebar: #0c1119;
-    --sidebar-fg: #aab6c8;
-    --sidebar-active: #1d3150;
-    --border: #2a3140;
-    --border-strong: #3a4354;
-    --fg: #e3e8ef;
-    --fg-2: #aab4c3;
-    --fg-3: #7d8899;
-    --accent: #5d9be6;
-    --accent-bg: #1b2d47;
-    --accent-fg: #0c1119;
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #11151c;
+  --surface: #181d26;
+  --surface-2: #1f2531;
+  --sidebar: #0c1119;
+  --sidebar-fg: #aab6c8;
+  --sidebar-active: #1d3150;
+  --border: #2a3140;
+  --border-strong: #3a4354;
+  --fg: #e3e8ef;
+  --fg-2: #aab4c3;
+  --fg-3: #7d8899;
+  --accent: #5d9be6;
+  --accent-bg: #1b2d47;
+  --accent-fg: #0c1119;
 
-    --ok: #4cc18f;
-    --ok-bg: #14301f;
-    --warn: #e0a347;
-    --warn-bg: #33270f;
-    --bad: #f0766b;
-    --bad-bg: #3a1714;
-    --info: #8fb0d9;
-    --info-bg: #1a2638;
-    --muted-bg: #242a35;
+  --ok: #4cc18f;
+  --ok-bg: #14301f;
+  --warn: #e0a347;
+  --warn-bg: #33270f;
+  --bad: #f0766b;
+  --bad-bg: #3a1714;
+  --info: #8fb0d9;
+  --info-bg: #1a2638;
+  --muted-bg: #242a35;
 
-    --sev-critical: #f0766b;
-    --sev-high: #f0935e;
-    --sev-medium: #e0b252;
-    --sev-low: #93a3b8;
-    --sev-info: #6f7a8b;
+  --sev-critical: #f0766b;
+  --sev-high: #f0935e;
+  --sev-medium: #e0b252;
+  --sev-low: #93a3b8;
+  --sev-info: #6f7a8b;
 
-    --add-bg: #12301f;
-    --add-fg: #8ee0b0;
-    --del-bg: #381614;
-    --del-fg: #f5a39b;
-    --hunk-bg: #1c2638;
+  --add-bg: #12301f;
+  --add-fg: #8ee0b0;
+  --del-bg: #381614;
+  --del-fg: #f5a39b;
+  --hunk-bg: #1c2638;
 
-    --shadow: 0 1px 2px rgb(0 0 0 / 40%);
-  }
+  --shadow: 0 1px 2px rgb(0 0 0 / 40%);
+}
+
+:root[data-theme='contrast'] {
+  /* ハイコントラスト: 黒地に白の文字、はっきりした境界線と色 */
+  color-scheme: dark;
+  --bg: #000000;
+  --surface: #0a0a0a;
+  --surface-2: #161616;
+  --sidebar: #000000;
+  --sidebar-fg: #ffffff;
+  --sidebar-active: #1f3f7a;
+  --border: #8a8a8a;
+  --border-strong: #c8c8c8;
+  --fg: #ffffff;
+  --fg-2: #e6e6e6;
+  --fg-3: #c8c8c8;
+  --accent: #7fb6ff;
+  --accent-bg: #0f2a55;
+  --accent-fg: #000000;
+
+  --ok: #6ff0a8;
+  --ok-bg: #003d1f;
+  --warn: #ffd166;
+  --warn-bg: #3d2c00;
+  --bad: #ff8a80;
+  --bad-bg: #4a0d08;
+  --info: #9cc7ff;
+  --info-bg: #0d2240;
+  --muted-bg: #222222;
+
+  --sev-critical: #ff6b6b;
+  --sev-high: #ff9f5a;
+  --sev-medium: #ffd166;
+  --sev-low: #b8c7da;
+  --sev-info: #a0a0a0;
+
+  --add-bg: #003d1f;
+  --add-fg: #9dffc6;
+  --del-bg: #4a0d08;
+  --del-fg: #ffb3ab;
+  --hunk-bg: #0d2240;
+
+  --shadow: none;
 }
 
 * {
@@ -99,6 +144,10 @@ body {
   background: var(--bg);
   color: var(--fg);
   font: 14px/1.5 var(--font);
+}
+body {
+  /* 文字サイズの設定は、画面全体の拡大・縮小で当てる（大きさを px で書いた部品も一緒に変わる） */
+  zoom: var(--font-scale);
 }
 
 #app {

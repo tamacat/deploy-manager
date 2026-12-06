@@ -3,6 +3,7 @@
   import Badge from '../components/Badge.svelte';
   import Loader from '../components/Loader.svelte';
   import SeverityFilter from '../components/SeverityFilter.svelte';
+  import { t, tmap } from '../lib/i18n.js';
   import { kindLabel, severityLabel, time } from '../lib/format.js';
   import { call, ui } from '../lib/state.svelte.js';
 
@@ -37,18 +38,18 @@
 <div class="stack">
   <header>
     <h1>Finding</h1>
-    <div class="muted small">スキャンで見つかった依存の脆弱性・EOL・更新の候補。優先度の順（悪意あるパッケージ → KEV → 深刻度 → EPSS → EOL → 更新の候補）</div>
+    <div class="muted small">{t('スキャンで見つかった依存の脆弱性・EOL・更新の候補。優先度の順（悪意あるパッケージ → KEV → 深刻度 → EPSS → EOL → 更新の候補）')}</div>
   </header>
   <div class="filters">
     {#await apps then list}
-      <select bind:value={app} aria-label="システム">
-        <option value="">すべてのシステム</option>
+      <select bind:value={app} aria-label={t('システム')}>
+        <option value="">{t('すべてのシステム')}</option>
         {#each list as a (a.id)}<option value={a.id}>{a.id}</option>{/each}
       </select>
     {/await}
-    {#if line}<button class="small" title="系列の絞り込みを外す" onclick={() => (line = '')}>系列 {line} ×</button>{/if}
-    <select bind:value={kind} aria-label="種類">
-      <option value="">すべての種類</option>
+    {#if line}<button class="small" title={t('系列の絞り込みを外す')} onclick={() => (line = '')}>{t('系列 {line}', { line })} ×</button>{/if}
+    <select bind:value={kind} aria-label={t('種類')}>
+      <option value="">{t('すべての種類')}</option>
       {#each Object.entries(kindLabel) as [k, l] (k)}<option value={k}>{l}</option>{/each}
     </select>
     <!-- 深刻度の数は、システム・系列・種類で絞った後の数（深刻度を選んでも変わらない） -->
@@ -57,7 +58,7 @@
       total={counts ? Object.values(counts).reduce((x, y) => x + y, 0) : 0}
       levels={['critical', 'high', 'medium', 'low', 'unknown', 'info']
         .filter((s) => s !== 'unknown' || counts?.unknown)
-        .map((s) => ({ id: s, label: severityLabel[s] ?? '不明', tone: `sev-${s}`, count: counts?.[s] ?? 0 }))} />
+        .map((s) => ({ id: s, label: severityLabel[s] ?? t('不明'), tone: `sev-${s}`, count: counts?.[s] ?? 0 }))} />
   </div>
 
   <div class="split" class:open={selected}>
@@ -65,8 +66,8 @@
       <Loader {load} deps={[ui.project, ui.tick, app, line, kind, severity]}>
         {#snippet children(d)}
           <div class="meta small muted">
-            {d.shown < d.total ? `${d.total} 件のうち ${d.shown} 件を表示` : `${d.total} 件`}
-            {#if d.not_scanned?.length}· 未スキャン: {d.not_scanned.join(', ')}{/if}
+            {d.shown < d.total ? t('{total} 件のうち {shown} 件を表示', { total: d.total, shown: d.shown }) : t('{n} 件', { n: d.total })}
+            {#if d.not_scanned?.length}· {t('未スキャン: {list}', { list: d.not_scanned.join(', ') })}{/if}
             {#each d.scanned ?? [] as s (s.system)}
               {#each s.errors ?? [] as e, i (i)}<div class="scan-error">{s.system}: {e}</div>{/each}
             {/each}
@@ -75,7 +76,7 @@
             {#if d.findings.length}
               <table>
                 <thead>
-                  <tr><th class="fit">深刻度</th><th class="fit">場所</th><th>コンポーネント</th><th>現在 → 修正</th><th>内容</th><th class="num fit">EPSS</th></tr>
+                  <tr><th class="fit">{t('深刻度')}</th><th class="fit">{t('場所')}</th><th>{t('コンポーネント')}</th><th>{t('現在 → 修正')}</th><th>{t('内容')}</th><th class="num fit">EPSS</th></tr>
                 </thead>
                 <tbody>
                   {#each d.findings as f (f.id)}
@@ -84,7 +85,7 @@
                         <Badge tone="sev-{f.severity}">{severityLabel[f.severity] ?? f.severity}</Badge>
                         {#if f.kev}<Badge tone="bad" title="CISA KEV">KEV</Badge>{/if}
                       </td>
-                      <td class="fit small">{f.line != null ? `${f.system} / ${f.line}` : `${f.system}（${f.repo}）`}</td>
+                      <td class="fit small">{f.line != null ? `${f.system} / ${f.line}` : t('{name}（{id}）', { name: f.system, id: f.repo })}</td>
                       <td class="mono comp">{f.component}</td>
                       <td class="mono small ver">{f.version ?? '—'} → <span class="fix">{f.fix ?? '—'}</span></td>
                       <td class="title"><span class="kind small muted">{kindLabel[f.kind] ?? f.kind}</span>{f.title}</td>
@@ -94,7 +95,7 @@
                 </tbody>
               </table>
             {:else}
-              <div class="empty">条件に合う Finding はありません</div>
+              <div class="empty">{t('条件に合う Finding はありません')}</div>
             {/if}
           </div>
         {/snippet}
@@ -105,28 +106,28 @@
       <aside class="card detail">
         <header>
           <h2 class="mono small">{selected}</h2>
-          <button class="ghost small" aria-label="閉じる" onclick={() => (selected = null)}>×</button>
+          <button class="ghost small" aria-label={t('閉じる')} onclick={() => (selected = null)}>×</button>
         </header>
         <Loader load={() => detail(selected)} deps={[selected]}>
           {#snippet children(f)}
             <div class="body stack">
               <div class="selectable">{f.title}</div>
               <dl class="props">
-                <dt>深刻度</dt><dd><Badge tone="sev-{f.severity}">{severityLabel[f.severity]}</Badge></dd>
-                <dt>コンポーネント</dt><dd class="mono selectable">{f.component.purl ?? f.component.name}</dd>
-                <dt>直接の依存</dt><dd>{f.component.direct ? 'はい' : 'いいえ（推移的）'}</dd>
-                <dt>検出元</dt><dd class="mono">{f.repo}/{f.source}</dd>
-                <dt>修正版</dt><dd class="mono">{f.fix?.minimum ?? '—'}{#if f.fix?.in_series}（同系列 {f.fix.in_series}）{/if}</dd>
+                <dt>{t('深刻度')}</dt><dd><Badge tone="sev-{f.severity}">{severityLabel[f.severity]}</Badge></dd>
+                <dt>{t('コンポーネント')}</dt><dd class="mono selectable">{f.component.purl ?? f.component.name}</dd>
+                <dt>{t('直接の依存')}</dt><dd>{f.component.direct ? t('はい') : t('いいえ（推移的）')}</dd>
+                <dt>{t('検出元')}</dt><dd class="mono">{f.repo}/{f.source}</dd>
+                <dt>{t('修正版')}</dt><dd class="mono">{f.fix?.minimum ?? '—'}{#if f.fix?.in_series}{t('（同系列 {version}）', { version: f.fix.in_series })}{/if}</dd>
                 {#if f.vulnerability}
                   {@const v = f.vulnerability}
                   <dt>ID</dt><dd class="mono selectable">{v.id}{#if v.aliases?.length} / {v.aliases.join(', ')}{/if}</dd>
                   <dt>CVSS</dt><dd>{v.cvss ?? '—'}</dd>
                   <dt>EPSS</dt><dd>{v.epss != null ? (v.epss * 100).toFixed(2) + '%' : '—'}</dd>
-                  <dt>KEV</dt><dd>{v.kev ? '登録あり（悪用が確認済み）' : 'なし'}</dd>
-                  <dt>修正された版</dt><dd class="mono small">{v.fixed_versions?.join(', ') || '—'}</dd>
-                  <dt>参照</dt><dd class="mono small selectable" title="外部のページは開きません。必要ならコピーしてブラウザで開いてください">{v.url ?? '—'}</dd>
+                  <dt>KEV</dt><dd>{v.kev ? t('登録あり（悪用が確認済み）') : t('なし')}</dd>
+                  <dt>{t('修正された版')}</dt><dd class="mono small">{v.fixed_versions?.join(', ') || '—'}</dd>
+                  <dt>{t('参照')}</dt><dd class="mono small selectable" title={t('外部のページは開きません。必要ならコピーしてブラウザで開いてください')}>{v.url ?? '—'}</dd>
                 {/if}
-                <dt>検出</dt><dd class="small">{time(f.detected_at)}（{f.detected_by}）</dd>
+                <dt>{t('検出')}</dt><dd class="small">{t('{name}（{id}）', { name: time(f.detected_at), id: f.detected_by })}</dd>
               </dl>
               {#if f.vulnerability?.summary}<p class="selectable summary">{f.vulnerability.summary}</p>{/if}
             </div>

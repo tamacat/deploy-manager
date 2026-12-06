@@ -126,12 +126,17 @@ fn audit_path(ws: &Workspace, project: Option<&str>) -> PathBuf {
 
 /// 操作を実行する。
 pub fn execute(ctx: &Context, name: &str, input: &Value) -> Result<Value> {
-    let op = find(name).ok_or_else(|| Error::not_found(format!("操作 {name} はありません")))?;
+    let op = find(name)
+        .ok_or_else(|| Error::not_found(dm_core::tr!("操作 {name} はありません", "There is no operation {name}")))?;
     let input = if input.is_null() { Value::Object(Default::default()) } else { input.clone() };
     let project = input.get("project").and_then(Value::as_str).map(str::to_string);
 
     let result = if ctx.channel == Channel::Mcp && !op.ai {
-        Err(Error::denied(format!("{} は AI（MCP）には公開していません", op.name)))
+        Err(Error::denied(dm_core::tr!(
+            "{} は AI（MCP）には公開していません",
+            "{} is not exposed to AI (MCP)",
+            op.name
+        )))
     } else {
         validate(&(op.input)(), &input).and_then(|_| (op.handler)(ctx, &input))
     };
@@ -158,7 +163,11 @@ pub fn execute(ctx: &Context, name: &str, input: &Value) -> Result<Value> {
         && op.access != Access::Read
         && result.is_ok()
     {
-        return Err(Error::io(format!("操作は完了しましたが、監査ログに記録できませんでした: {}", e.message)));
+        return Err(Error::io(dm_core::tr!(
+            "操作は完了しましたが、監査ログに記録できませんでした: {}",
+            "The operation completed, but it could not be recorded in the audit log: {}",
+            e.message
+        )));
     }
     result
 }

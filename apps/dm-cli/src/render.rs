@@ -93,7 +93,7 @@ fn short(v: &Value, n: usize) -> String {
 
 /// 観測の結果（系列ごとの表と、リポジトリごとの要約）。
 fn inventory(v: &Value) -> String {
-    let mut out = format!("{} の状態（{}）\n\n", s(&v["project"]), s(&v["collected_at"]));
+    let mut out = dm_core::tr!("{} の状態（{}）\n\n", "Status of {} ({})\n\n", s(&v["project"]), s(&v["collected_at"]));
     let rows = v["lines"]
         .as_array()
         .into_iter()
@@ -107,9 +107,9 @@ fn inventory(v: &Value) -> String {
             let mut remotes: Vec<String> = Vec::new();
             for r in l["remotes"].as_array().into_iter().flatten() {
                 if r["exists"] == Value::Bool(false) {
-                    remotes.push(format!("{}:なし", s(&r["remote"])));
+                    remotes.push(dm_core::tr!("{}:なし", "{}:none", s(&r["remote"])));
                 } else if r["missing"].as_u64().unwrap_or(0) > 0 || r["extra"].as_u64().unwrap_or(0) > 0 {
-                    remotes.push(format!("{}:未反映{}", s(&r["remote"]), s(&r["missing"])));
+                    remotes.push(dm_core::tr!("{}:未反映{}", "{}:unpublished{}", s(&r["remote"]), s(&r["missing"])));
                 }
             }
             if !remotes.is_empty() {
@@ -117,7 +117,7 @@ fn inventory(v: &Value) -> String {
                 remotes.insert(0, String::new());
             }
             let release = match &l["release"] {
-                Value::Null if l.get("release").is_some() => "（なし）".to_string(),
+                Value::Null if l.get("release").is_some() => dm_core::text!("（なし）", "(none)").get().to_string(),
                 Value::Null => "-".to_string(),
                 r => s(&r["tag"]),
             };
@@ -131,10 +131,10 @@ fn inventory(v: &Value) -> String {
                 let failing = prs.iter().filter(|p| p["ci"]["state"] == "failure").count();
                 let mut t = format!("{}", prs.len());
                 if bots > 0 {
-                    t.push_str(&format!("（ボット {bots}）"));
+                    t.push_str(&dm_core::tr!("（ボット {bots}）", " (bots {bots})"));
                 }
                 if failing > 0 {
-                    t.push_str(&format!(" CI失敗 {failing}"));
+                    t.push_str(&dm_core::tr!(" CI失敗 {failing}", " CI failing {failing}"));
                 }
                 t
             };
@@ -145,12 +145,15 @@ fn inventory(v: &Value) -> String {
                 .flatten()
                 .map(|a| {
                     if a["errors"].is_array() {
-                        return format!("{}:エラー", s(&a["id"]));
+                        return dm_core::tr!("{}:エラー", "{}:error", s(&a["id"]));
                     }
                     match a["kind"].as_str() {
                         Some("maven") => {
-                            let mark =
-                                if a["has_release"] == Value::Bool(false) { "（リリース無し）" } else { "" };
+                            let mark = if a["has_release"] == Value::Bool(false) {
+                                dm_core::text!("（リリース無し）", "(no release)").get()
+                            } else {
+                                ""
+                            };
                             format!("{}:{}{mark}", s(&a["id"]), s(&a["latest"]))
                         }
                         _ => {
@@ -163,7 +166,7 @@ fn inventory(v: &Value) -> String {
                                 })
                                 .unwrap_or_else(|| s(&a["latest"]["tag"]));
                             let cur = if a["current"]["tag"].is_null() && a.get("current").is_some() {
-                                "（現版の無い）"
+                                dm_core::text!("（現版の無い）", "(no current version)").get()
                             } else {
                                 ""
                             };
@@ -182,12 +185,26 @@ fn inventory(v: &Value) -> String {
                 unreleased,
                 pr,
                 ci,
-                if errors > 0 { format!("エラー {errors} / {}", arts.join(", ")) } else { arts.join(", ") },
+                if errors > 0 {
+                    dm_core::tr!("エラー {errors} / {}", "Errors {errors} / {}", arts.join(", "))
+                } else {
+                    arts.join(", ")
+                },
             ]
         })
         .collect();
     out.push_str(&table(
-        &["システム", "系列", "状態", "HEAD", "最新リリース", "未リリース", "PR", "CI", "成果物"],
+        &[
+            dm_core::text!("システム", "System").get(),
+            dm_core::text!("系列", "Line").get(),
+            dm_core::text!("状態", "Status").get(),
+            "HEAD",
+            dm_core::text!("最新リリース", "Latest release").get(),
+            dm_core::text!("未リリース", "Unreleased").get(),
+            "PR",
+            "CI",
+            dm_core::text!("成果物", "Artifacts").get(),
+        ],
         rows,
     ));
 
@@ -199,23 +216,23 @@ fn inventory(v: &Value) -> String {
         let other_prs = r["pull_requests"].as_array().map(|p| p.len()).unwrap_or(0);
         let mut notes = Vec::new();
         if bots > 0 {
-            notes.push(format!("ボットのブランチ {bots}"));
+            notes.push(dm_core::tr!("ボットのブランチ {bots}", "Bot branches {bots}"));
         }
         if stale > 0 {
-            notes.push(format!("放置 {stale}（{} 日以上）", 90));
+            notes.push(dm_core::tr!("放置 {stale}（{} 日以上）", "Stale {stale} ({} days or more)", 90));
         }
         if other_prs > 0 {
-            notes.push(format!("系列以外への PR {other_prs}"));
+            notes.push(dm_core::tr!("系列以外への PR {other_prs}", "PRs to other than lines {other_prs}"));
         }
         for e in r["errors"].as_array().into_iter().flatten() {
-            notes.push(format!("エラー: {}", s(e)));
+            notes.push(dm_core::tr!("エラー: {}", "Error: {}", s(e)));
         }
         if !notes.is_empty() {
             repo_lines.push(format!("  {}/{}: {}", s(&r["system"]), s(&r["repo"]), notes.join(" / ")));
         }
     }
     if !repo_lines.is_empty() {
-        out.push_str("\nリポジトリ:\n");
+        out.push_str(dm_core::text!("\nリポジトリ:\n", "\nRepositories:\n").get());
         out.push_str(&repo_lines.join("\n"));
         out.push('\n');
     }
@@ -234,7 +251,7 @@ fn inventory(v: &Value) -> String {
         details.push(format!("  {}", s(w)));
     }
     if !details.is_empty() {
-        out.push_str("\nエラー・警告:\n");
+        out.push_str(dm_core::text!("\nエラー・警告:\n", "\nErrors and warnings:\n").get());
         out.push_str(&details.join("\n"));
         out.push('\n');
     }
@@ -243,10 +260,14 @@ fn inventory(v: &Value) -> String {
         let sm = &v["check"]["summary"];
         let _ = writeln!(
             out,
-            "\n検査: エラー {} / 警告 {} / 情報 {}（詳しくは inventory check）",
-            s(&sm["error"]),
-            s(&sm["warning"]),
-            s(&sm["info"])
+            "{}",
+            dm_core::tr!(
+                "\n検査: エラー {} / 警告 {} / 情報 {}（詳しくは inventory check）",
+                "\nChecks: errors {} / warnings {} / info {} (details: inventory check)",
+                s(&sm["error"]),
+                s(&sm["warning"]),
+                s(&sm["info"])
+            )
         );
     }
     out
@@ -259,7 +280,7 @@ fn place(f: &Value) -> String {
         p.push('/');
         p.push_str(l);
     } else if let Some(r) = f["repo"].as_str() {
-        p.push_str(&format!("（{r}）"));
+        p.push_str(&dm_core::tr!("（{r}）", " ({r})"));
     }
     if let Some(a) = f["artifact"].as_str() {
         p.push(' ');
@@ -271,8 +292,9 @@ fn place(f: &Value) -> String {
 /// 検査の結果（指摘と、リリースと成果物の紐づけ）。
 fn inventory_check(v: &Value) -> String {
     let sm = &v["summary"];
-    let mut out = format!(
+    let mut out = dm_core::tr!(
         "{} の検査（{} に集めた状態）: エラー {} / 警告 {} / 情報 {}\n",
+        "Checks of {} (status collected at {}): errors {} / warnings {} / info {}\n",
         s(&v["project"]),
         s(&v["collected_at"]),
         s(&sm["error"]),
@@ -280,9 +302,9 @@ fn inventory_check(v: &Value) -> String {
         s(&sm["info"])
     );
     let label = |x: &str| match x {
-        "error" => "エラー",
-        "warning" => "警告",
-        _ => "情報",
+        "error" => dm_core::text!("エラー", "Error").get(),
+        "warning" => dm_core::text!("警告", "Warning").get(),
+        _ => dm_core::text!("情報", "Info").get(),
     };
     let rows: Vec<Vec<String>> = v["findings"]
         .as_array()
@@ -292,7 +314,14 @@ fn inventory_check(v: &Value) -> String {
         .collect();
     if !rows.is_empty() {
         out.push('\n');
-        out.push_str(&table(&["重さ", "場所", "内容"], rows));
+        out.push_str(&table(
+            &[
+                dm_core::text!("重さ", "Severity").get(),
+                dm_core::text!("場所", "Location").get(),
+                dm_core::text!("内容", "Details").get(),
+            ],
+            rows,
+        ));
     }
     let rows: Vec<Vec<String>> = v["links"]
         .as_array()
@@ -301,7 +330,7 @@ fn inventory_check(v: &Value) -> String {
         .filter(|l| l["artifacts"].as_array().is_some_and(|a| !a.is_empty()))
         .map(|l| {
             let basis = if l["release"].is_object() {
-                format!("{}（{}）", s(&l["release"]["tag"]), short(&l["release"]["commit"], 8))
+                dm_core::tr!("{}（{}）", "{} ({})", s(&l["release"]["tag"]), short(&l["release"]["commit"], 8))
             } else {
                 let ups: Vec<String> = l["upstream"]
                     .as_array()
@@ -323,14 +352,20 @@ fn inventory_check(v: &Value) -> String {
                     let id = s(&a["id"]);
                     match a["kind"].as_str() {
                         Some("maven") => match a["state"].as_str() {
-                            Some("missing") => format!("{id}:無い"),
+                            Some("missing") => dm_core::tr!("{id}:無い", "{id}:missing"),
                             _ => format!("{id}:{}", s(&a["latest"])),
                         },
                         _ => {
                             let tag = if a.get("tag").is_some() { &a["tag"] } else { &a["newest"] };
-                            let tag = if tag.is_null() { "無い".to_string() } else { s(tag) };
+                            let tag = if tag.is_null() {
+                                dm_core::text!("無い", "missing").get().to_string()
+                            } else {
+                                s(tag)
+                            };
                             let mark = match (a["basis"].as_str(), a["at_head"].as_bool()) {
-                                (Some("time" | "label"), Some(false)) => "（HEAD より前）",
+                                (Some("time" | "label"), Some(false)) => {
+                                    dm_core::text!("（HEAD より前）", " (before HEAD)").get()
+                                }
                                 _ => "",
                             };
                             format!("{id}:{tag}{mark}")
@@ -342,16 +377,25 @@ fn inventory_check(v: &Value) -> String {
         })
         .collect();
     if !rows.is_empty() {
-        out.push_str("\n紐づけ:\n");
-        out.push_str(&table(&["システム", "系列", "リリース / 元", "成果物"], rows));
+        out.push_str(dm_core::text!("\n紐づけ:\n", "\nLinks:\n").get());
+        out.push_str(&table(
+            &[
+                dm_core::text!("システム", "System").get(),
+                dm_core::text!("系列", "Line").get(),
+                dm_core::text!("リリース / 元", "Release / source").get(),
+                dm_core::text!("成果物", "Artifacts").get(),
+            ],
+            rows,
+        ));
     }
     out
 }
 
 /// スナップショット間の差。
 fn inventory_diff(v: &Value) -> String {
-    let mut out = format!(
+    let mut out = dm_core::tr!(
         "{} の変化: {}（{}）→ {}（{}）\n",
+        "Changes in {}: {} ({}) → {} ({})\n",
         s(&v["project"]),
         s(&v["from"]["snapshot"]),
         s(&v["from"]["collected_at"]),
@@ -361,10 +405,10 @@ fn inventory_diff(v: &Value) -> String {
     let rows: Vec<Vec<String>> =
         v["changes"].as_array().into_iter().flatten().map(|c| vec![place(c), s(&c["message"])]).collect();
     if rows.is_empty() {
-        out.push_str("\n変化はありません\n");
+        out.push_str(dm_core::text!("\n変化はありません\n", "\nNo changes\n").get());
     } else {
         out.push('\n');
-        out.push_str(&table(&["場所", "変化"], rows));
+        out.push_str(&table(&[dm_core::text!("場所", "Location").get(), dm_core::text!("変化", "Change").get()], rows));
     }
     out
 }
@@ -394,7 +438,7 @@ fn generic(v: &Value, indent: usize, out: &mut String) {
             }
         }
         Value::Array(a) if a.is_empty() => {
-            let _ = writeln!(out, "{sp}（なし）");
+            let _ = writeln!(out, "{}", dm_core::tr!("{sp}（なし）", "{sp}(none)"));
         }
         Value::Array(a) => {
             for item in a {
@@ -437,17 +481,32 @@ pub fn render(op: &str, v: &Value) -> String {
                 .flatten()
                 .map(|p| {
                     let status = match p.get("load_error") {
-                        Some(e) => format!("読み込みエラー: {}", s(e)),
-                        None => format!("エラー {} / 警告 {}", s(&p["errors"]), s(&p["warnings"])),
+                        Some(e) => dm_core::tr!("読み込みエラー: {}", "Load error: {}", s(e)),
+                        None => dm_core::tr!(
+                            "エラー {} / 警告 {}",
+                            "Errors {} / warnings {}",
+                            s(&p["errors"]),
+                            s(&p["warnings"])
+                        ),
                     };
                     vec![s(&p["id"]), s(&p["name"]), s(&p["environments"]), s(&p["systems"]), status]
                 })
                 .collect();
-            table(&["ID", "名前", "環境", "システム", "検証"], rows)
+            table(
+                &[
+                    "ID",
+                    dm_core::text!("名前", "Name").get(),
+                    dm_core::text!("環境", "Environments").get(),
+                    dm_core::text!("システム", "System").get(),
+                    dm_core::text!("検証", "Validation").get(),
+                ],
+                rows,
+            )
         }
         "project.validate" => {
-            let mut out = format!(
+            let mut out = dm_core::tr!(
                 "{}: {}（エラー {} / 警告 {}）\n",
+                "{}: {} (errors {} / warnings {})\n",
                 s(&v["project"]),
                 if v["ok"] == Value::Bool(true) { "OK" } else { "NG" },
                 s(&v["errors"]),
@@ -470,7 +529,7 @@ pub fn render(op: &str, v: &Value) -> String {
                         .flatten()
                         .map(|r| {
                             if r["role"] == "deploy" {
-                                format!("{}（デプロイ）", s(&r["id"]))
+                                dm_core::tr!("{}（デプロイ）", "{} (deploy)", s(&r["id"]))
                             } else {
                                 s(&r["id"])
                             }
@@ -479,7 +538,15 @@ pub fn render(op: &str, v: &Value) -> String {
                     vec![s(&a["id"]), s(&a["name"]), s(&a["envs"]), repos.join(", ")]
                 })
                 .collect();
-            table(&["ID", "名前", "環境", "リポジトリ"], rows)
+            table(
+                &[
+                    "ID",
+                    dm_core::text!("名前", "Name").get(),
+                    dm_core::text!("環境", "Environments").get(),
+                    dm_core::text!("リポジトリ", "Repository").get(),
+                ],
+                rows,
+            )
         }
         "inventory.collect" | "inventory.show" => inventory(v),
         "inventory.check" => inventory_check(v),
@@ -494,15 +561,23 @@ pub fn render(op: &str, v: &Value) -> String {
                     let mut scope = match (sc["system"].as_str(), sc["line"].as_str()) {
                         (Some(a), Some(l)) => format!("{a}/{l}"),
                         (Some(a), None) => a.to_string(),
-                        _ => "全体".to_string(),
+                        _ => dm_core::text!("全体", "All").get().to_string(),
                     };
                     if sc["network"] == Value::Bool(false) {
-                        scope.push_str("（git のみ）");
+                        scope.push_str(dm_core::text!("（git のみ）", " (git only)").get());
                     }
                     vec![s(&h["snapshot"]), s(&h["collected_at"]), scope, s(&h["lines"])]
                 })
                 .collect();
-            table(&["スナップショット", "日時", "集めた範囲", "系列"], rows)
+            table(
+                &[
+                    dm_core::text!("スナップショット", "Snapshot").get(),
+                    dm_core::text!("日時", "Date").get(),
+                    dm_core::text!("集めた範囲", "Scope").get(),
+                    dm_core::text!("系列", "Line").get(),
+                ],
+                rows,
+            )
         }
         "line.list" => {
             let rows = v
@@ -519,7 +594,11 @@ pub fn render(op: &str, v: &Value) -> String {
                             _ => format!("image:{}", s(&a["repository"])),
                         })
                         .collect();
-                    let branch = if l["branch"].is_null() { "(既定)".to_string() } else { s(&l["branch"]) };
+                    let branch = if l["branch"].is_null() {
+                        dm_core::text!("(既定)", "(default)").get().to_string()
+                    } else {
+                        s(&l["branch"])
+                    };
                     vec![
                         s(&l["system"]),
                         s(&l["id"]),
@@ -531,37 +610,56 @@ pub fn render(op: &str, v: &Value) -> String {
                     ]
                 })
                 .collect();
-            table(&["システム", "系列", "状態", "リポジトリ@ブランチ", "版", "リリースタグ", "成果物"], rows)
+            table(
+                &[
+                    dm_core::text!("システム", "System").get(),
+                    dm_core::text!("系列", "Line").get(),
+                    dm_core::text!("状態", "Status").get(),
+                    dm_core::text!("リポジトリ@ブランチ", "Repository@branch").get(),
+                    dm_core::text!("版", "Version").get(),
+                    dm_core::text!("リリースタグ", "Release tag").get(),
+                    dm_core::text!("成果物", "Artifacts").get(),
+                ],
+                rows,
+            )
         }
         "repo.list" => {
             let mut out = String::new();
             for r in v.as_array().into_iter().flatten() {
                 let co = &r["checkout"];
                 let state = if co["exists"] != Value::Bool(true) {
-                    "未取得（dm repo sync）".to_string()
+                    dm_core::text!("未取得（dm repo sync）", "Not cloned (dm repo sync)").get().to_string()
                 } else if co["is_git"] != Value::Bool(true) {
-                    "git 管理外".to_string()
+                    dm_core::text!("git 管理外", "Not under git").get().to_string()
                 } else {
                     let h = &r["head"];
                     let commit: String = s(&h["commit"]).chars().take(10).collect();
                     let mut st = format!("{} {commit}", s(&h["branch"]));
                     if h["behind"].as_u64().unwrap_or(0) > 0 {
-                        st.push_str(&format!(" 遅れ {}", s(&h["behind"])));
+                        st.push_str(&dm_core::tr!(" 遅れ {}", " behind {}", s(&h["behind"])));
                     }
                     if h["changes"].as_u64().unwrap_or(0) > 0 {
-                        st.push_str(&format!(" 変更 {}", s(&h["changes"])));
+                        st.push_str(&dm_core::tr!(" 変更 {}", " changed {}", s(&h["changes"])));
                     }
                     st
                 };
-                let managed = if co["managed"] == Value::Bool(true) { "管理" } else { "手元" };
+                let managed = if co["managed"] == Value::Bool(true) {
+                    dm_core::text!("管理", "managed").get()
+                } else {
+                    dm_core::text!("手元", "local").get()
+                };
                 let _ = writeln!(
                     out,
-                    "{}/{}  [{}]  {}（{managed}: {}）",
-                    s(&r["system"]),
-                    s(&r["repo"]),
-                    s(&r["role"]),
-                    state,
-                    s(&co["path"])
+                    "{}",
+                    dm_core::tr!(
+                        "{}/{}  [{}]  {}（{managed}: {}）",
+                        "{}/{}  [{}]  {} ({managed}: {})",
+                        s(&r["system"]),
+                        s(&r["repo"]),
+                        s(&r["role"]),
+                        state,
+                        s(&co["path"])
+                    )
                 );
                 for rm in r["remotes"].as_array().into_iter().flatten() {
                     let primary = if rm["primary"] == Value::Bool(true) { " *" } else { "" };
@@ -574,15 +672,23 @@ pub fn render(op: &str, v: &Value) -> String {
                         .collect();
                     let _ = writeln!(
                         out,
-                        "    {}{primary}  {}  {}  (使える機能: {})",
-                        s(&rm["name"]),
-                        s(&rm["kind"]),
-                        s(&rm["url"]),
-                        caps.join(", ")
+                        "{}",
+                        dm_core::tr!(
+                            "    {}{primary}  {}  {}  (使える機能: {})",
+                            "    {}{primary}  {}  {}  (capabilities: {})",
+                            s(&rm["name"]),
+                            s(&rm["kind"]),
+                            s(&rm["url"]),
+                            caps.join(", ")
+                        )
                     );
                 }
             }
-            if out.is_empty() { "（リポジトリはありません）\n".into() } else { out }
+            if out.is_empty() {
+                dm_core::text!("（リポジトリはありません）\n", "(no repositories)\n").get().into()
+            } else {
+                out
+            }
         }
         "repo.sync" => {
             let rows = v
@@ -602,7 +708,14 @@ pub fn render(op: &str, v: &Value) -> String {
                     vec![format!("{}/{}", s(&r["system"]), s(&r["repo"])), s(&r["action"]), detail]
                 })
                 .collect();
-            table(&["リポジトリ", "結果", "詳細"], rows)
+            table(
+                &[
+                    dm_core::text!("リポジトリ", "Repository").get(),
+                    dm_core::text!("結果", "Result").get(),
+                    dm_core::text!("詳細", "Details").get(),
+                ],
+                rows,
+            )
         }
         "repo.log" => {
             let rows = v
@@ -618,24 +731,46 @@ pub fn render(op: &str, v: &Value) -> String {
                     ]
                 })
                 .collect();
-            table(&["コミット", "日付", "作成者", "件名"], rows)
+            table(
+                &[
+                    dm_core::text!("コミット", "Commit").get(),
+                    dm_core::text!("日付", "Date").get(),
+                    dm_core::text!("作成者", "Author").get(),
+                    dm_core::text!("件名", "Subject").get(),
+                ],
+                rows,
+            )
         }
         "scan.run" => {
             let mut out = String::new();
             for a in v.as_array().into_iter().flatten() {
                 let verified = if a["tool_verified"] == Value::Bool(true) {
-                    "検証済み"
+                    dm_core::text!("検証済み", "verified").get()
                 } else {
-                    "チェックサム未指定"
+                    dm_core::text!("チェックサム未指定", "no checksum").get()
                 };
-                let _ = writeln!(out, "{}: {} 件（{}、{verified}）", s(&a["system"]), s(&a["findings"]), s(&a["tool"]));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    dm_core::tr!(
+                        "{}: {} 件（{}、{verified}）",
+                        "{}: {} ({}, {verified})",
+                        s(&a["system"]),
+                        s(&a["findings"]),
+                        s(&a["tool"])
+                    )
+                );
                 let kinds: Vec<String> =
                     a["by_kind"].as_object().into_iter().flatten().map(|(k, n)| format!("{k} {n}")).collect();
                 if !kinds.is_empty() {
-                    let _ = writeln!(out, "  種類: {}", kinds.join(" / "));
+                    let _ = writeln!(out, "{}", dm_core::tr!("  種類: {}", "  Kinds: {}", kinds.join(" / ")));
                 }
                 if let Some(ign) = a["ignored_by_vex"].as_array().filter(|x| !x.is_empty()) {
-                    let _ = writeln!(out, "  VEX で除外: {}", s(&Value::Array(ign.clone())));
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        dm_core::tr!("  VEX で除外: {}", "  Excluded by VEX: {}", s(&Value::Array(ign.clone())))
+                    );
                 }
                 for r in a["repos"].as_array().into_iter().flatten() {
                     if !r["error"].is_null() {
@@ -643,7 +778,12 @@ pub fn render(op: &str, v: &Value) -> String {
                     }
                     for i in r["inputs"].as_array().into_iter().flatten() {
                         let status = if i["error"].is_null() {
-                            format!("{} 部品 / {} 件", s(&i["components"]), s(&i["findings"]))
+                            dm_core::tr!(
+                                "{} 部品 / {} 件",
+                                "{} components / {}",
+                                s(&i["components"]),
+                                s(&i["findings"])
+                            )
                         } else {
                             s(&i["error"])
                         };
@@ -657,11 +797,19 @@ pub fn render(op: &str, v: &Value) -> String {
             let mut out = String::new();
             for sc in v["scanned"].as_array().into_iter().flatten() {
                 for e in sc["errors"].as_array().into_iter().flatten() {
-                    let _ = writeln!(out, "注意 {}: {}", s(&sc["system"]), s(e));
+                    let _ = writeln!(out, "{}", dm_core::tr!("注意 {}: {}", "Warning {}: {}", s(&sc["system"]), s(e)));
                 }
             }
             if let Some(ns) = v["not_scanned"].as_array().filter(|a| !a.is_empty()) {
-                let _ = writeln!(out, "未スキャン: {}（dm scan run）", s(&Value::Array(ns.clone())));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    dm_core::tr!(
+                        "未スキャン: {}（dm scan run）",
+                        "Not scanned: {} (dm scan run)",
+                        s(&Value::Array(ns.clone()))
+                    )
+                );
             }
             let rows = v["findings"]
                 .as_array()
@@ -684,8 +832,24 @@ pub fn render(op: &str, v: &Value) -> String {
                     ]
                 })
                 .collect();
-            out.push_str(&table(&["ID", "システム", "深刻度", "種類", "KEV", "EPSS", "更新先", "内容"], rows));
-            let _ = writeln!(out, "{} 件中 {} 件を表示", s(&v["total"]), s(&v["shown"]));
+            out.push_str(&table(
+                &[
+                    "ID",
+                    dm_core::text!("システム", "System").get(),
+                    dm_core::text!("深刻度", "Severity").get(),
+                    dm_core::text!("種類", "Kind").get(),
+                    "KEV",
+                    "EPSS",
+                    dm_core::text!("更新先", "Update to").get(),
+                    dm_core::text!("内容", "Details").get(),
+                ],
+                rows,
+            ));
+            let _ = writeln!(
+                out,
+                "{}",
+                dm_core::tr!("{} 件中 {} 件を表示", "Showing {1} of {0}", s(&v["total"]), s(&v["shown"]))
+            );
             out
         }
         "finding.summary" => {
@@ -697,13 +861,19 @@ pub fn render(op: &str, v: &Value) -> String {
                         "-".into(),
                         "-".into(),
                         "-".into(),
-                        format!("読み込みエラー: {}", s(e)),
+                        dm_core::tr!("読み込みエラー: {}", "Load error: {}", s(e)),
                     ]);
                     continue;
                 }
                 for a in p["systems"].as_array().into_iter().flatten() {
                     if a["scanned_at"].is_null() {
-                        rows.push(vec![s(&p["project"]), s(&a["system"]), "-".into(), "-".into(), "未スキャン".into()]);
+                        rows.push(vec![
+                            s(&p["project"]),
+                            s(&a["system"]),
+                            "-".into(),
+                            "-".into(),
+                            dm_core::text!("未スキャン", "Not scanned").get().into(),
+                        ]);
                         continue;
                     }
                     let sev: Vec<String> = ["critical", "high", "medium", "low"]
@@ -719,17 +889,33 @@ pub fn render(op: &str, v: &Value) -> String {
                     ]);
                 }
             }
-            table(&["プロジェクト", "システム", "件数", "KEV", "深刻度"], rows)
+            table(
+                &[
+                    dm_core::text!("プロジェクト", "Project").get(),
+                    dm_core::text!("システム", "System").get(),
+                    dm_core::text!("件数", "Count").get(),
+                    "KEV",
+                    dm_core::text!("深刻度", "Severity").get(),
+                ],
+                rows,
+            )
         }
         "diff.env" => {
-            let mut out = format!("{}: {} → {}（{}）\n", s(&v["system"]), s(&v["from"]), s(&v["to"]), s(&v["view"]));
+            let mut out = dm_core::tr!(
+                "{}: {} → {}（{}）\n",
+                "{}: {} → {} ({})\n",
+                s(&v["system"]),
+                s(&v["from"]),
+                s(&v["to"]),
+                s(&v["view"])
+            );
             let rows: Vec<Vec<String>> = v["entries"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .map(|e| {
                     let key = if s(&e["key"]).is_empty() {
-                        format!("{}（内容）", s(&e["file"]))
+                        dm_core::tr!("{}（内容）", "{} (content)", s(&e["file"]))
                     } else {
                         format!("{}:{}", s(&e["file"]), s(&e["key"]))
                     };
@@ -742,16 +928,32 @@ pub fn render(op: &str, v: &Value) -> String {
                 })
                 .collect();
             if rows.is_empty() {
-                out.push_str("差分はありません\n");
+                out.push_str(dm_core::text!("差分はありません\n", "No differences\n").get());
             } else {
-                out.push_str(&table(&["", "キー", "変更前", "変更後", "分類"], rows));
+                out.push_str(&table(
+                    &[
+                        "",
+                        dm_core::text!("キー", "Key").get(),
+                        dm_core::text!("変更前", "Before").get(),
+                        dm_core::text!("変更後", "After").get(),
+                        dm_core::text!("分類", "Classification").get(),
+                    ],
+                    rows,
+                ));
             }
             if v["excluded"].as_u64().unwrap_or(0) > 0 {
-                let _ =
-                    writeln!(out, "（環境依存・シークレットの差分 {} 件を除外。--view raw で全件）", s(&v["excluded"]));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    dm_core::tr!(
+                        "（環境依存・シークレットの差分 {} 件を除外。--view raw で全件）",
+                        "({} environment-specific / secret differences excluded; --view raw shows all)",
+                        s(&v["excluded"])
+                    )
+                );
             }
             for w in v["warnings"].as_array().into_iter().flatten() {
-                let _ = writeln!(out, "注意: {}", s(w));
+                let _ = writeln!(out, "{}", dm_core::tr!("注意: {}", "Warning: {}", s(w)));
             }
             out
         }
@@ -764,9 +966,18 @@ pub fn render(op: &str, v: &Value) -> String {
                     vec![s(&e["file"]), s(&e["key"]), truncate(&s(&e["value"]), 60), s(&e["origin"]), s(&e["class"])]
                 })
                 .collect();
-            let mut out = table(&["ファイル", "キー", "値", "由来", "分類"], rows);
+            let mut out = table(
+                &[
+                    dm_core::text!("ファイル", "File").get(),
+                    dm_core::text!("キー", "Key").get(),
+                    dm_core::text!("値", "Value").get(),
+                    dm_core::text!("由来", "Origin").get(),
+                    dm_core::text!("分類", "Classification").get(),
+                ],
+                rows,
+            );
             for w in v["warnings"].as_array().into_iter().flatten() {
-                let _ = writeln!(out, "注意: {}", s(w));
+                let _ = writeln!(out, "{}", dm_core::tr!("注意: {}", "Warning: {}", s(w)));
             }
             out
         }
@@ -778,7 +989,11 @@ pub fn render(op: &str, v: &Value) -> String {
                     out,
                     "{}: {}",
                     s(&a["system"]),
-                    if issues.is_empty() { "問題なし".into() } else { format!("{} 件", issues.len()) }
+                    if issues.is_empty() {
+                        dm_core::text!("問題なし", "No problems").get().into()
+                    } else {
+                        dm_core::tr!("{} 件", "{}", issues.len())
+                    }
                 );
                 for i in issues {
                     let values: Vec<String> = i["values"]
@@ -818,27 +1033,31 @@ pub fn render(op: &str, v: &Value) -> String {
                 })
                 .collect();
             if rows.is_empty() {
-                return "ChangeRequest はありません\n".into();
+                return dm_core::text!("ChangeRequest はありません\n", "No change requests\n").get().into();
             }
             table(&["CHANGE", "SYSTEM", "LINE", "STATE", "PUBLISHED", "CREATED", "TITLE"], rows)
         }
         "project.structure" => {
             let pr = &v["project"];
-            let mut out = format!("{}（{}）\n", s(&pr["name"]), s(&pr["id"]));
+            let mut out = dm_core::tr!("{}（{}）\n", "{} ({})\n", s(&pr["name"]), s(&pr["id"]));
             let m = &v["management"];
             let _ = writeln!(
                 out,
-                "管理リポジトリ: {}  {}",
-                s(&pr["root"]),
-                if m["git"].as_bool() != Some(true) {
-                    "git リポジトリではない".to_string()
-                } else if m["own_repository"].as_bool() != Some(true) {
-                    format!("別のリポジトリ（{}）の中", s(&m["toplevel"]))
-                } else {
-                    format!("git {}", s(&m["branch"]))
-                }
+                "{}",
+                dm_core::tr!(
+                    "管理リポジトリ: {}  {}",
+                    "Management repository: {}  {}",
+                    s(&pr["root"]),
+                    if m["git"].as_bool() != Some(true) {
+                        dm_core::text!("git リポジトリではない", "not a git repository").get().to_string()
+                    } else if m["own_repository"].as_bool() != Some(true) {
+                        dm_core::tr!("別のリポジトリ（{}）の中", "inside another repository ({})", s(&m["toplevel"]))
+                    } else {
+                        format!("git {}", s(&m["branch"]))
+                    }
+                )
             );
-            out.push_str("\n設定の進み具合:\n");
+            out.push_str(dm_core::text!("\n設定の進み具合:\n", "\nSetup progress:\n").get());
             for st in v["setup"].as_array().into_iter().flatten() {
                 let mark = match st["state"].as_str() {
                     Some("done") => "✓",
@@ -848,16 +1067,19 @@ pub fn render(op: &str, v: &Value) -> String {
                 };
                 let _ = writeln!(out, "  {mark} {}: {}", s(&st["label"]), s(&st["detail"]));
             }
-            out.push_str("\n構成:\n");
+            out.push_str(dm_core::text!("\n構成:\n", "\nStructure:\n").get());
             for a in v["systems"].as_array().into_iter().flatten() {
-                let _ = writeln!(out, "  {}（{}）", s(&a["name"]), s(&a["id"]));
+                let _ = writeln!(out, "{}", dm_core::tr!("  {}（{}）", "  {} ({})", s(&a["name"]), s(&a["id"])));
                 let remote_of = |r: &Value| {
                     let remote = r["remotes"][0]["url"].as_str().or(r["remotes"][0]["path"].as_str()).unwrap_or("-");
-                    let cloned =
-                        if r["checkout"]["cloned"].as_bool() == Some(true) { "取得済み" } else { "未取得" };
+                    let cloned = if r["checkout"]["cloned"].as_bool() == Some(true) {
+                        dm_core::text!("取得済み", "cloned").get()
+                    } else {
+                        dm_core::text!("未取得", "not cloned").get()
+                    };
                     format!("{remote}  {cloned}")
                 };
-                out.push_str("    ソース管理:\n");
+                out.push_str(dm_core::text!("    ソース管理:\n", "    Source control:\n").get());
                 for r in a["sources"].as_array().into_iter().flatten() {
                     let _ = writeln!(out, "      {}  {}", s(&r["id"]), remote_of(r));
                     for l in a["lines"].as_array().into_iter().flatten().filter(|l| l["repo"] == r["id"]) {
@@ -865,25 +1087,33 @@ pub fn render(op: &str, v: &Value) -> String {
                             l["artifacts"].as_array().into_iter().flatten().map(|x| s(&x["id"])).collect();
                         let _ = writeln!(
                             out,
-                            "        系列 {} @{} {}{}",
-                            s(&l["id"]),
-                            s(&l["branch"]),
-                            s(&l["status"]),
-                            if arts.is_empty() { String::new() } else { format!("  成果物 {}", arts.join(", ")) }
+                            "{}",
+                            dm_core::tr!(
+                                "        系列 {} @{} {}{}",
+                                "        line {} @{} {}{}",
+                                s(&l["id"]),
+                                s(&l["branch"]),
+                                s(&l["status"]),
+                                if arts.is_empty() {
+                                    String::new()
+                                } else {
+                                    dm_core::tr!("  成果物 {}", "  artifacts {}", arts.join(", "))
+                                }
+                            )
                         );
                     }
                 }
                 if a["deployments"].as_array().is_some_and(|d| !d.is_empty()) {
-                    out.push_str("    デプロイ管理:\n");
+                    out.push_str(dm_core::text!("    デプロイ管理:\n", "    Deployment:\n").get());
                 }
                 for d in a["deployments"].as_array().into_iter().flatten() {
                     let t = &d["target"];
                     let to = if t.is_null() {
-                        "反映先なし".to_string()
+                        dm_core::text!("反映先なし", "no target").get().to_string()
                     } else if t["mode"] == "tag" {
-                        format!("{} にタグ {}", s(&t["repo"]), s(&t["tag_pattern"]))
+                        dm_core::tr!("{} にタグ {}", "tag {1} on {0}", s(&t["repo"]), s(&t["tag_pattern"]))
                     } else {
-                        format!("{} の {}", s(&t["repo"]), s(&t["branch"]))
+                        dm_core::tr!("{} の {}", "{1} of {0}", s(&t["repo"]), s(&t["branch"]))
                     };
                     // ソースと別のリポジトリへ反映するときは、その連携先も出す
                     let other = a["deploy_repos"].as_array().into_iter().flatten().find(|r| r["id"] == t["repo"]);
@@ -893,15 +1123,23 @@ pub fn render(op: &str, v: &Value) -> String {
             }
             let issues = v["issues"].as_array().map_or(0, Vec::len);
             if issues > 0 {
-                let _ = writeln!(out, "\n設定の誤り・注意 {issues} 件（project validate で一覧）");
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    dm_core::tr!(
+                        "\n設定の誤り・注意 {issues} 件（project validate で一覧）",
+                        "\n{issues} configuration errors / warnings (list with project validate)"
+                    )
+                );
             }
             out
         }
         "change.adopt" => {
             let pr = &v["pr"];
             let mut out = if v["created"].as_bool() == Some(true) {
-                format!(
+                dm_core::tr!(
                     "PR #{} を {} として取り込みました（系列 {}、{} → {}、コミット {} 件）\n  {}\n",
+                    "Adopted PR #{} as {} (line {}, {} → {}, {} commits)\n  {}\n",
                     s(&pr["id"]),
                     s(&v["change"]),
                     s(&v["line"]),
@@ -914,10 +1152,10 @@ pub fn render(op: &str, v: &Value) -> String {
                 format!("{}\n", s(&v["message"]))
             };
             for w in v["warnings"].as_array().into_iter().flatten() {
-                let _ = writeln!(out, "  注意: {}", s(w));
+                let _ = writeln!(out, "{}", dm_core::tr!("  注意: {}", "  Warning: {}", s(w)));
             }
             if let Some(n) = v["next"].as_str() {
-                let _ = writeln!(out, "次: {n}");
+                let _ = writeln!(out, "{}", dm_core::tr!("次: {n}", "Next: {n}"));
             }
             out
         }
@@ -947,72 +1185,192 @@ pub fn render(op: &str, v: &Value) -> String {
         | "registry.delete" | "channel.create" | "channel.update" | "channel.delete" | "line.create"
         | "line.update" | "line.delete" | "artifact.create" | "artifact.update" | "artifact.delete" => {
             let what = match op {
-                "project.update" => format!("プロジェクト {} の設定を変更しました", s(&v["project"])),
-                "system.create" => format!("システム {} を追加しました（{}）", s(&v["system"]), s(&v["path"])),
-                "system.update" => format!("システム {} の設定を変更しました", s(&v["system"])),
-                "system.delete" => format!("システム {} を削除しました", s(&v["system"])),
+                "project.update" => dm_core::tr!(
+                    "プロジェクト {} の設定を変更しました",
+                    "Updated the settings of project {}",
+                    s(&v["project"])
+                ),
+                "system.create" => dm_core::tr!(
+                    "システム {} を追加しました（{}）",
+                    "Added system {} ({})",
+                    s(&v["system"]),
+                    s(&v["path"])
+                ),
+                "system.update" => dm_core::tr!(
+                    "システム {} の設定を変更しました",
+                    "Updated the settings of system {}",
+                    s(&v["system"])
+                ),
+                "system.delete" => dm_core::tr!("システム {} を削除しました", "Deleted system {}", s(&v["system"])),
                 "forge.create" => {
-                    format!("git ホスティングとの接続 {} を追加しました（{}）", s(&v["forge"]), s(&v["path"]))
+                    dm_core::tr!(
+                        "git ホスティングとの接続 {} を追加しました（{}）",
+                        "Added git hosting connection {} ({})",
+                        s(&v["forge"]),
+                        s(&v["path"])
+                    )
                 }
-                "forge.update" => format!("git ホスティングとの接続 {} を変更しました", s(&v["forge"])),
-                "forge.delete" => format!("git ホスティングとの接続 {} を削除しました", s(&v["forge"])),
+                "forge.update" => dm_core::tr!(
+                    "git ホスティングとの接続 {} を変更しました",
+                    "Updated git hosting connection {}",
+                    s(&v["forge"])
+                ),
+                "forge.delete" => dm_core::tr!(
+                    "git ホスティングとの接続 {} を削除しました",
+                    "Deleted git hosting connection {}",
+                    s(&v["forge"])
+                ),
                 "source.create" => {
-                    format!("システム {} のソース管理に {} を連携しました", s(&v["system"]), s(&v["source"]))
+                    dm_core::tr!(
+                        "システム {} のソース管理に {} を連携しました",
+                        "Linked {1} to the source control of system {0}",
+                        s(&v["system"]),
+                        s(&v["source"])
+                    )
                 }
                 "source.update" => {
-                    format!("システム {} のソース {} の連携を変更しました", s(&v["system"]), s(&v["source"]))
+                    dm_core::tr!(
+                        "システム {} のソース {} の連携を変更しました",
+                        "Updated source {1} of system {0}",
+                        s(&v["system"]),
+                        s(&v["source"])
+                    )
                 }
                 "source.delete" => {
-                    format!("システム {} のソース管理から {} を外しました", s(&v["system"]), s(&v["source"]))
+                    dm_core::tr!(
+                        "システム {} のソース管理から {} を外しました",
+                        "Unlinked {1} from the source control of system {0}",
+                        s(&v["system"]),
+                        s(&v["source"])
+                    )
                 }
                 "env.create" => {
-                    let mut t = format!("環境 {} を追加しました（並び: {}）", s(&v["env"]), join(&v["order"], " → "));
+                    let mut t = dm_core::tr!(
+                        "環境 {} を追加しました（並び: {}）",
+                        "Added environment {} (order: {})",
+                        s(&v["env"]),
+                        join(&v["order"], " → ")
+                    );
                     let skipped = join(&v["not_added_to"], ", ");
                     if !skipped.is_empty() {
-                        t.push_str(&format!("。使う環境を指定しているシステム（{skipped}）には加えていません"));
+                        t.push_str(&dm_core::tr!(
+                            "。使う環境を指定しているシステム（{skipped}）には加えていません",
+                            ". Not added to systems that specify their environments ({skipped})"
+                        ));
                     }
                     t
                 }
-                "env.update" => format!("環境 {} の設定を変更しました", s(&v["env"])),
-                "env.order" => format!("環境の並びを {} にしました", join(&v["order"], " → ")),
-                "env.delete" => format!("環境 {} を削除しました", s(&v["env"])),
-                "deploy.update" => format!(
+                "env.update" => {
+                    dm_core::tr!("環境 {} の設定を変更しました", "Updated the settings of environment {}", s(&v["env"]))
+                }
+                "env.order" => dm_core::tr!(
+                    "環境の並びを {} にしました",
+                    "Set the environment order to {}",
+                    join(&v["order"], " → ")
+                ),
+                "env.delete" => dm_core::tr!("環境 {} を削除しました", "Deleted environment {}", s(&v["env"])),
+                "deploy.update" => dm_core::tr!(
                     "システム {} の環境 {} のデプロイ管理を{}しました",
+                    "{2} the deployment of system {0} to environment {1}",
                     s(&v["system"]),
                     s(&v["env"]),
-                    if v["created"].as_bool() == Some(true) { "設定" } else { "変更" }
+                    if v["created"].as_bool() == Some(true) {
+                        dm_core::text!("設定", "Configured").get()
+                    } else {
+                        dm_core::text!("変更", "Updated").get()
+                    }
                 ),
                 "deploy.delete" => {
-                    format!("システム {} の環境 {} のデプロイ管理を外しました", s(&v["system"]), s(&v["env"]))
+                    dm_core::tr!(
+                        "システム {} の環境 {} のデプロイ管理を外しました",
+                        "Removed the deployment of system {} to environment {}",
+                        s(&v["system"]),
+                        s(&v["env"])
+                    )
                 }
-                "registry.create" => format!("レジストリ {} を追加しました（{}）", s(&v["registry"]), s(&v["path"])),
-                "registry.update" => format!("レジストリ {} を変更しました", s(&v["registry"])),
-                "registry.delete" => format!("レジストリ {} を削除しました", s(&v["registry"])),
-                "channel.create" => format!("Maven の置き場 {} を追加しました（{}）", s(&v["channel"]), s(&v["path"])),
-                "channel.update" => format!("Maven の置き場 {} を変更しました", s(&v["channel"])),
-                "channel.delete" => format!("Maven の置き場 {} を削除しました", s(&v["channel"])),
+                "registry.create" => dm_core::tr!(
+                    "レジストリ {} を追加しました（{}）",
+                    "Added registry {} ({})",
+                    s(&v["registry"]),
+                    s(&v["path"])
+                ),
+                "registry.update" => {
+                    dm_core::tr!("レジストリ {} を変更しました", "Updated registry {}", s(&v["registry"]))
+                }
+                "registry.delete" => {
+                    dm_core::tr!("レジストリ {} を削除しました", "Deleted registry {}", s(&v["registry"]))
+                }
+                "channel.create" => dm_core::tr!(
+                    "Maven の置き場 {} を追加しました（{}）",
+                    "Added Maven repository {} ({})",
+                    s(&v["channel"]),
+                    s(&v["path"])
+                ),
+                "channel.update" => {
+                    dm_core::tr!("Maven の置き場 {} を変更しました", "Updated Maven repository {}", s(&v["channel"]))
+                }
+                "channel.delete" => {
+                    dm_core::tr!("Maven の置き場 {} を削除しました", "Deleted Maven repository {}", s(&v["channel"]))
+                }
                 "line.create" => {
-                    let mut t = format!("システム {} に系列 {} を追加しました", s(&v["system"]), s(&v["line"]));
+                    let mut t = dm_core::tr!(
+                        "システム {} に系列 {} を追加しました",
+                        "Added line {1} to system {0}",
+                        s(&v["system"]),
+                        s(&v["line"])
+                    );
                     let replaced = join(&v["implicit_replaced"], ", ");
                     if !replaced.is_empty() {
-                        t.push_str(&format!("。リポジトリごとの暗黙の系列（{replaced}）は使わなくなります"));
+                        t.push_str(&dm_core::tr!(
+                            "。リポジトリごとの暗黙の系列（{replaced}）は使わなくなります",
+                            ". The implicit per-repository lines ({replaced}) are no longer used"
+                        ));
                     }
                     t
                 }
-                "line.update" => format!("システム {} の系列 {} を変更しました", s(&v["system"]), s(&v["line"])),
-                "line.delete" => format!("システム {} から系列 {} を削除しました", s(&v["system"]), s(&v["line"])),
+                "line.update" => dm_core::tr!(
+                    "システム {} の系列 {} を変更しました",
+                    "Updated line {1} of system {0}",
+                    s(&v["system"]),
+                    s(&v["line"])
+                ),
+                "line.delete" => dm_core::tr!(
+                    "システム {} から系列 {} を削除しました",
+                    "Deleted line {1} from system {0}",
+                    s(&v["system"]),
+                    s(&v["line"])
+                ),
                 "artifact.create" => {
-                    format!("系列 {} に成果物 {} を追加しました", s(&v["line"]), s(&v["artifact"]))
+                    dm_core::tr!(
+                        "系列 {} に成果物 {} を追加しました",
+                        "Added artifact {1} to line {0}",
+                        s(&v["line"]),
+                        s(&v["artifact"])
+                    )
                 }
                 "artifact.update" => {
-                    format!("系列 {} の成果物 {} を変更しました", s(&v["line"]), s(&v["artifact"]))
+                    dm_core::tr!(
+                        "系列 {} の成果物 {} を変更しました",
+                        "Updated artifact {1} of line {0}",
+                        s(&v["line"]),
+                        s(&v["artifact"])
+                    )
                 }
-                _ => format!("系列 {} から成果物 {} を外しました", s(&v["line"]), s(&v["artifact"])),
+                _ => dm_core::tr!(
+                    "系列 {} から成果物 {} を外しました",
+                    "Removed artifact {1} from line {0}",
+                    s(&v["line"]),
+                    s(&v["artifact"])
+                ),
             };
             let changed: Vec<String> = v["changed"].as_array().into_iter().flatten().map(s).collect();
             let mut out = if v.get("changed").is_some() && changed.is_empty() {
-                "変更はありません
-"
+                dm_core::text!(
+                    "変更はありません
+",
+                    "No changes\n"
+                )
+                .get()
                 .to_string()
             } else if changed.is_empty() {
                 format!(
@@ -1030,7 +1388,7 @@ pub fn render(op: &str, v: &Value) -> String {
             if c["git"].as_bool() == Some(false) {
                 let _ = writeln!(out, "  {}", s(&c["note"]));
             } else if let Some(id) = c["id"].as_str() {
-                let _ = writeln!(out, "  コミット {}", &id[..id.len().min(10)]);
+                let _ = writeln!(out, "{}", dm_core::tr!("  コミット {}", "  commit {}", &id[..id.len().min(10)]));
             }
             out
         }
@@ -1039,35 +1397,59 @@ pub fn render(op: &str, v: &Value) -> String {
             if op == "deploy.test" {
                 let _ = writeln!(
                     out,
-                    "反映先: {}（{}）",
-                    s(&v["repo"]),
-                    if v["mode"] == "tag" { format!("tag {}", s(&v["tag_pattern"])) } else { s(&v["mode"]) }
+                    "{}",
+                    dm_core::tr!(
+                        "反映先: {}（{}）",
+                        "Target: {} ({})",
+                        s(&v["repo"]),
+                        if v["mode"] == "tag" { format!("tag {}", s(&v["tag_pattern"])) } else { s(&v["mode"]) }
+                    )
                 );
             }
             let c = &v["credential"];
-            let _ = writeln!(out, "資格情報（{}）: {}", s(&c["method"]), s(&c["message"]));
+            let _ = writeln!(
+                out,
+                "{}",
+                dm_core::tr!("資格情報（{}）: {}", "Credentials ({}): {}", s(&c["method"]), s(&c["message"]))
+            );
             let r = if op == "forge.test" { &v["repository"] } else { v };
             if !r.is_null() {
-                let _ = writeln!(out, "リポジトリ: {}", s(&r["url"]));
+                let _ = writeln!(out, "{}", dm_core::tr!("リポジトリ: {}", "Repository: {}", s(&r["url"])));
                 if r["ok"].as_bool() == Some(true) {
                     let _ = writeln!(
                         out,
-                        "  読めました: 既定のブランチ {}、ブランチ {} 本、タグ {} 個",
-                        s(&r["default_branch"]),
-                        s(&r["branches"]),
-                        s(&r["tags"])
+                        "{}",
+                        dm_core::tr!(
+                            "  読めました: 既定のブランチ {}、ブランチ {} 本、タグ {} 個",
+                            "  Readable: default branch {}, {} branches, {} tags",
+                            s(&r["default_branch"]),
+                            s(&r["branches"]),
+                            s(&r["tags"])
+                        )
                     );
                     if r["branch"]["exists"].as_bool() == Some(false) {
-                        let _ = writeln!(out, "  ブランチ {} はありません", s(&r["branch"]["name"]));
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            dm_core::tr!(
+                                "  ブランチ {} はありません",
+                                "  Branch {} does not exist",
+                                s(&r["branch"]["name"])
+                            )
+                        );
                     }
                 } else {
-                    let _ = writeln!(out, "  読めません: {}", s(&r["error"]));
+                    let _ = writeln!(out, "{}", dm_core::tr!("  読めません: {}", "  Cannot read: {}", s(&r["error"])));
                 }
                 let pr = &r["pull_requests"];
                 if let Some(n) = pr["open"].as_u64() {
-                    let _ = writeln!(out, "  開いている PR {n} 件");
+                    let _ = writeln!(out, "{}", dm_core::tr!("  開いている PR {n} 件", "  {n} open PRs"));
                 } else if !pr["error"].is_null() {
-                    let _ = writeln!(out, "  PR を読めません: {}", s(&pr["error"]));
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        dm_core::tr!("  PR を読めません: {}", "  Cannot read PRs: {}", s(&pr["error"]))
+                    );
                 } else if !pr["message"].is_null() {
                     let _ = writeln!(out, "  {}", s(&pr["message"]));
                 }
@@ -1078,9 +1460,13 @@ pub fn render(op: &str, v: &Value) -> String {
             let mut out = String::new();
             if !v["credential"].is_null() {
                 let c = &v["credential"];
-                let _ = writeln!(out, "資格情報（{}）: {}", s(&c["method"]), s(&c["message"]));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    dm_core::tr!("資格情報（{}）: {}", "Credentials ({}): {}", s(&c["method"]), s(&c["message"]))
+                );
             }
-            let _ = writeln!(out, "置き場: {}", s(&v["url"]));
+            let _ = writeln!(out, "{}", dm_core::tr!("置き場: {}", "Store: {}", s(&v["url"])));
             if !v["message"].is_null() {
                 let _ = writeln!(out, "  {}", s(&v["message"]));
             }
@@ -1088,24 +1474,33 @@ pub fn render(op: &str, v: &Value) -> String {
             if !t.is_null() {
                 if t["ok"].as_bool() == Some(true) {
                     let (n, names) = if op == "registry.test" {
-                        (format!("タグ {} 個", s(&t["tags"])), &t["tag_names"])
+                        (dm_core::tr!("タグ {} 個", "{} tags", s(&t["tags"])), &t["tag_names"])
                     } else {
-                        (format!("版 {} 個", s(&t["versions"])), &t["version_names"])
+                        (dm_core::tr!("版 {} 個", "{} versions", s(&t["versions"])), &t["version_names"])
                     };
                     let first: Vec<String> = names.as_array().into_iter().flatten().take(8).map(s).collect();
-                    let _ = writeln!(out, "  読めました: {n}（{} …）", first.join(", "));
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        dm_core::tr!("  読めました: {n}（{} …）", "  Readable: {n} ({} …)", first.join(", "))
+                    );
                 } else {
-                    let _ = writeln!(out, "  読めません: {}", s(&t["error"]));
+                    let _ = writeln!(out, "{}", dm_core::tr!("  読めません: {}", "  Cannot read: {}", s(&t["error"])));
                 }
             }
             out
         }
         "publish.run" if v["dry_run"].as_bool() == Some(true) => {
-            let mut out = format!(
+            let mut out = dm_core::tr!(
                 "{} → {}: {}（承認 {} / {}）\n",
+                "{} → {}: {} (approvals {} / {})\n",
                 s(&v["change"]),
                 s(&v["env"]),
-                if v["ready"].as_bool() == Some(true) { "反映できます" } else { "反映できません" },
+                if v["ready"].as_bool() == Some(true) {
+                    dm_core::text!("反映できます", "can be published").get()
+                } else {
+                    dm_core::text!("反映できません", "cannot be published").get()
+                },
                 s(&v["approvals"]),
                 s(&v["required_approvals"])
             );

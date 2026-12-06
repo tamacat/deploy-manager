@@ -114,12 +114,22 @@ mod os {
     }
 
     fn last_error(what: &str) -> Error {
-        Error::io(format!("資格情報マネージャー（{what}）: {}", std::io::Error::last_os_error()))
+        Error::io(dm_core::tr!(
+            "資格情報マネージャー（{what}）: {}",
+            "Credential Manager ({what}): {}",
+            std::io::Error::last_os_error()
+        ))
     }
 
     pub fn set(account: &str, value: &str) -> Result<()> {
         if value.len() > MAX_BLOB {
-            return Err(Error::invalid("値が資格情報マネージャーの上限（2560 バイト）を超えています"));
+            return Err(Error::invalid(
+                dm_core::text!(
+                    "値が資格情報マネージャーの上限（2560 バイト）を超えています",
+                    "The value exceeds the Credential Manager limit (2560 bytes)"
+                )
+                .get(),
+            ));
         }
         let mut name = wide(&target(account));
         let mut user = wide(super::SERVICE);
@@ -135,7 +145,7 @@ mod os {
             c.Persist = CRED_PERSIST_LOCAL_MACHINE;
             CredWriteW(&c, 0)
         };
-        if ok == 0 { Err(last_error("保存")) } else { Ok(()) }
+        if ok == 0 { Err(last_error(dm_core::text!("保存", "write").get())) } else { Ok(()) }
     }
 
     pub fn get(account: &str) -> Result<Option<String>> {
@@ -147,14 +157,20 @@ mod os {
                 if std::io::Error::last_os_error().raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
                     return Ok(None);
                 }
-                return Err(last_error("読み取り"));
+                return Err(last_error(dm_core::text!("読み取り", "read").get()));
             }
             let c = &*p;
             let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec();
             CredFree(p as *const _);
-            String::from_utf8(bytes)
-                .map(Some)
-                .map_err(|_| Error::invalid("資格情報マネージャーの値が UTF-8 ではありません"))
+            String::from_utf8(bytes).map(Some).map_err(|_| {
+                Error::invalid(
+                    dm_core::text!(
+                        "資格情報マネージャーの値が UTF-8 ではありません",
+                        "The Credential Manager value is not UTF-8"
+                    )
+                    .get(),
+                )
+            })
         }
     }
 
@@ -165,7 +181,7 @@ mod os {
             if std::io::Error::last_os_error().raw_os_error() == Some(ERROR_NOT_FOUND as i32) {
                 return Ok(false);
             }
-            return Err(last_error("削除"));
+            return Err(last_error(dm_core::text!("削除", "delete").get()));
         }
         Ok(true)
     }
@@ -185,7 +201,9 @@ mod os {
     pub const AVAILABLE: bool = false;
     pub const NAME: &str = "file";
     pub fn set(_: &str, _: &str) -> Result<()> {
-        Err(dm_core::Error::invalid("OS のキーストアは未対応です"))
+        Err(dm_core::Error::invalid(
+            dm_core::text!("OS のキーストアは未対応です", "The OS keystore is not supported").get(),
+        ))
     }
     pub fn get(_: &str) -> Result<Option<String>> {
         Ok(None)
@@ -214,7 +232,10 @@ mod secret_tool {
     }
 
     fn spawn_error(e: std::io::Error) -> Error {
-        Error::tool(format!("secret-tool を実行できません（libsecret-tools が必要です）: {e}"))
+        Error::tool(dm_core::tr!(
+            "secret-tool を実行できません（libsecret-tools が必要です）: {e}",
+            "Cannot run secret-tool (libsecret-tools is required): {e}"
+        ))
     }
 
     pub fn set(account: &str, value: &str) -> Result<()> {
@@ -224,7 +245,15 @@ mod secret_tool {
         child
             .stdin
             .take()
-            .ok_or_else(|| Error::tool("secret-tool の標準入力を開けません"))?
+            .ok_or_else(|| {
+                Error::tool(
+                    dm_core::text!(
+                        "secret-tool の標準入力を開けません",
+                        "Cannot open the standard input of secret-tool"
+                    )
+                    .get(),
+                )
+            })?
             .write_all(value.as_bytes())
             .map_err(|e| Error::tool(format!("secret-tool: {e}")))?;
         let out = child.wait_with_output().map_err(spawn_error)?;
@@ -240,7 +269,11 @@ mod secret_tool {
         if !out.status.success() || out.stdout.is_empty() {
             return Ok(None); // 見つからない（または Secret Service が動いていない）
         }
-        let s = String::from_utf8(out.stdout).map_err(|_| Error::invalid("secret-tool の値が UTF-8 ではありません"))?;
+        let s = String::from_utf8(out.stdout).map_err(|_| {
+            Error::invalid(
+                dm_core::text!("secret-tool の値が UTF-8 ではありません", "The secret-tool value is not UTF-8").get(),
+            )
+        })?;
         Ok(Some(s.trim_end_matches('\n').to_string()))
     }
 

@@ -1,6 +1,7 @@
 <script>
   // 系列から出る成果物の追加・変更（artifact.create / artifact.update）。保存の前に置き場を読んで、版・タグを確かめる
   import Modal from './Modal.svelte';
+  import { t } from '../lib/i18n.js';
   import StoreProbe from './StoreProbe.svelte';
   import { act, call } from '../lib/state.svelte.js';
 
@@ -86,14 +87,14 @@
             repository: f.repository.trim(),
             // 既定（{version} だけ）なら書かない
             tags: (() => {
-              const t = f.tags.split(',').map((s) => s.trim()).filter(Boolean);
-              return t.length === 1 && t[0] === '{version}' ? '' : t.join(',');
+              const list = f.tags.split(',').map((s) => s.trim()).filter(Boolean);
+              return list.length === 1 && list[0] === '{version}' ? '' : list.join(',');
             })(),
           };
-    if (artifact) await act(`成果物 ${f.id} の変更`, 'artifact.update', { ...base, ...fields }, { inDialog: true });
+    if (artifact) await act(t('成果物 {id} の変更', { id: f.id }), 'artifact.update', { ...base, ...fields }, { inDialog: true });
     else {
       if (!fields.tags) delete fields.tags;
-      await act(`成果物 ${f.id} の追加`, 'artifact.create', { ...base, kind: f.kind, ...fields }, { inDialog: true });
+      await act(t('成果物 {id} の追加', { id: f.id }), 'artifact.create', { ...base, kind: f.kind, ...fields }, { inDialog: true });
     }
   }
 </script>
@@ -101,62 +102,62 @@
 {#if system && line}
   <Modal
     bind:open
-    title={artifact ? `系列 ${line.id} の成果物 ${artifact.id}` : `系列 ${line.id} に成果物を追加`}
-    confirmLabel={artifact ? '保存する' : '追加する'}
+    title={artifact ? t('系列 {line} の成果物 {id}', { line: line.id, id: artifact.id }) : t('系列 {line} に成果物を追加', { line: line.id })}
+    confirmLabel={artifact ? t('保存する') : t('追加する')}
     canConfirm={ok}
     onconfirm={save}>
-    <p class="small muted">CI がこの系列から出す成果物です。置き場の版・タグを読み、リリース（git のタグ）と紐づけて検査します。</p>
+    <p class="small muted">{t('CI がこの系列から出す成果物です。置き場の版・タグを読み、リリース（git のタグ）と紐づけて検査します。')}</p>
     {#if !artifact}
-      <label class="field">種類
+      <label class="field">{t('種類')}
         <select bind:value={f.kind}>
-          <option value="maven">Maven の成果物</option>
-          <option value="image">コンテナイメージ</option>
+          <option value="maven">{t('Maven の成果物')}</option>
+          <option value="image">{t('コンテナイメージ')}</option>
         </select>
       </label>
-      <label class="field">ID（系列の中で一意。例: jar、image）
+      <label class="field">{t('ID（系列の中で一意。例: jar、image）')}
         <input bind:value={f.id} autocomplete="off" />
-        {#if f.id && !idOk}<span class="small bad-text">使えない ID か、既にある成果物です</span>{/if}
+        {#if f.id && !idOk}<span class="small bad-text">{t('使えない ID か、既にある成果物です')}</span>{/if}
       </label>
     {:else}
-      <div class="small">種類: {f.kind === 'maven' ? 'Maven の成果物' : 'コンテナイメージ'}（種類は変えられません）</div>
+      <div class="small">{t('種類: {kind}（種類は変えられません）', { kind: f.kind === 'maven' ? t('Maven の成果物') : t('コンテナイメージ') })}</div>
     {/if}
     {#if f.kind === 'maven'}
       {#if channels.length}
-        <label class="field">Maven の置き場
+        <label class="field">{t('Maven の置き場')}
           <select bind:value={f.channel}>
-            {#each channels as c (c.id)}<option value={c.id}>{c.id}（{c.url}）</option>{/each}
+            {#each channels as c (c.id)}<option value={c.id}>{t('{name}（{id}）', { name: c.id, id: c.url })}</option>{/each}
           </select>
         </label>
       {:else}
-        <p class="small bad-text">Maven の置き場がありません。先に「接続」のタブで追加してください。</p>
+        <p class="small bad-text">{t('Maven の置き場がありません。先に「接続」のタブで追加してください。')}</p>
       {/if}
-      <label class="field">座標（groupId:artifactId）
+      <label class="field">{t('座標（groupId:artifactId）')}
         <input bind:value={f.coordinates} class="mono" placeholder="org.tamacat:tamacat-httpd" />
       </label>
     {:else}
       {#if registries.length}
-        <label class="field">レジストリ
+        <label class="field">{t('レジストリ')}
           <select bind:value={f.registry}>
-            {#each registries as r (r.id)}<option value={r.id}>{r.id}（{r.url}）</option>{/each}
+            {#each registries as r (r.id)}<option value={r.id}>{t('{name}（{id}）', { name: r.id, id: r.url })}</option>{/each}
           </select>
         </label>
       {:else}
-        <p class="small bad-text">レジストリがありません。先に「接続」のタブで追加してください。</p>
+        <p class="small bad-text">{t('レジストリがありません。先に「接続」のタブで追加してください。')}</p>
       {/if}
-      <label class="field">レジストリ上のリポジトリ名
+      <label class="field">{t('レジストリ上のリポジトリ名')}
         <input bind:value={f.repository} class="mono" placeholder="tamacat/tamacat-httpd" />
       </label>
-      <label class="field">タグの形（カンマ区切り。{'{version}'}・{'{date}'} を使えます。1.7・latest のような固定のタグは動くタグとして扱います）
+      <label class="field">{t('タグの形（カンマ区切り。{version}・{date} を使えます。1.7・latest のような固定のタグは動くタグとして扱います）')}
         <input bind:value={f.tags} class="mono" />
       </label>
     {/if}
     <div class="row">
-      <button type="button" onclick={test} disabled={probing || !ok}>{probing ? '確かめています…' : '確かめる'}</button>
-      <span class="small muted">{f.kind === 'maven' ? 'maven-metadata.xml の版' : 'レジストリのタグの一覧'}を読みます（読むだけ）</span>
+      <button type="button" onclick={test} disabled={probing || !ok}>{probing ? t('確かめています…') : t('確かめる')}</button>
+      <span class="small muted">{f.kind === 'maven' ? t('{file} の版を読みます（読むだけ）', { file: 'maven-metadata.xml' }) : t('レジストリのタグの一覧を読みます（読むだけ）')}</span>
     </div>
     {#if probe}<StoreProbe r={probe} versions={line?.versions ?? ''} />{/if}
     <p class="small muted">
-      system.toml の系列 {line.id} の [[line.artifact]] を{artifact ? '書き換えます（コメントは残します）' : '足します'}。{git ? '保存すると管理リポジトリにコミットします。' : '管理リポジトリが git ではないため、コミットはしません。'}
+      {artifact ? t('{file} の系列 {line} の {table} を書き換えます（コメントは残します）。', { file: 'system.toml', line: line.id, table: '[[line.artifact]]' }) : t('{file} の系列 {line} に {table} を足します。', { file: 'system.toml', line: line.id, table: '[[line.artifact]]' })}{git ? t('保存すると管理リポジトリにコミットします。') : t('管理リポジトリが git ではないため、コミットはしません。')}
     </p>
   </Modal>
 {/if}

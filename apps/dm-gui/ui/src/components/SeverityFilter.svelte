@@ -1,4 +1,5 @@
 <script>
+  import { t } from '../lib/i18n.js';
   // 深刻度の絞り込み（状態・検査・Finding で同じ形）。数は、選ぶと出る行の数
   /**
    * levels: [{ id, label, tone, count }]（重い順）。total: 「すべて」の数
@@ -7,10 +8,10 @@
   let { levels, total, value = $bindable('') } = $props();
 </script>
 
-<div class="sev-filter" role="group" aria-label="深刻度">
-  <span class="small muted">深刻度</span>
+<div class="sev-filter" role="group" aria-label={t('深刻度')}>
+  <span class="small muted">{t('深刻度')}</span>
   <button type="button" class="seg" class:on={value === ''} aria-pressed={value === ''} onclick={() => (value = '')}>
-    すべて <span class="n">{total}</span>
+    {t('すべて')} <span class="n">{total}</span>
   </button>
   {#each levels as l (l.id)}
     <button

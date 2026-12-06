@@ -1,16 +1,18 @@
 // 観測（inventory.*）の表示に使う共通の処理
+import { dateParts } from './prefs.svelte.js';
+import { t, tmap } from './i18n.js';
 
-export const lineStatusLabel = { active: '現行', maintained: '保守', dev: '開発中', eol: '終了' };
+export const lineStatusLabel = tmap({ active: '現行', maintained: '保守', dev: '開発中', eol: '終了' });
 export const lineStatusTone = { active: 'ok', maintained: 'info', dev: 'accent', eol: 'muted' };
 
 export const severityTone = { error: 'bad', warning: 'warn', info: 'info' };
-export const severityText = { error: 'エラー', warning: '警告', info: '情報' };
+export const severityText = tmap({ error: 'エラー', warning: '警告', info: '情報' });
 const rank = { error: 0, warning: 1, info: 2 };
 
-export const ciLabel = { success: '成功', failure: '失敗', pending: '実行中', none: 'なし', unknown: '不明' };
+export const ciLabel = tmap({ success: '成功', failure: '失敗', pending: '実行中', none: 'なし', unknown: '不明' });
 export const ciTone = { success: 'ok', failure: 'bad', pending: 'info', none: 'muted', unknown: 'warn' };
 
-export const changeKindLabel = {
+export const changeKindLabel = tmap({
   head: 'HEAD',
   release: 'リリース',
   ci: 'CI',
@@ -25,7 +27,7 @@ export const changeKindLabel = {
   branches_added: 'ブランチ',
   branches_removed: 'ブランチ',
   tags: 'タグ',
-};
+});
 export const changeKindTone = {
   release: 'ok',
   artifact: 'ok',
@@ -65,11 +67,11 @@ export function countBy(list) {
 
 /** 成果物を短く表す（Maven は最新の版、イメージはリリース・上流の版に当たるタグか最新の版のタグ） */
 export function artifactText(a) {
-  if (a.note === 'no_network') return '未取得';
-  if (a.errors?.length) return 'エラー';
-  if (a.kind === 'maven') return a.latest ?? 'なし';
-  if (a.current) return a.current.tag ?? '無い';
-  return a.version_tags?.[0]?.tag ?? a.latest?.tag ?? 'なし';
+  if (a.note === 'no_network') return t('未取得');
+  if (a.errors?.length) return t('エラー');
+  if (a.kind === 'maven') return a.latest ?? t('なし');
+  if (a.current) return a.current.tag ?? t('無い');
+  return a.version_tags?.[0]?.tag ?? a.latest?.tag ?? t('なし');
 }
 
 /** 成果物の色: その成果物への指摘の深刻度。指摘が無ければ ok */
@@ -84,29 +86,29 @@ export function artifactTone(a, findings) {
 export function remoteDiffs(l) {
   const out = [];
   for (const r of l.remotes ?? []) {
-    if (r.exists === false) out.push({ text: `${r.remote}: ブランチなし`, tone: 'warn' });
+    if (r.exists === false) out.push({ text: t('{remote}: ブランチなし', { remote: r.remote }), tone: 'warn' });
     else if (r.missing > 0 || r.extra > 0)
-      out.push({ text: `${r.remote}: ${r.missing > 0 ? `未反映 ${r.missing}` : ''}${r.extra > 0 ? ` 独自 ${r.extra}` : ''}`.trim(), tone: 'warn' });
+      out.push({ text: `${r.remote}: ${r.missing > 0 ? t('未反映 {n}', { n: r.missing }) : ''}${r.extra > 0 ? ` ${t('独自 {n}', { n: r.extra })}` : ''}`.trim(), tone: 'warn' });
   }
   return out;
 }
 
 /** ISO 8601 からの経過を短く表す */
 export function ago(iso, now = Date.now()) {
-  const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return '';
-  const s = Math.max(0, Math.round((now - t) / 1000));
-  if (s < 90) return 'たった今';
-  if (s < 5400) return `${Math.round(s / 60)} 分前`;
-  if (s < 172800) return `${Math.round(s / 3600)} 時間前`;
-  return `${Math.round(s / 86400)} 日前`;
+  const ms = new Date(iso).getTime();
+  if (Number.isNaN(ms)) return '';
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  if (s < 90) return t('たった今');
+  if (s < 5400) return t('{n} 分前', { n: Math.round(s / 60) });
+  if (s < 172800) return t('{n} 時間前', { n: Math.round(s / 3600) });
+  return t('{n} 日前', { n: Math.round(s / 86400) });
 }
 
-/** 手元の日付（YYYY-MM-DD） */
+/** 日付（YYYY-MM-DD。表示の設定のタイムゾーン） */
 export function day(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const p = dateParts(d);
+  return `${p.year}-${p.month}-${p.day}`;
 }

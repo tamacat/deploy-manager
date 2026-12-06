@@ -1,6 +1,7 @@
 <script>
   // 変化: 保存したスナップショットの一覧と、2 つの差（inventory.history / inventory.diff）
   import Badge from '../components/Badge.svelte';
+  import { t, tmap } from '../lib/i18n.js';
   import Loader from '../components/Loader.svelte';
   import { time } from '../lib/format.js';
   import { changeKindLabel, changeKindTone } from '../lib/inventory.js';
@@ -24,16 +25,16 @@
 
   const scopeText = (s) => {
     if (!s) return '—';
-    const t = s.system ? (s.line ? `${s.system} / ${s.line}` : s.system) : '全体';
-    return s.network === false ? `${t}（git のみ）` : t;
+    const where = s.system ? (s.line ? `${s.system} / ${s.line}` : s.system) : t('全体');
+    return s.network === false ? t('{where}（git のみ）', { where }) : where;
   };
-  const place = (c) => (c.line != null ? `${c.system} / ${c.line}` : c.repo ? `${c.system}（${c.repo}）` : c.system);
+  const place = (c) => (c.line != null ? `${c.system} / ${c.line}` : c.repo ? t('{name}（{id}）', { name: c.system, id: c.repo }) : c.system);
   const groups = [
-    ['', 'すべて'],
-    ['release', 'リリース・成果物'],
-    ['head', 'コミット・CI'],
-    ['pr', 'PR'],
-    ['branch', 'ブランチ・タグ'],
+    ['', () => t('すべて')],
+    ['release', () => t('リリース・成果物')],
+    ['head', () => t('コミット・CI')],
+    ['pr', () => 'PR'],
+    ['branch', () => t('ブランチ・タグ')],
   ];
   const inGroup = (c, g) =>
     !g ||
@@ -45,34 +46,34 @@
 
 <div class="stack">
   <header>
-    <h1>変化</h1>
-    <div class="muted small">収集するたびに保存した状態（スナップショット）を比べ、リリース・成果物・コミット・PR・ブランチの変化を並べます</div>
+    <h1>{t('変化')}</h1>
+    <div class="muted small">{t('収集するたびに保存した状態（スナップショット）を比べ、リリース・成果物・コミット・PR・ブランチの変化を並べます')}</div>
   </header>
 
   <Loader load={loadHistory} deps={[ui.project, ui.tick]}>
     {#snippet children(hist)}
       {#if hist.length < 2}
         <div class="card">
-          <div class="empty">比べるには 2 回以上収集してください（保存したスナップショット: {hist.length}）</div>
+          <div class="empty">{t('比べるには 2 回以上収集してください（保存したスナップショット: {n}）', { n: hist.length })}</div>
         </div>
       {:else}
         <div class="row wrap">
-          <label class="field">比べる元
+          <label class="field">{t('比べる元')}
             <select bind:value={from}>
-              <option value="">「先」の 1 つ前</option>
-              {#each hist as h (h.snapshot)}<option value={h.snapshot}>{time(h.collected_at)}（{scopeText(h.scope)}）</option>{/each}
+              <option value="">{t('「先」の 1 つ前')}</option>
+              {#each hist as h (h.snapshot)}<option value={h.snapshot}>{t('{name}（{id}）', { name: time(h.collected_at), id: scopeText(h.scope) })}</option>{/each}
             </select>
           </label>
           <span class="arrow">→</span>
-          <label class="field">比べる先
+          <label class="field">{t('比べる先')}
             <select bind:value={to}>
-              <option value="">最新</option>
-              {#each hist as h (h.snapshot)}<option value={h.snapshot}>{time(h.collected_at)}（{scopeText(h.scope)}）</option>{/each}
+              <option value="">{t('最新')}</option>
+              {#each hist as h (h.snapshot)}<option value={h.snapshot}>{t('{name}（{id}）', { name: time(h.collected_at), id: scopeText(h.scope) })}</option>{/each}
             </select>
           </label>
-          <label class="field">種類
+          <label class="field">{t('種類')}
             <select bind:value={kind}>
-              {#each groups as [g, label] (g)}<option value={g}>{label}</option>{/each}
+              {#each groups as [g, label] (g)}<option value={g}>{label()}</option>{/each}
             </select>
           </label>
         </div>
@@ -80,18 +81,18 @@
         <Loader load={loadDiff} deps={[from, to, ui.tick]}>
           {#snippet children(d)}
             {#if !d}
-              <div class="card"><div class="empty">選んだスナップショットより前のものがありません</div></div>
+              <div class="card"><div class="empty">{t('選んだスナップショットより前のものがありません')}</div></div>
             {:else}
               {@const cs = d.changes.filter((c) => inGroup(c, kind))}
               <section class="card">
                 <header>
                   <h2>{time(d.from.collected_at)} → {time(d.to.collected_at)}</h2>
-                  <span class="muted small">{cs.length} 件</span>
+                  <span class="muted small">{t('{n} 件', { n: cs.length })}</span>
                 </header>
                 <div class="flush">
                   {#if cs.length}
                     <table>
-                      <thead><tr><th>場所</th><th>種類</th><th>変化</th></tr></thead>
+                      <thead><tr><th>{t('場所')}</th><th>{t('種類')}</th><th>{t('変化')}</th></tr></thead>
                       <tbody>
                         {#each cs as c, n (n)}
                           {@const first = n === 0 || place(cs[n - 1]) !== place(c)}
@@ -105,7 +106,7 @@
                       </tbody>
                     </table>
                   {:else}
-                    <div class="empty">変化はありません</div>
+                    <div class="empty">{t('変化はありません')}</div>
                   {/if}
                 </div>
               </section>
@@ -114,10 +115,10 @@
         </Loader>
 
         <section class="card">
-          <header><h2>保存したスナップショット</h2></header>
+          <header><h2>{t('保存したスナップショット')}</h2></header>
           <div class="flush">
             <table>
-              <thead><tr><th>日時</th><th>集めた範囲</th><th class="num">系列</th><th class="num">リポジトリ</th><th>名前</th></tr></thead>
+              <thead><tr><th>{t('日時')}</th><th>{t('集めた範囲')}</th><th class="num">{t('系列')}</th><th class="num">{t('リポジトリ')}</th><th>{t('名前')}</th></tr></thead>
               <tbody>
                 {#each hist as h (h.snapshot)}
                   <tr>

@@ -246,8 +246,9 @@ impl ChangeRequest {
     /// 状態を変える。許されない遷移はエラー。
     pub fn transition(&mut self, to: State, actor: &Actor, note: Option<String>) -> Result<()> {
         if !can_transition(self.state, to) {
-            return Err(Error::denied(format!(
+            return Err(Error::denied(dm_core::tr!(
                 "{}: {} から {} には進めません",
+                "{}: cannot go from {} to {}",
                 self.id,
                 self.state.as_str(),
                 to.as_str()

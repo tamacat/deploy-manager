@@ -1,24 +1,27 @@
+import { dateParts } from './prefs.svelte.js';
+import { t, tmap } from './i18n.js';
 export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'];
 
-export const severityLabel = {
+export const severityLabel = tmap({
   critical: '重大',
   high: '高',
   medium: '中',
   low: '低',
+  unknown: '不明',
   info: '情報',
-};
+});
 
-export const kindLabel = {
+export const kindLabel = tmap({
   malicious: '悪意あるパッケージ',
   vulnerability: '脆弱性',
   eol: 'EOL',
   deprecated: '非推奨',
   outdated: '更新あり',
-};
+});
 
 export const STATES = ['proposed', 'validated', 'approved', 'published', 'verified', 'rejected', 'closed'];
 
-export const stateLabel = {
+export const stateLabel = tmap({
   proposed: '提案',
   validated: '検証済み',
   approved: '承認済み',
@@ -26,7 +29,7 @@ export const stateLabel = {
   verified: '確認済み',
   rejected: '却下',
   closed: '取り下げ',
-};
+});
 
 /** 状態ごとのバッジの色 */
 export const stateTone = {
@@ -39,15 +42,15 @@ export const stateTone = {
   closed: 'muted',
 };
 
-export const statusLabel = { added: '追加', removed: '削除', changed: '変更', same: '同じ' };
+export const statusLabel = tmap({ added: '追加', removed: '削除', changed: '変更', same: '同じ' });
 
-/** ISO 8601 を手元の時刻で短く表す */
+/** ISO 8601 を、表示の設定のタイムゾーンで短く表す */
 export function time(iso) {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  const p = dateParts(d);
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
 }
 
 export const short = (sha) => (sha ? String(sha).slice(0, 10) : '—');
@@ -71,8 +74,8 @@ export function bytes(n) {
 /** 深刻度の並び（高い順） */
 export const severities = ['critical', 'high', 'medium', 'low', 'unknown'];
 
-export const actor = (a) => (a ? `${a.id}${a.kind && a.kind !== 'human' ? `（${a.kind}）` : ''}` : '—');
+export const actor = (a) => (a ? (a.kind && a.kind !== 'human' ? t('{name}（{id}）', { name: a.id, id: a.kind }) : a.id) : '—');
 
-export function count(n, unit = '件') {
-  return `${n ?? 0} ${unit}`;
+export function count(n) {
+  return t('{n} 件', { n: n ?? 0 });
 }

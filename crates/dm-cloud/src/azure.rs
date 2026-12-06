@@ -112,8 +112,12 @@ impl Entra {
         }
         let mut c = self.read_cache();
         c.as_object_mut().map(|o| o.remove("refresh_token"));
-        let at =
-            tok["access_token"].as_str().ok_or_else(|| Error::tool("トークンの応答に access_token がありません"))?;
+        let at = tok["access_token"].as_str().ok_or_else(|| {
+            Error::tool(
+                dm_core::text!("トークンの応答に access_token がありません", "The token response has no access_token")
+                    .get(),
+            )
+        })?;
         if !c["tokens"].is_object() {
             c["tokens"] = json!({});
         }
@@ -130,9 +134,12 @@ impl Entra {
             &Request::new("POST", self.endpoint("devicecode"))
                 .form(&[("client_id", &self.client_id), ("scope", &full_scope)]),
         )?;
-        let dev = r.error_for_status("Entra ID のデバイスコード要求")?.json()?;
-        notify(&format!(
+        let dev = r
+            .error_for_status(dm_core::text!("Entra ID のデバイスコード要求", "Entra ID device code request").get())?
+            .json()?;
+        notify(&dm_core::tr!(
             "ブラウザで {} を開き、コード {} を入力してサインインしてください",
+            "Open {} in a browser, enter code {} and sign in",
             dev["verification_uri"].as_str().unwrap_or("https://microsoft.com/devicelogin"),
             dev["user_code"].as_str().unwrap_or_default()
         ));
@@ -141,7 +148,13 @@ impl Entra {
         let device_code = dev["device_code"].as_str().unwrap_or_default().to_string();
         loop {
             if now_secs() > deadline {
-                return Err(Error::denied("サインインの期限が切れました。もう一度実行してください"));
+                return Err(Error::denied(
+                    dm_core::text!(
+                        "サインインの期限が切れました。もう一度実行してください",
+                        "The sign-in expired. Run it again"
+                    )
+                    .get(),
+                ));
             }
             poll_interval(interval);
             let (status, tok) = self.token_request(
@@ -160,8 +173,9 @@ impl Entra {
                 Some("authorization_pending") => {}
                 Some("slow_down") => interval += 5,
                 other => {
-                    return Err(Error::denied(format!(
+                    return Err(Error::denied(dm_core::tr!(
                         "Entra ID のサインインに失敗しました: {}",
+                        "Entra ID sign-in failed: {}",
                         other.unwrap_or("unknown")
                     )));
                 }
@@ -182,8 +196,9 @@ impl Entra {
             return Ok(Secret::new(at));
         }
         let need_login = || {
-            Error::denied(format!(
+            Error::denied(dm_core::tr!(
                 "Entra ID（テナント {}）にサインインしていません。`dm auth login` を実行してください",
+                "Not signed in to Entra ID (tenant {}). Run `dm auth login`",
                 self.tenant
             ))
         };
@@ -222,7 +237,11 @@ fn federated_token(http: &Client, authority: &str, scope: &str) -> Result<Option
         ("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"),
         ("client_assertion", assertion.trim()),
     ]))?;
-    let v = r.error_for_status("Entra ID（Workload Identity Federation）")?.json()?;
+    let v = r
+        .error_for_status(
+            dm_core::text!("Entra ID（Workload Identity Federation）", "Entra ID (Workload Identity Federation)").get(),
+        )?
+        .json()?;
     Ok(v["access_token"].as_str().map(Secret::new))
 }
 

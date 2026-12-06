@@ -107,7 +107,11 @@ pub fn list_open_pull_requests(
 ) -> Result<Vec<OpenPullRequest>> {
     match forge.kind {
         ForgeKind::Github => github::list_open(http, forge, path, cred),
-        other => Err(Error::invalid(format!("{} の PR の一覧には対応していません", other.as_str()))),
+        other => Err(Error::invalid(dm_core::tr!(
+            "{} の PR の一覧には対応していません",
+            "Listing PRs is not supported for {}",
+            other.as_str()
+        ))),
     }
 }
 
@@ -121,7 +125,11 @@ pub fn commit_ci_status(
 ) -> Result<CiStatus> {
     match forge.kind {
         ForgeKind::Github => github::ci_status(http, forge, path, cred, commit),
-        other => Err(Error::invalid(format!("{} の CI の状態には対応していません", other.as_str()))),
+        other => Err(Error::invalid(dm_core::tr!(
+            "{} の CI の状態には対応していません",
+            "CI status is not supported for {}",
+            other.as_str()
+        ))),
     }
 }
 
@@ -141,12 +149,26 @@ pub fn api_base(forge: &ForgeFile) -> Result<String> {
             None | Some("https://github.com") => "https://api.github.com".into(),
             Some(b) => format!("{b}/api/v3"),
         },
-        ForgeKind::AzureDevops => base.ok_or_else(|| Error::invalid("azure-devops には base_url が必要です"))?.into(),
+        ForgeKind::AzureDevops => base
+            .ok_or_else(|| {
+                Error::invalid(
+                    dm_core::text!("azure-devops には base_url が必要です", "azure-devops requires base_url").get(),
+                )
+            })?
+            .into(),
         ForgeKind::Codecommit => {
-            let region = forge.region.as_deref().ok_or_else(|| Error::invalid("codecommit には region が必要です"))?;
+            let region = forge.region.as_deref().ok_or_else(|| {
+                Error::invalid(dm_core::text!("codecommit には region が必要です", "codecommit requires region").get())
+            })?;
             format!("https://codecommit.{region}.amazonaws.com")
         }
-        other => return Err(Error::invalid(format!("{} の API には対応していません", other.as_str()))),
+        other => {
+            return Err(Error::invalid(dm_core::tr!(
+                "{} の API には対応していません",
+                "The API of {} is not supported",
+                other.as_str()
+            )));
+        }
     })
 }
 
@@ -182,7 +204,9 @@ pub fn create_pull_request(
         ForgeKind::Github => github::create(http, forge, path, cred, pr),
         ForgeKind::AzureDevops => azdo::create(http, forge, path, cred, pr),
         ForgeKind::Codecommit => codecommit::create(http, forge, path, cred, pr),
-        other => Err(Error::invalid(format!("{} では PR を作れません", other.as_str()))),
+        other => {
+            Err(Error::invalid(dm_core::tr!("{} では PR を作れません", "PRs cannot be created on {}", other.as_str())))
+        }
     }
 }
 
@@ -197,7 +221,11 @@ pub fn get_pull_request(
         ForgeKind::Github => github::get(http, forge, path, cred, id),
         ForgeKind::AzureDevops => azdo::get(http, forge, path, cred, id),
         ForgeKind::Codecommit => codecommit::get(http, forge, path, cred, id),
-        other => Err(Error::invalid(format!("{} の PR は取得できません", other.as_str()))),
+        other => Err(Error::invalid(dm_core::tr!(
+            "{} の PR は取得できません",
+            "PRs cannot be fetched from {}",
+            other.as_str()
+        ))),
     }
 }
 
@@ -223,7 +251,10 @@ mod github {
         cred: Option<&Credential>,
     ) -> Result<Vec<OpenPullRequest>> {
         let url = format!("{}/repos/{}/pulls?state=open&per_page=100", api_base(f)?, trim_git(path));
-        let v = http.send(&req_opt(Request::get(url), cred))?.error_for_status("GitHub の PR の一覧")?.json()?;
+        let v = http
+            .send(&req_opt(Request::get(url), cred))?
+            .error_for_status(dm_core::text!("GitHub の PR の一覧", "GitHub PR list").get())?
+            .json()?;
         Ok(v.as_array()
             .into_iter()
             .flatten()
@@ -255,16 +286,19 @@ mod github {
         commit: &str,
     ) -> Result<CiStatus> {
         if !commit.chars().all(|c| c.is_ascii_hexdigit()) || commit.is_empty() {
-            return Err(Error::invalid(format!("コミット {commit:?} は使えません")));
+            return Err(Error::invalid(dm_core::tr!(
+                "コミット {commit:?} は使えません",
+                "Commit {commit:?} cannot be used"
+            )));
         }
         let base = format!("{}/repos/{}/commits/{commit}", api_base(f)?, trim_git(path));
         let runs = http
             .send(&req_opt(Request::get(format!("{base}/check-runs?per_page=100")), cred))?
-            .error_for_status("GitHub の check-runs")?
+            .error_for_status(dm_core::text!("GitHub の check-runs", "GitHub check-runs").get())?
             .json()?;
         let statuses = http
             .send(&req_opt(Request::get(format!("{base}/status")), cred))?
-            .error_for_status("GitHub のステータス")?
+            .error_for_status(dm_core::text!("GitHub のステータス", "GitHub statuses").get())?
             .json()?;
         let mut st = CiStatus { state: String::new(), total: 0, failed: Vec::new(), pending: Vec::new() };
         for r in runs["check_runs"].as_array().into_iter().flatten() {
@@ -333,18 +367,21 @@ mod github {
         let body = json!({ "title": pr.title, "head": pr.source_branch, "base": pr.target_branch, "body": pr.body });
         let v = http
             .send(&req(Request::new("POST", url), cred).json(&body))?
-            .error_for_status("GitHub の PR 作成")?
+            .error_for_status(dm_core::text!("GitHub の PR 作成", "GitHub PR creation").get())?
             .json()?;
         Ok(parse(&v))
     }
 
     pub fn get(http: &Client, f: &ForgeFile, path: &str, cred: &Credential, id: &str) -> Result<PullRequest> {
         let base = format!("{}/repos/{}/pulls/{}", api_base(f)?, trim_git(path), dm_http::url_encode(id));
-        let v = http.send(&req(Request::get(base.clone()), cred))?.error_for_status("GitHub の PR 取得")?.json()?;
+        let v = http
+            .send(&req(Request::get(base.clone()), cred))?
+            .error_for_status(dm_core::text!("GitHub の PR 取得", "GitHub PR fetch").get())?
+            .json()?;
         let mut pr = parse(&v);
         let reviews = http
             .send(&req(Request::get(format!("{base}/reviews?per_page=100")), cred))?
-            .error_for_status("GitHub の PR レビュー取得")?
+            .error_for_status(dm_core::text!("GitHub の PR レビュー取得", "GitHub PR review fetch").get())?
             .json()?;
         // レビュアーごとの最新の状態（APPROVED / CHANGES_REQUESTED / DISMISSED）
         let mut latest: Vec<(String, String, Option<String>)> = Vec::new();
@@ -373,7 +410,10 @@ mod azdo {
     fn split(path: &str) -> Result<(String, String)> {
         let p = trim_git(path);
         let (project, repo) = p.split_once("/_git/").ok_or_else(|| {
-            Error::invalid(format!("Azure DevOps のパス {path:?} は <project>/_git/<repo> の形にしてください"))
+            Error::invalid(dm_core::tr!(
+                "Azure DevOps のパス {path:?} は <project>/_git/<repo> の形にしてください",
+                "Azure DevOps path {path:?} must have the form <project>/_git/<repo>"
+            ))
         })?;
         Ok((project.to_string(), repo.to_string()))
     }
@@ -443,7 +483,7 @@ mod azdo {
         });
         let v = http
             .send(&auth(Request::new("POST", format!("{api}?api-version=7.1")), cred).json(&body))?
-            .error_for_status("Azure DevOps の PR 作成")?
+            .error_for_status(dm_core::text!("Azure DevOps の PR 作成", "Azure DevOps PR creation").get())?
             .json()?;
         Ok(parse(&v, &web))
     }
@@ -452,7 +492,7 @@ mod azdo {
         let (api, web) = api(f, path)?;
         let v = http
             .send(&auth(Request::get(format!("{api}/{}?api-version=7.1", dm_http::url_encode(id))), cred))?
-            .error_for_status("Azure DevOps の PR 取得")?
+            .error_for_status(dm_core::text!("Azure DevOps の PR 取得", "Azure DevOps PR fetch").get())?
             .json()?;
         Ok(parse(&v, &web))
     }
@@ -463,9 +503,17 @@ mod codecommit {
 
     fn call(http: &Client, f: &ForgeFile, cred: &Credential, op: &str, body: Value) -> Result<Value> {
         let Credential::Aws(creds) = cred else {
-            return Err(Error::invalid("CodeCommit の API には AWS の認証情報（auth.method = \"sigv4\"）が必要です"));
+            return Err(Error::invalid(
+                dm_core::text!(
+                    "CodeCommit の API には AWS の認証情報（auth.method = \"sigv4\"）が必要です",
+                    "The CodeCommit API requires AWS credentials (auth.method = \"sigv4\")"
+                )
+                .get(),
+            ));
         };
-        let region = f.region.as_deref().ok_or_else(|| Error::invalid("codecommit には region が必要です"))?;
+        let region = f.region.as_deref().ok_or_else(|| {
+            Error::invalid(dm_core::text!("codecommit には region が必要です", "codecommit requires region").get())
+        })?;
         let req = Request::new("POST", format!("{}/", api_base(f)?))
             .raw_body("application/x-amz-json-1.1", serde_json::to_vec(&body).unwrap_or_default())
             .header("X-Amz-Target", format!("CodeCommit_20150413.{op}"));

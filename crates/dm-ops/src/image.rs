@@ -65,7 +65,7 @@ fn engine(ctx: &Context) -> Result<(Tool, &'static str)> {
         }
     }
     Err(Error::not_found(
-        "コンテナエンジン（podman / docker）が見つかりません（PATH に置くか、workspace.toml の [tools.podman] で指定してください）",
+        dm_core::text!("コンテナエンジン（podman / docker）が見つかりません（PATH に置くか、workspace.toml の [tools.podman] で指定してください）", "No container engine (podman / docker) found (put it on PATH, or set it in [tools.podman] of workspace.toml)").get(),
     ))
 }
 
@@ -110,7 +110,7 @@ pub(crate) fn build_and_scan(
     let context = rel_path(&workdir, im.context.as_deref().unwrap_or("."));
     let dockerfile = rel_path(&workdir, im.dockerfile.as_deref().unwrap_or("Dockerfile"));
     if !dockerfile.is_file() {
-        return Err(Error::not_found(format!("{} がありません", dockerfile.display())));
+        return Err(Error::not_found(dm_core::tr!("{} がありません", "{} does not exist", dockerfile.display())));
     }
     std::fs::create_dir_all(out_dir).map_err(|e| Error::io_at(out_dir, e))?;
     let archive = out_dir.join(format!("{}.oci.tar", im.id));
@@ -124,7 +124,11 @@ pub(crate) fn build_and_scan(
     build.push(context.into_os_string());
     let out = dm_exec::run(&engine, &build, Some(&workdir))?;
     if !out.success() {
-        return Err(Error::tool(format!("{engine_name} build に失敗しました: {}", tail(&out.stderr))));
+        return Err(Error::tool(dm_core::tr!(
+            "{engine_name} build に失敗しました: {}",
+            "{engine_name} build failed: {}",
+            tail(&out.stderr)
+        )));
     }
     let mut save = if engine_name == "podman" {
         args(&["save", "--format", "oci-archive", "--output"])
@@ -137,7 +141,11 @@ pub(crate) fn build_and_scan(
     let _ = dm_exec::run(&engine, &args(&["rmi", &tag]), None); // 手元のエンジンにタグを残さない
     let out = out?;
     if !out.success() {
-        return Err(Error::tool(format!("{engine_name} save に失敗しました: {}", tail(&out.stderr))));
+        return Err(Error::tool(dm_core::tr!(
+            "{engine_name} save に失敗しました: {}",
+            "{engine_name} save failed: {}",
+            tail(&out.stderr)
+        )));
     }
     let img = dm_oci::archive::Archive::open(&archive)?.image()?;
 
@@ -159,7 +167,9 @@ fn scan(ctx: &Context, app: &App, im: &ImageDef, archive: &Path, built: &mut Ima
     let tool = trivy(ctx);
     // trivy の --input は docker-archive の tar か OCI Image Layout のディレクトリを読むため、ディレクトリに展開する。
     // OCI の入力は `<パス>:<タグ>` として `:` で分けられるため、Windows のドライブ名（`C:`）を含まない相対パスで渡す
-    let parent = archive.parent().ok_or_else(|| Error::invalid(format!("{} を扱えません", archive.display())))?;
+    let parent = archive
+        .parent()
+        .ok_or_else(|| Error::invalid(dm_core::tr!("{} を扱えません", "Cannot handle {}", archive.display())))?;
     let name = format!("{}.layout", im.id);
     let layout = parent.join(&name);
     let _ = std::fs::remove_dir_all(&layout);
@@ -172,14 +182,16 @@ fn scan(ctx: &Context, app: &App, im: &ImageDef, archive: &Path, built: &mut Ima
     let _ = std::fs::remove_dir_all(&layout);
     let out = out?;
     if !out.success() {
-        return Err(Error::tool(format!("trivy に失敗しました: {}", tail(&out.stderr))));
+        return Err(Error::tool(dm_core::tr!("trivy に失敗しました: {}", "trivy failed: {}", tail(&out.stderr))));
     }
-    let report: serde_json::Value =
-        serde_json::from_str(&out.stdout).map_err(|e| Error::tool(format!("trivy の出力を読めません: {e}")))?;
+    let report: serde_json::Value = serde_json::from_str(&out.stdout)
+        .map_err(|e| Error::tool(dm_core::tr!("trivy の出力を読めません: {e}", "Cannot read the trivy output: {e}")))?;
     let ignored = dm_scan::vex_ignored(app)?;
     let threshold = match im.fail_on.as_deref() {
         Some("none") => None,
-        Some(s) => Some(Severity::parse(s).ok_or_else(|| Error::invalid(format!("fail_on {s:?} は使えません")))?),
+        Some(s) => Some(Severity::parse(s).ok_or_else(|| {
+            Error::invalid(dm_core::tr!("fail_on {s:?} は使えません", "fail_on {s:?} cannot be used"))
+        })?),
         None => Some(Severity::Critical),
     };
     let mut blocking = std::collections::BTreeSet::new();
@@ -213,7 +225,10 @@ pub(crate) fn render_tags(t: &ImageTarget, app: &str, env: &str, cr: &ChangeRequ
             if dm_oci::valid_tag(&tag) {
                 Ok(tag)
             } else {
-                Err(Error::invalid(format!("タグ {tag:?} は使えません（tags を確認してください）")))
+                Err(Error::invalid(dm_core::tr!(
+                    "タグ {tag:?} は使えません（tags を確認してください）",
+                    "Tag {tag:?} cannot be used (check tags)"
+                )))
             }
         })
         .collect()
@@ -223,13 +238,22 @@ pub(crate) fn render_tags(t: &ImageTarget, app: &str, env: &str, cr: &ChangeRequ
 pub(crate) fn blockers(p: &Project, app: &App, cr: &ChangeRequest, env: &str, t: &ImageTarget) -> Vec<String> {
     let mut out = Vec::new();
     let Some(im) = app.def.images.iter().find(|i| i.id == t.image) else {
-        return vec![format!("イメージ {} は systems/{}/system.toml にありません", t.image, app.id)];
+        return vec![dm_core::tr!(
+            "イメージ {} は systems/{}/system.toml にありません",
+            "Image {} is not in systems/{}/system.toml",
+            t.image,
+            app.id
+        )];
     };
     if !p.registries.contains_key(&im.registry) {
-        out.push(format!("レジストリ {} がありません", im.registry));
+        out.push(dm_core::tr!("レジストリ {} がありません", "Registry {} does not exist", im.registry));
     }
     if build_of(cr, &im.id).is_none() {
-        out.push(format!("イメージ {} は検証でビルドされていません（change.validate を実行してください）", im.id));
+        out.push(dm_core::tr!(
+            "イメージ {} は検証でビルドされていません（change.validate を実行してください）",
+            "Image {} was not built during validation (run change.validate)",
+            im.id
+        ));
     }
     if let Err(e) = render_tags(t, &app.id, env, cr) {
         out.push(e.message);
@@ -250,14 +274,16 @@ pub(crate) fn publish(
     env: &str,
     t: &ImageTarget,
 ) -> Result<ImageRecord> {
-    let im = app
-        .def
-        .images
-        .iter()
-        .find(|i| i.id == t.image)
-        .ok_or_else(|| Error::not_found(format!("イメージ {} がありません", t.image)))?;
-    let built = build_of(cr, &im.id)
-        .ok_or_else(|| Error::invalid(format!("イメージ {} は検証でビルドされていません", im.id)))?;
+    let im = app.def.images.iter().find(|i| i.id == t.image).ok_or_else(|| {
+        Error::not_found(dm_core::tr!("イメージ {} がありません", "Image {} does not exist", t.image))
+    })?;
+    let built = build_of(cr, &im.id).ok_or_else(|| {
+        Error::invalid(dm_core::tr!(
+            "イメージ {} は検証でビルドされていません",
+            "Image {} was not built during validation",
+            im.id
+        ))
+    })?;
     let tags = render_tags(t, &app.id, env, cr)?;
     let reg = crate::auth::registry(ctx, p, &im.registry)?;
     let exists = reg.manifest_digest(&im.repository, &built.digest)?.is_some();
@@ -266,8 +292,9 @@ pub(crate) fn publish(
     } else {
         let path = Path::new(&built.archive);
         if !path.is_file() {
-            return Err(Error::not_found(format!(
+            return Err(Error::not_found(dm_core::tr!(
                 "イメージ {} はレジストリになく、アーカイブ（{}）もありません。change.validate でビルドし直してください",
+                "Image {} is neither in the registry nor in an archive ({}). Rebuild it with change.validate",
                 im.id,
                 path.display()
             )));
@@ -275,9 +302,11 @@ pub(crate) fn publish(
         let archive = dm_oci::archive::Archive::open(path)?;
         let pushed = dm_oci::push(&reg, &im.repository, &archive, &tags)?;
         if pushed.digest != built.digest {
-            return Err(Error::tool(format!(
+            return Err(Error::tool(dm_core::tr!(
                 "アーカイブの digest が検証時と違います（{} / {}）",
-                pushed.digest, built.digest
+                "The archive digest differs from the one at validation ({} / {})",
+                pushed.digest,
+                built.digest
             )));
         }
     }
@@ -298,12 +327,9 @@ pub(crate) fn verify(
     app: &App,
     rec: &ImageRecord,
 ) -> Result<(bool, Vec<serde_json::Value>)> {
-    let im = app
-        .def
-        .images
-        .iter()
-        .find(|i| i.id == rec.image)
-        .ok_or_else(|| Error::not_found(format!("イメージ {} がありません", rec.image)))?;
+    let im = app.def.images.iter().find(|i| i.id == rec.image).ok_or_else(|| {
+        Error::not_found(dm_core::tr!("イメージ {} がありません", "Image {} does not exist", rec.image))
+    })?;
     let reg = crate::auth::registry(ctx, p, &rec.registry)?;
     let mut ok = true;
     let mut results = Vec::new();

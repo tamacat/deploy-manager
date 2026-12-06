@@ -51,71 +51,71 @@ pub fn all() -> Vec<Op> {
     vec![
         Op {
             name: "inventory.collect",
-            summary: "リポジトリ・系列・成果物の状態を集めて保存する（git の fetch、git ホスティング・レジストリ・Maven の読み取り）",
+            summary: dm_core::text!("リポジトリ・系列・成果物の状態を集めて保存する（git の fetch、git ホスティング・レジストリ・Maven の読み取り）", "Collect and save the status of repositories, lines and artifacts (git fetch, reading git hosts, registries and Maven)").get(),
             access: Access::LocalWrite,
             ai: true,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("system", "システム ID（省略時は全システム）", false),
-                    string("line", "系列 ID（app と一緒に指定）", false),
-                    boolean("no_fetch", "git の fetch をしない（手元の clone の状態で集める）"),
-                    boolean("no_network", "git ホスティング・レジストリ・Maven に問い合わせない"),
+                    string("system", dm_core::text!("システム ID（省略時は全システム）", "System ID (defaults to all systems)").get(), false),
+                    string("line", dm_core::text!("系列 ID（app と一緒に指定）", "Line ID (given together with app)").get(), false),
+                    boolean("no_fetch", dm_core::text!("git の fetch をしない（手元の clone の状態で集める）", "Do not git fetch (collect from the state of the local clone)").get()),
+                    boolean("no_network", dm_core::text!("git ホスティング・レジストリ・Maven に問い合わせない", "Do not query git hosts, registries or Maven").get()),
                 ])
             },
             handler: collect,
         },
         Op {
             name: "inventory.show",
-            summary: "最後に集めた状態（inventory.collect の結果）を表示する",
+            summary: dm_core::text!("最後に集めた状態（inventory.collect の結果）を表示する", "Show the last collected status (the result of inventory.collect)").get(),
             access: Access::Read,
             ai: true,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("system", "システム ID", false),
-                    string("line", "系列 ID（app と一緒に指定）", false),
+                    string("system", dm_core::text!("システム ID", "System ID").get(), false),
+                    string("line", dm_core::text!("系列 ID（app と一緒に指定）", "Line ID (given together with app)").get(), false),
                 ])
             },
             handler: show,
         },
         Op {
             name: "inventory.check",
-            summary: "集めた状態を検査する（リリースと成果物の紐づけ、成果物の無いリリース・古い動くタグ・CI の失敗・放置されたブランチなど）",
+            summary: dm_core::text!("集めた状態を検査する（リリースと成果物の紐づけ、成果物の無いリリース・古い動くタグ・CI の失敗・放置されたブランチなど）", "Check the collected status (links between releases and artifacts, releases without artifacts, stale moving tags, CI failures, abandoned branches, etc.)").get(),
             access: Access::Read,
             ai: true,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("system", "システム ID", false),
-                    string("line", "系列 ID（app と一緒に指定）", false),
-                    string("snapshot", "スナップショット（inventory.history の snapshot。省略時は最新）", false),
+                    string("system", dm_core::text!("システム ID", "System ID").get(), false),
+                    string("line", dm_core::text!("系列 ID（app と一緒に指定）", "Line ID (given together with app)").get(), false),
+                    string("snapshot", dm_core::text!("スナップショット（inventory.history の snapshot。省略時は最新）", "Snapshot (snapshot from inventory.history; defaults to the latest)").get(), false),
                 ])
             },
             handler: check_op,
         },
         Op {
             name: "inventory.diff",
-            summary: "2 つのスナップショットの差（HEAD・リリース・CI・PR・上流の版・成果物・ブランチの変化）",
+            summary: dm_core::text!("2 つのスナップショットの差（HEAD・リリース・CI・PR・上流の版・成果物・ブランチの変化）", "Difference between two snapshots (changes in HEAD, releases, CI, PRs, upstream versions, artifacts and branches)").get(),
             access: Access::Read,
             ai: true,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("from", "比べる元のスナップショット（省略時は to の 1 つ前）", false),
-                    string("to", "比べる先のスナップショット（省略時は最新）", false),
-                    string("system", "システム ID", false),
-                    string("line", "系列 ID（app と一緒に指定）", false),
+                    string("from", dm_core::text!("比べる元のスナップショット（省略時は to の 1 つ前）", "Snapshot to compare from (defaults to the one before to)").get(), false),
+                    string("to", dm_core::text!("比べる先のスナップショット（省略時は最新）", "Snapshot to compare to (defaults to the latest)").get(), false),
+                    string("system", dm_core::text!("システム ID", "System ID").get(), false),
+                    string("line", dm_core::text!("系列 ID（app と一緒に指定）", "Line ID (given together with app)").get(), false),
                 ])
             },
             handler: diff_op,
         },
         Op {
             name: "inventory.history",
-            summary: "保存したスナップショットの一覧（新しい順）",
+            summary: dm_core::text!("保存したスナップショットの一覧（新しい順）", "List saved snapshots (newest first)").get(),
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), integer("limit", "件数（既定 20）", 1, 1000)]),
+            input: || object(vec![schema::project(), integer("limit", dm_core::text!("件数（既定 20）", "Count (default 20)").get(), 1, 1000)]),
             handler: history,
         },
     ]
@@ -175,7 +175,11 @@ impl<'a> Session<'a> {
             match auth::forge_credential(self.ctx, self.p, forge_id) {
                 Ok(c) => Some(c),
                 Err(e) => {
-                    self.warn(format!("{forge_id}: 資格情報を使えないため認証なしで問い合わせます（{}）", e.message));
+                    self.warn(dm_core::tr!(
+                        "{forge_id}: 資格情報を使えないため認証なしで問い合わせます（{}）",
+                        "{forge_id}: querying without authentication because credentials are not available ({})",
+                        e.message
+                    ));
                     None
                 }
             }
@@ -212,7 +216,11 @@ impl<'a> Session<'a> {
             Ok(r) => match r.manifest_digest(repository, tag) {
                 Ok(d) => d,
                 Err(e) => {
-                    self.warn(format!("{repository}:{tag} の digest を取得できません: {}", e.message));
+                    self.warn(dm_core::tr!(
+                        "{repository}:{tag} の digest を取得できません: {}",
+                        "Cannot get the digest of {repository}:{tag}: {}",
+                        e.message
+                    ));
                     None
                 }
             },
@@ -256,7 +264,10 @@ fn collect(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let (only_app, only_line) = (opt(input, "system"), opt(input, "line"));
     if only_line.is_some() && only_app.is_none() {
-        return Err(Error::invalid("line を指定するときは app も指定してください"));
+        return Err(Error::invalid(
+            dm_core::text!("line を指定するときは app も指定してください", "When specifying line, also specify app")
+                .get(),
+        ));
     }
     let apps: Vec<&App> = match only_app {
         Some(id) => vec![p.app(id)?],
@@ -265,7 +276,11 @@ fn collect(ctx: &Context, input: &Value) -> Result<Value> {
     if let (Some(a), Some(l)) = (apps.first(), only_line)
         && a.line(l).is_none()
     {
-        return Err(Error::not_found(format!("システム {} に系列 {l} はありません", a.id)));
+        return Err(Error::not_found(dm_core::tr!(
+            "システム {} に系列 {l} はありません",
+            "System {} has no line {l}",
+            a.id
+        )));
     }
     let fetch = !input.get("no_fetch").and_then(Value::as_bool).unwrap_or(false);
     let network = !input.get("no_network").and_then(Value::as_bool).unwrap_or(false);
@@ -350,8 +365,9 @@ fn snapshots(dir: &Path) -> Vec<String> {
 }
 
 fn not_collected(p: &Project) -> Error {
-    Error::not_found(format!(
+    Error::not_found(dm_core::tr!(
         "プロジェクト {} の状態はまだ集めていません（inventory collect を実行してください）",
+        "The status of project {} has not been collected yet (run inventory collect)",
         p.id()
     ))
 }
@@ -362,7 +378,10 @@ fn read_snapshot(dir: &Path, p: &Project, name: Option<&str>) -> Result<Value> {
         None => read_latest(dir).ok_or_else(|| not_collected(p)),
         Some(n) => {
             if !snapshots(dir).iter().any(|x| x == n) {
-                return Err(Error::not_found(format!("スナップショット {n} はありません（inventory history で一覧）")));
+                return Err(Error::not_found(dm_core::tr!(
+                    "スナップショット {n} はありません（inventory history で一覧）",
+                    "There is no snapshot {n} (list them with inventory history)"
+                )));
             }
             let path = dir.join(format!("{n}.json"));
             let text = fs::read_to_string(&path).map_err(|e| Error::io_at(&path, e))?;
@@ -414,7 +433,10 @@ fn filter(mut v: Value, only_app: Option<&str>, only_line: Option<&str>) -> Resu
             list.retain(|r| r["repo"].as_str().is_some_and(|id| repos.iter().any(|x| x == id)));
         }
         if v["lines"].as_array().is_none_or(|x| x.is_empty()) {
-            return Err(Error::not_found(format!("系列 {l} の状態はありません")));
+            return Err(Error::not_found(dm_core::tr!(
+                "系列 {l} の状態はありません",
+                "There is no status for line {l}"
+            )));
         }
     }
     Ok(v)
@@ -424,7 +446,10 @@ fn filter(mut v: Value, only_app: Option<&str>, only_line: Option<&str>) -> Resu
 fn scope_input<'a>(p: &Project, input: &'a Value) -> Result<(Option<&'a str>, Option<&'a str>)> {
     let (only_app, only_line) = (opt(input, "system"), opt(input, "line"));
     if only_line.is_some() && only_app.is_none() {
-        return Err(Error::invalid("line を指定するときは app も指定してください"));
+        return Err(Error::invalid(
+            dm_core::text!("line を指定するときは app も指定してください", "When specifying line, also specify app")
+                .get(),
+        ));
     }
     if let Some(a) = only_app {
         p.app(a)?;
@@ -455,7 +480,10 @@ fn diff_op(ctx: &Context, input: &Value) -> Result<Value> {
     let from = match opt(input, "from") {
         Some(f) => f.to_string(),
         None => all.iter().rev().find(|x| x.as_str() < to.as_str()).cloned().ok_or_else(|| {
-            Error::not_found(format!("{to} より前のスナップショットがありません（比べるには 2 回以上集めてください）"))
+            Error::not_found(dm_core::tr!(
+                "{to} より前のスナップショットがありません（比べるには 2 回以上集めてください）",
+                "There is no snapshot before {to} (collect at least twice to compare)"
+            ))
         })?,
     };
     let a = filter(read_snapshot(&dir, &p, Some(&from))?, only_app, only_line)?;
@@ -547,7 +575,23 @@ fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bo
         Ok(c) => c,
         Err(e) => {
             repo_v["errors"] = json!([e.message]);
-            return (repo_v, lines.iter().map(|l| line_error(a, l, "作業コピーの場所を決められません")).collect());
+            return (
+                repo_v,
+                lines
+                    .iter()
+                    .map(|l| {
+                        line_error(
+                            a,
+                            l,
+                            dm_core::text!(
+                                "作業コピーの場所を決められません",
+                                "Cannot determine the location of the working copy"
+                            )
+                            .get(),
+                        )
+                    })
+                    .collect(),
+            );
         }
     };
     repo_v["path"] = json!(checkout.path.display().to_string());
@@ -562,13 +606,33 @@ fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bo
                 repo_v["fetch"] = json!(res.action);
                 errors.extend(res.warnings);
             }
-            Err(e) => errors.push(format!("fetch できません: {}", e.message)),
+            Err(e) => errors.push(dm_core::tr!("fetch できません: {}", "Cannot fetch: {}", e.message)),
         }
     }
     if !dm_git::is_work_tree(&tool, &checkout.path) {
-        errors.push("作業コピーがありません（fetch できなかったか、no_fetch で未取得）".into());
+        errors.push(
+            dm_core::text!(
+                "作業コピーがありません（fetch できなかったか、no_fetch で未取得）",
+                "There is no working copy (fetch failed, or not fetched because of no_fetch)"
+            )
+            .get()
+            .into(),
+        );
         repo_v["errors"] = json!(errors);
-        return (repo_v, lines.iter().map(|l| line_error(a, l, "リポジトリの作業コピーがありません")).collect());
+        return (
+            repo_v,
+            lines
+                .iter()
+                .map(|l| {
+                    line_error(
+                        a,
+                        l,
+                        dm_core::text!("リポジトリの作業コピーがありません", "The repository has no working copy")
+                            .get(),
+                    )
+                })
+                .collect(),
+        );
     }
     let path = checkout.path.as_path();
 
@@ -626,11 +690,21 @@ fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bo
                     .and_then(|http| forge_api::list_open_pull_requests(&http, f, &rm.path, cred.as_ref()))
                 {
                     Ok(list) => prs = list,
-                    Err(e) => errors.push(format!("PR の一覧を取得できません: {}", e.message)),
+                    Err(e) => errors.push(dm_core::tr!(
+                        "PR の一覧を取得できません: {}",
+                        "Cannot get the PR list: {}",
+                        e.message
+                    )),
                 }
             }
-            Some((_, f)) => pr_note = Some(format!("{} の PR の一覧には未対応", f.kind.as_str())),
-            None => pr_note = Some("リモートがありません".into()),
+            Some((_, f)) => {
+                pr_note = Some(dm_core::tr!(
+                    "{} の PR の一覧には未対応",
+                    "Listing PRs of {} is not supported",
+                    f.kind.as_str()
+                ))
+            }
+            None => pr_note = Some(dm_core::text!("リモートがありません", "There is no remote").get().into()),
         }
     }
     let ci_of = |commit: &str| -> Value {
@@ -674,14 +748,24 @@ fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bo
         });
         let mut lerr: Vec<String> = Vec::new();
         let Some(branch) = branch else {
-            lerr.push("既定のブランチが分かりません（系列に branch を書いてください）".into());
+            lerr.push(
+                dm_core::text!(
+                    "既定のブランチが分かりません（系列に branch を書いてください）",
+                    "The default branch is unknown (set branch on the line)"
+                )
+                .get()
+                .into(),
+            );
             v["errors"] = json!(lerr);
             line_vs.push(v);
             continue;
         };
         let full = format!("{prefix}{branch}");
         let Some(head) = branches.iter().find(|b| b.name == branch) else {
-            lerr.push(format!("ブランチ {ref_prefix}{branch} がありません"));
+            lerr.push(dm_core::tr!(
+                "ブランチ {ref_prefix}{branch} がありません",
+                "Branch {ref_prefix}{branch} does not exist"
+            ));
             v["errors"] = json!(lerr);
             line_vs.push(v);
             continue;
@@ -773,8 +857,9 @@ fn observe_repo(s: &Session, a: &App, r: &RepoDef, lines: &[&LineDef], fetch: bo
                                 e["outdated"] = json!(compare_versions(&ver, cur) == Ordering::Greater);
                             }
                         } else {
-                            e["source_error"] = json!(format!(
+                            e["source_error"] = json!(dm_core::tr!(
                                 "上流のタグ（{} 件）に、追う範囲 {} の {pattern} の形の正式版がありません",
+                                "No release in the upstream tags ({}) matches the pattern {pattern} in the tracked range {}",
                                 tags.len(),
                                 track.as_deref().unwrap_or("*")
                             ));
@@ -824,7 +909,8 @@ fn read_upstream(
     u: &dm_core::model::UpstreamPin,
 ) -> std::result::Result<String, String> {
     if let (Some(file), Some(key)) = (&u.file, &u.key) {
-        let text = dm_git::show_file(tool, repo, rev, file).ok_or_else(|| format!("{file} がありません"))?;
+        let text = dm_git::show_file(tool, repo, rev, file)
+            .ok_or_else(|| dm_core::tr!("{file} がありません", "{file} does not exist"))?;
         for line in text.lines() {
             let line = line.trim();
             let rest = line.strip_prefix(key.as_str()).map(str::trim_start);
@@ -837,20 +923,28 @@ fn read_upstream(
                 }
             }
         }
-        return Err(format!("{file} に {key} がありません"));
+        return Err(dm_core::tr!("{file} に {key} がありません", "{file} has no {key}"));
     }
     if let Some(pattern) = &u.path {
         let (dir, last) = pattern.rsplit_once('/').unwrap_or(("", pattern));
         if dir.contains('{') {
-            return Err("path の {version} は最後の要素にだけ書けます".into());
+            return Err(dm_core::text!(
+                "path の {version} は最後の要素にだけ書けます",
+                "{version} in path can only be in the last element"
+            )
+            .get()
+            .into());
         }
         let names = dm_git::tree_names(tool, repo, rev, dir).map_err(|e| e.message)?;
         let mut found: Vec<String> =
             names.iter().filter_map(|n| match_pattern(last, n).and_then(|m| m.get("version").cloned())).collect();
         found.sort_by(|a, b| compare_versions(b, a));
-        return found.into_iter().next().ok_or_else(|| format!("{pattern} に一致するものがありません"));
+        return found
+            .into_iter()
+            .next()
+            .ok_or_else(|| dm_core::tr!("{pattern} に一致するものがありません", "Nothing matches {pattern}"));
     }
-    Err("upstream の定義がありません".into())
+    Err(dm_core::text!("upstream の定義がありません", "There is no upstream definition").get().into())
 }
 
 /// 追う版の範囲の既定: 今の版の先頭 2 つの数字（`7.0.32` → `7.0.*`）。
@@ -1037,16 +1131,21 @@ fn observe_artifact(s: &Session, l: &LineDef, art: &ArtifactDef, cur: &CurrentVe
 
 /// Maven リポジトリの `maven-metadata.xml`。
 pub(crate) fn fetch_maven(p: &Project, channel: &str, coordinates: &str) -> Result<MavenMeta> {
-    let ch = p.channels.get(channel).ok_or_else(|| Error::not_found(format!("チャネル {channel} がありません")))?;
-    let (group, artifact) =
-        coordinates.split_once(':').ok_or_else(|| Error::invalid(format!("座標 {coordinates:?} が不正です")))?;
+    let ch = p.channels.get(channel).ok_or_else(|| {
+        Error::not_found(dm_core::tr!("チャネル {channel} がありません", "Channel {channel} does not exist"))
+    })?;
+    let (group, artifact) = coordinates.split_once(':').ok_or_else(|| {
+        Error::invalid(dm_core::tr!("座標 {coordinates:?} が不正です", "Invalid coordinates {coordinates:?}"))
+    })?;
     let url = format!("{}/{}/{artifact}/maven-metadata.xml", ch.url.trim_end_matches('/'), group.replace('.', "/"));
     let host = dm_http::parse_url(&ch.url).map(|(_, h)| h).unwrap_or_default();
     let resp = Client::new(vec![host]).send(&Request::get(url))?;
     if resp.status == 404 {
         return Ok(MavenMeta { versions: Vec::new(), release: None, last_updated: None });
     }
-    let text = resp.error_for_status(&format!("{coordinates} の maven-metadata.xml"))?.text();
+    let text = resp
+        .error_for_status(&dm_core::tr!("{coordinates} の maven-metadata.xml", "maven-metadata.xml of {coordinates}"))?
+        .text();
     Ok(parse_maven_metadata(&text))
 }
 

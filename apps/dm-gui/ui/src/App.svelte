@@ -15,43 +15,50 @@
   import Timeline from './views/Timeline.svelte';
   import Structure from './views/Structure.svelte';
   import ProjectCreate from './components/ProjectCreate.svelte';
+  import SettingsDialog from './components/SettingsDialog.svelte';
+  import { t } from './lib/i18n.js';
+  import { applyPrefs } from './lib/prefs.svelte.js';
 
   // 設定（管理の枠組み）を先に、観測（状態の把握）、更新（スキャン・変更・反映）の順に並べる
   const NAV = [
     {
-      group: '設定',
+      group: () => t('設定'),
       items: [
-        { id: 'structure', label: '構成', icon: 'M4 4h6v6H4zM14 4h6v6h-6zM9 14h6v6H9zM7 10v2h10v-2M12 12v2' },
+        { id: 'structure', label: () => t('構成'), icon: 'M4 4h6v6H4zM14 4h6v6h-6zM9 14h6v6H9zM7 10v2h10v-2M12 12v2' },
       ],
     },
     {
-      group: '観測',
+      group: () => t('観測'),
       items: [
-        { id: 'inventory', label: '状態', icon: 'M3 5h18M3 12h18M3 19h18M7 3v4M7 10v4M7 17v4', also: ['line'] },
-        { id: 'checks', label: '検査', icon: 'M9 12l2 2 4-4M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z' },
-        { id: 'timeline', label: '変化', icon: 'M3 12h4l3-8 4 16 3-8h4' },
+        { id: 'inventory', label: () => t('状態'), icon: 'M3 5h18M3 12h18M3 19h18M7 3v4M7 10v4M7 17v4', also: ['line'] },
+        { id: 'checks', label: () => t('検査'), icon: 'M9 12l2 2 4-4M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z' },
+        { id: 'timeline', label: () => t('変化'), icon: 'M3 12h4l3-8 4 16 3-8h4' },
       ],
     },
     {
-      group: '更新',
+      group: () => t('更新'),
       items: [
-        { id: 'overview', label: 'スキャン', icon: 'M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z' },
-        { id: 'findings', label: 'Finding', icon: 'M12 3l9 16H3zM12 10v4M12 17h.01' },
-        { id: 'changes', label: '変更', icon: 'M6 3v12M18 9v12M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM6 9c0 4 12 2 12 6', also: ['change'] },
-        { id: 'diff', label: '環境差分', icon: 'M4 6h7M4 12h7M4 18h7M15 6h5M15 12h5M15 18h5' },
+        { id: 'overview', label: () => t('スキャン'), icon: 'M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z' },
+        { id: 'findings', label: () => 'Finding', icon: 'M12 3l9 16H3zM12 10v4M12 17h.01' },
+        { id: 'changes', label: () => t('変更'), icon: 'M6 3v12M18 9v12M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM6 9c0 4 12 2 12 6', also: ['change'] },
+        { id: 'diff', label: () => t('環境差分'), icon: 'M4 6h7M4 12h7M4 18h7M15 6h5M15 12h5M15 18h5' },
       ],
     },
     {
-      group: 'その他',
+      group: () => t('その他'),
       items: [
-        { id: 'history', label: 'git と監査', icon: 'M12 7v5l3 2M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5' },
-        { id: 'auth', label: '認証', icon: 'M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5z' },
+        { id: 'history', label: () => t('git と監査'), icon: 'M12 7v5l3 2M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5' },
+        { id: 'auth', label: () => t('認証'), icon: 'M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5z' },
       ],
     },
   ];
 
   let startError = $state(null);
   let creating = $state(false);
+  let settings = $state(false);
+
+  // 表示の設定（テーマ・言語・文字サイズ）を当てる
+  $effect(() => applyPrefs());
 
   onMount(() => {
     let unlisten;
@@ -79,18 +86,18 @@
     </div>
 
     <label class="project">
-      <span>プロジェクト</span>
+      <span>{t('プロジェクト')}</span>
       <select bind:value={ui.project} onchange={() => go('structure')} disabled={!ui.projects.length}>
         {#each ui.projects as p (p.id)}
-          <option value={p.id}>{p.name}（{p.id}）</option>
+          <option value={p.id}>{t('{name}（{id}）', { name: p.name, id: p.id })}</option>
         {/each}
       </select>
     </label>
-    <button type="button" class="new-project" onclick={() => (creating = true)} disabled={!ui.session}>＋ 新しいプロジェクト</button>
+    <button type="button" class="new-project" onclick={() => (creating = true)} disabled={!ui.session}>{t('＋ 新しいプロジェクト')}</button>
 
     <nav>
-      {#each NAV as g (g.group)}
-        <div class="group">{g.group}</div>
+      {#each NAV as g, gi (gi)}
+        <div class="group">{g.group()}</div>
         {#each g.items as n (n.id)}
           <button
             type="button"
@@ -98,7 +105,7 @@
             aria-current={ui.view === n.id ? 'page' : undefined}
             onclick={() => go(n.id)}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d={n.icon} /></svg>
-            {n.label}
+            {n.label()}
           </button>
         {/each}
       {/each}
@@ -106,10 +113,11 @@
 
     <div class="who">
       {#if ui.session}
-        <div title="操作主体（監査ログに記録）">👤 {ui.session.actor.id}</div>
+        <div title={t('操作主体（監査ログに記録）')}>👤 {ui.session.actor.id}</div>
         <div class="ws" title={ui.session.workspace}>{ui.session.workspace}</div>
-        {#if ui.session.bridge}<div class="dev">開発用ブリッジ</div>{/if}
+        {#if ui.session.bridge}<div class="dev">{t('開発用ブリッジ')}</div>{/if}
       {/if}
+      <button type="button" class="settings" onclick={() => (settings = true)}>⚙ {t('表示の設定')}</button>
     </div>
   </aside>
 
@@ -117,17 +125,17 @@
     {#if startError}
       <div class="start-error card">
         <div class="body">
-          <h2>ワークスペースを読み込めません</h2>
+          <h2>{t('ワークスペースを読み込めません')}</h2>
           <p class="selectable">{startError}</p>
-          <p class="muted small">`dm-gui --workspace &lt;workspace.toml&gt;` または環境変数 DM_WORKSPACE で指定してください。</p>
+          <p class="muted small">{t('`dm-gui --workspace <workspace.toml>` または環境変数 DM_WORKSPACE で指定してください。')}</p>
         </div>
       </div>
     {:else if !ui.projects.length && ui.session}
       <div class="start-error card">
         <div class="body">
-          <h2>プロジェクトがありません</h2>
-          <p class="muted">はじめにプロジェクト（管理リポジトリ）を作ります。既にある管理リポジトリは workspace.toml に登録してください。</p>
-          <button type="button" class="primary" onclick={() => (creating = true)}>新しいプロジェクトを作る</button>
+          <h2>{t('プロジェクトがありません')}</h2>
+          <p class="muted">{t('はじめにプロジェクト（管理リポジトリ）を作ります。既にある管理リポジトリは workspace.toml に登録してください。')}</p>
+          <button type="button" class="primary" onclick={() => (creating = true)}>{t('新しいプロジェクトを作る')}</button>
         </div>
       </div>
     {:else if ui.project}
@@ -155,8 +163,8 @@
 {#if ui.messages.length}
   <section class="messages card" aria-live="polite">
     <header>
-      <h3>操作からのお知らせ</h3>
-      <button class="ghost small" onclick={() => (ui.messages = [])}>閉じる</button>
+      <h3>{t('操作からのお知らせ')}</h3>
+      <button class="ghost small" onclick={() => (ui.messages = [])}>{t('閉じる')}</button>
     </header>
     <div class="body">
       {#each ui.messages as m, i (i)}
@@ -170,12 +178,13 @@
   {#each ui.notices as n (n.id)}
     <div class="notice {n.tone}" role={n.tone === 'bad' ? 'alert' : 'status'}>
       <span class="selectable">{n.text}</span>
-      <button class="ghost small" aria-label="閉じる" onclick={() => dismiss(n.id)}>×</button>
+      <button class="ghost small" aria-label={t('閉じる')} onclick={() => dismiss(n.id)}>×</button>
     </div>
   {/each}
 </div>
 
 <ProjectCreate bind:open={creating} />
+<SettingsDialog bind:open={settings} />
 
 <svelte:window onkeydown={(e) => e.key === 'F5' && (e.preventDefault(), refresh())} />
 
@@ -304,6 +313,19 @@
   }
   .dev {
     color: #f0c36b;
+  }
+  .settings {
+    margin-top: 6px;
+    padding: 4px 6px;
+    font-size: 12px;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    color: var(--sidebar-fg);
+  }
+  .settings:hover:not(:disabled) {
+    color: #fff;
+    background: color-mix(in srgb, #fff 8%, transparent);
   }
   main {
     overflow: auto;

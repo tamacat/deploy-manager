@@ -71,9 +71,13 @@ fn last_record(path: &Path) -> Result<Option<AuditRecord>> {
     let text = fs::read_to_string(path).map_err(|e| Error::io_at(path, e))?;
     match text.lines().rev().find(|l| !l.trim().is_empty()) {
         None => Ok(None),
-        Some(line) => serde_json::from_str(line)
-            .map(Some)
-            .map_err(|e| Error::invalid(format!("{}: 監査ログの最終行を読めません: {e}", path.display()))),
+        Some(line) => serde_json::from_str(line).map(Some).map_err(|e| {
+            Error::invalid(dm_core::tr!(
+                "{}: 監査ログの最終行を読めません: {e}",
+                "{}: cannot read the last line of the audit log: {e}",
+                path.display()
+            ))
+        }),
     }
 }
 
@@ -103,13 +107,23 @@ pub fn verify(path: &Path) -> Result<u64> {
     let mut prev = GENESIS.to_string();
     let mut count = 0;
     for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-        let r: AuditRecord =
-            serde_json::from_str(line).map_err(|e| Error::invalid(format!("{} 行目を読めません: {e}", i + 1)))?;
+        let r: AuditRecord = serde_json::from_str(line)
+            .map_err(|e| Error::invalid(dm_core::tr!("{} 行目を読めません: {e}", "Cannot read line {}: {e}", i + 1)))?;
         if r.prev != prev {
-            return Err(Error::invalid(format!("{} 行目（seq {}）: 前の行とつながっていません", i + 1, r.seq)));
+            return Err(Error::invalid(dm_core::tr!(
+                "{} 行目（seq {}）: 前の行とつながっていません",
+                "Line {} (seq {}): not chained to the previous line",
+                i + 1,
+                r.seq
+            )));
         }
         if r.hash != record_hash(&r) {
-            return Err(Error::invalid(format!("{} 行目（seq {}）: 内容がハッシュと一致しません", i + 1, r.seq)));
+            return Err(Error::invalid(dm_core::tr!(
+                "{} 行目（seq {}）: 内容がハッシュと一致しません",
+                "Line {} (seq {}): the content does not match the hash",
+                i + 1,
+                r.seq
+            )));
         }
         prev = r.hash;
         count += 1;

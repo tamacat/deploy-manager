@@ -213,21 +213,38 @@ impl<'a> Scanner<'a> {
         };
         if !dir.is_dir() {
             out.scan.error = Some(if managed {
-                "作業コピーがありません（`dm repo sync` で clone してください）".into()
+                dm_core::text!(
+                    "作業コピーがありません（`dm repo sync` で clone してください）",
+                    "There is no working copy (clone it with `dm repo sync`)"
+                )
+                .get()
+                .into()
             } else {
-                "local_repos で指定した場所がありません".into()
+                dm_core::text!(
+                    "local_repos で指定した場所がありません",
+                    "The location given in local_repos does not exist"
+                )
+                .get()
+                .into()
             });
             return out;
         }
         let inputs = if repo.scan.is_empty() { detect_inputs(dir) } else { repo.scan.clone() };
         if inputs.is_empty() {
-            out.scan.error = Some("スキャンできる入力ファイル（lock / pom / SBOM）が見つかりません".into());
+            out.scan.error = Some(
+                dm_core::text!(
+                    "スキャンできる入力ファイル（lock / pom / SBOM）が見つかりません",
+                    "No input files to scan (lock / pom / SBOM) were found"
+                )
+                .get()
+                .into(),
+            );
         }
         for source in inputs {
             let mut is =
                 InputScan { source: source.clone(), components: 0, findings: 0, warnings: Vec::new(), error: None };
             if !dir.join(&source).is_file() {
-                is.error = Some("ファイルがありません".into());
+                is.error = Some(dm_core::text!("ファイルがありません", "File not found").get().into());
                 out.scan.inputs.push(is);
                 continue;
             }
@@ -248,11 +265,12 @@ impl<'a> Scanner<'a> {
             match dm_exec::run(&self.tool, &args, Some(dir)) {
                 Err(e) => is.error = Some(e.message),
                 Ok(o) if !o.success() => {
-                    is.error = Some(format!("終了コード {:?}: {}", o.exit_code, o.stderr.trim()));
+                    is.error =
+                        Some(dm_core::tr!("終了コード {:?}: {}", "Exit code {:?}: {}", o.exit_code, o.stderr.trim()));
                 }
                 Ok(o) => {
                     let parsed = serde_json::from_str::<serde_json::Value>(&o.stdout)
-                        .map_err(|e| format!("JSON を読めません: {e}"))
+                        .map_err(|e| dm_core::tr!("JSON を読めません: {e}", "Cannot read the JSON: {e}"))
                         .and_then(|doc| {
                             convert::convert(
                                 &doc,
@@ -422,10 +440,20 @@ fn scan_line_branch(
         inventory: Vec::new(),
     };
     if !checkout.path.is_dir() {
-        return fail("作業コピーがありません（収集するか `dm repo sync` で取得してください）".into());
+        return fail(
+            dm_core::text!(
+                "作業コピーがありません（収集するか `dm repo sync` で取得してください）",
+                "There is no working copy (collect, or fetch it with `dm repo sync`)"
+            )
+            .get()
+            .into(),
+        );
     }
     let Some(rev) = line_rev(git, &checkout.path, repo, branch, checkout.managed) else {
-        return fail(format!("ブランチ {branch} が手元にありません（収集すると取得します）"));
+        return fail(dm_core::tr!(
+            "ブランチ {branch} が手元にありません（収集すると取得します）",
+            "Branch {branch} is not available locally (collecting fetches it)"
+        ));
     };
     if let Err(e) = extract_inputs(git, &checkout.path, &rev, &dest, &repo.scan) {
         return fail(e.message);

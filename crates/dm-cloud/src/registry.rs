@@ -34,30 +34,51 @@ pub fn ecr_credentials(
         .header("X-Amz-Target", "AmazonEC2ContainerRegistry_V20150921.GetAuthorizationToken");
     let req = sigv4::sign(req, creds, region, "ecr", dm_core::time::now_secs());
     let v = http.send(&req)?.error_for_status("ECR GetAuthorizationToken")?.json()?;
-    let token = v["authorizationData"][0]["authorizationToken"]
-        .as_str()
-        .ok_or_else(|| Error::tool("ECR の応答に authorizationToken がありません"))?;
-    let decoded = dm_http::base64_decode(token)
-        .and_then(|b| String::from_utf8(b).ok())
-        .ok_or_else(|| Error::tool("ECR の authorizationToken を読めません"))?;
-    let (user, password) =
-        decoded.split_once(':').ok_or_else(|| Error::tool("ECR の authorizationToken の形式が違います"))?;
+    let token = v["authorizationData"][0]["authorizationToken"].as_str().ok_or_else(|| {
+        Error::tool(
+            dm_core::text!(
+                "ECR の応答に authorizationToken がありません",
+                "The ECR response has no authorizationToken"
+            )
+            .get(),
+        )
+    })?;
+    let decoded = dm_http::base64_decode(token).and_then(|b| String::from_utf8(b).ok()).ok_or_else(|| {
+        Error::tool(
+            dm_core::text!("ECR の authorizationToken を読めません", "Cannot read the ECR authorizationToken").get(),
+        )
+    })?;
+    let (user, password) = decoded.split_once(':').ok_or_else(|| {
+        Error::tool(
+            dm_core::text!(
+                "ECR の authorizationToken の形式が違います",
+                "The ECR authorizationToken has an unexpected format"
+            )
+            .get(),
+        )
+    })?;
     Ok((user.to_string(), Secret::new(password)))
 }
 
 /// ACR のリフレッシュトークン（Entra ID のアクセストークンと交換する）。
 pub fn acr_refresh_token(http: &Client, registry_url: &str, tenant: &str, aad_token: &Secret) -> Result<Secret> {
     let base = registry_url.trim_end_matches('/');
-    let (_, host) =
-        dm_http::parse_url(base).ok_or_else(|| Error::invalid(format!("レジストリの URL {base:?} は使えません")))?;
+    let (_, host) = dm_http::parse_url(base).ok_or_else(|| {
+        Error::invalid(dm_core::tr!("レジストリの URL {base:?} は使えません", "Registry URL {base:?} cannot be used"))
+    })?;
     let req = Request::new("POST", format!("{base}/oauth2/exchange")).form(&[
         ("grant_type", "access_token"),
         ("service", &host),
         ("tenant", tenant),
         ("access_token", aad_token.expose()),
     ]);
-    let v = http.send(&req)?.error_for_status("ACR のトークン交換")?.json()?;
-    v["refresh_token"].as_str().map(Secret::new).ok_or_else(|| Error::tool("ACR の応答に refresh_token がありません"))
+    let v =
+        http.send(&req)?.error_for_status(dm_core::text!("ACR のトークン交換", "ACR token exchange").get())?.json()?;
+    v["refresh_token"].as_str().map(Secret::new).ok_or_else(|| {
+        Error::tool(
+            dm_core::text!("ACR の応答に refresh_token がありません", "The ACR response has no refresh_token").get(),
+        )
+    })
 }
 
 #[cfg(test)]

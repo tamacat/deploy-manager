@@ -83,12 +83,18 @@ impl Tool {
             return if self.program.is_file() {
                 Ok(self.program.clone())
             } else {
-                Err(Error::not_found(format!("{}: {} が見つかりません", self.name, self.program.display())))
+                Err(Error::not_found(dm_core::tr!(
+                    "{}: {} が見つかりません",
+                    "{}: {} not found",
+                    self.name,
+                    self.program.display()
+                )))
             };
         }
         which(&self.program.to_string_lossy()).ok_or_else(|| {
-            Error::not_found(format!(
+            Error::not_found(dm_core::tr!(
                 "{} が見つかりません（PATH に置くか、workspace.toml の [tools.{}] path で指定してください）",
+                "{} not found (put it on PATH, or set path in [tools.{}] of workspace.toml)",
                 self.program.display(),
                 self.name
             ))
@@ -101,8 +107,9 @@ impl Tool {
         let bytes = std::fs::read(resolved).map_err(|e| Error::io_at(resolved, e))?;
         let actual = sha256_hex(&bytes);
         if !actual.eq_ignore_ascii_case(expected.trim()) {
-            return Err(Error::denied(format!(
+            return Err(Error::denied(dm_core::tr!(
                 "{}: チェックサムが一致しないため実行しません（期待 {expected}、実際 {actual}）",
+                "{}: not running because the checksum does not match (expected {expected}, actual {actual})",
                 resolved.display()
             )));
         }
@@ -157,7 +164,9 @@ fn run_inner(tool: &Tool, args: &[OsString], cwd: Option<&Path>, log: Option<&Pa
     }
 
     let start = Instant::now();
-    let mut child = cmd.spawn().map_err(|e| Error::tool(format!("{} を起動できません: {e}", program.display())))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        Error::tool(dm_core::tr!("{} を起動できません: {e}", "Cannot start {}: {e}", program.display()))
+    })?;
     let mut out_pipe = child.stdout.take().expect("piped stdout");
     let mut err_pipe = child.stderr.take().expect("piped stderr");
     let mut log_file = match log {
@@ -193,14 +202,21 @@ fn run_inner(tool: &Tool, args: &[OsString], cwd: Option<&Path>, log: Option<&Pa
             Ok(None) if start.elapsed() >= tool.timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(Error::tool(format!(
+                return Err(Error::tool(dm_core::tr!(
                     "{} が {} 秒以内に終わらなかったため終了しました",
+                    "{} was terminated because it did not finish within {} seconds",
                     tool.name,
                     tool.timeout.as_secs()
                 )));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(Error::tool(format!("{} の終了を待てません: {e}", tool.name))),
+            Err(e) => {
+                return Err(Error::tool(dm_core::tr!(
+                    "{} の終了を待てません: {e}",
+                    "Cannot wait for {} to finish: {e}",
+                    tool.name
+                )));
+            }
         }
     };
     let stdout = String::from_utf8_lossy(&out_reader.join().unwrap_or_default()).into_owned();

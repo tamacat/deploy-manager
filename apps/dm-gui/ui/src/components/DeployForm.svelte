@@ -2,6 +2,7 @@
   // システムの環境ごとのデプロイ管理（deploy.update）。反映先の git（ソースと同じリポジトリか、別のリポジトリか）、
   // 反映の方式（ブランチ・タグ・PR・ミラー）、反映するイメージ、出す系列。保存の前に「確かめる」で読めるか見る
   import Modal from './Modal.svelte';
+  import { t } from '../lib/i18n.js';
   import ProbeResult from './ProbeResult.svelte';
   import { act, call } from '../lib/state.svelte.js';
 
@@ -9,10 +10,10 @@
   let { open = $bindable(false), system = null, dp = null, forges = [], git = true } = $props();
 
   const modes = [
-    { id: 'branch', label: 'ブランチへ push', needs: 'branch' },
-    { id: 'pull-request', label: 'PR を作ってマージ', needs: 'branch' },
-    { id: 'tag', label: 'タグを付ける', needs: 'tag' },
-    { id: 'mirror', label: 'ブランチをそのまま写す（ミラー）', needs: 'branch' },
+    { id: 'branch', get label() { return t('ブランチへ push'); }, needs: 'branch' },
+    { id: 'pull-request', get label() { return t('PR を作ってマージ'); }, needs: 'branch' },
+    { id: 'tag', get label() { return t('タグを付ける'); }, needs: 'tag' },
+    { id: 'mirror', get label() { return t('ブランチをそのまま写す（ミラー）'); }, needs: 'branch' },
   ];
 
   const blank = () => ({
@@ -103,66 +104,66 @@
       if (mode.needs === 'tag') input.tag_pattern = f.tag_pattern;
       else input.branch = f.branch;
     }
-    await act(`${system.id} の環境 ${dp.env} のデプロイ管理`, 'deploy.update', input, { inDialog: true });
+    await act(t('{system} の環境 {env} のデプロイ管理', { system: system.id, env: dp.env }), 'deploy.update', input, { inDialog: true });
   }
 </script>
 
 {#if system && dp}
   <Modal
     bind:open
-    title={`${system.name ?? system.id} の環境 ${dp.env} のデプロイ管理`}
-    confirmLabel={dp.configured ? '保存する' : '設定する'}
+    title={t('{system} の環境 {env} のデプロイ管理', { system: system.name ?? system.id, env: dp.env })}
+    confirmLabel={dp.configured ? t('保存する') : t('設定する')}
     canConfirm={ok}
     onconfirm={save}>
-    <p class="small muted">承認のあと、この環境へ何を反映するかです。git の反映先（ブランチ・タグ・PR）と、コンテナイメージのタグのどちらか、または両方を決めます。</p>
+    <p class="small muted">{t('承認のあと、この環境へ何を反映するかです。git の反映先（ブランチ・タグ・PR）と、コンテナイメージのタグのどちらか、または両方を決めます。')}</p>
 
     <fieldset class="group">
-      <legend class="small">git の反映先</legend>
-      <label class="check"><input type="radio" bind:group={f.target} value="source" disabled={!system.sources.length} /> ソースと同じリポジトリ{#if !system.sources.length}<span class="small muted">（ソース管理のリポジトリがありません）</span>{/if}</label>
-      <label class="check"><input type="radio" bind:group={f.target} value="repo" disabled={!forges.length} /> 別のリポジトリ（CD 用のリポジトリなど）</label>
-      <label class="check"><input type="radio" bind:group={f.target} value="none" /> git へは反映しない（イメージだけ）</label>
+      <legend class="small">{t('git の反映先')}</legend>
+      <label class="check"><input type="radio" bind:group={f.target} value="source" disabled={!system.sources.length} /> {t('ソースと同じリポジトリ')}{#if !system.sources.length}<span class="small muted">{t('（ソース管理のリポジトリがありません）')}</span>{/if}</label>
+      <label class="check"><input type="radio" bind:group={f.target} value="repo" disabled={!forges.length} /> {t('別のリポジトリ（CD 用のリポジトリなど）')}</label>
+      <label class="check"><input type="radio" bind:group={f.target} value="none" /> {t('git へは反映しない（イメージだけ）')}</label>
     </fieldset>
 
     {#if f.target === 'source'}
-      <label class="field">ソース管理のリポジトリ
+      <label class="field">{t('ソース管理のリポジトリ')}
         <select bind:value={f.source}>
-          {#each system.sources as r (r.id)}<option value={r.id}>{r.id}（{r.remotes.map((m) => m.path).join(', ')}）</option>{/each}
+          {#each system.sources as r (r.id)}<option value={r.id}>{t('{name}（{id}）', { name: r.id, id: r.remotes.map((m) => m.path).join(', ') })}</option>{/each}
         </select>
       </label>
       {#if srcRepo && srcRepo.remotes.length > 1}
-        <label class="field">リモート
+        <label class="field">{t('リモート')}
           <select bind:value={f.remote}>
-            <option value="">主のリモート</option>
-            {#each srcRepo.remotes as m (m.name)}<option value={m.name}>{m.name}（{m.forge}: {m.path}）</option>{/each}
+            <option value="">{t('主のリモート')}</option>
+            {#each srcRepo.remotes as m (m.name)}<option value={m.name}>{t('{name}（{id}）', { name: m.name, id: `${m.forge}: ${m.path}` })}</option>{/each}
           </select>
         </label>
       {/if}
     {:else if f.target === 'repo'}
-      <label class="field">git ホスティングとの接続
+      <label class="field">{t('git ホスティングとの接続')}
         <select bind:value={f.forge}>
-          {#each forges as x (x.id)}<option value={x.id}>{x.id}（{x.kind}）{x.description ? ` ${x.description}` : ''}</option>{/each}
+          {#each forges as x (x.id)}<option value={x.id}>{t('{name}（{id}）', { name: x.id, id: x.kind })}{x.description ? ` ${x.description}` : ''}</option>{/each}
         </select>
       </label>
-      <label class="field">ホスティング内のパス
+      <label class="field">{t('ホスティング内のパス')}
         <input bind:value={f.path} class="mono" />
       </label>
-      <label class="field">push に使う URL（省略可）
+      <label class="field">{t('push に使う URL（省略可）')}
         <input bind:value={f.url} class="mono" />
       </label>
     {/if}
 
     {#if f.target !== 'none'}
-      <label class="field">反映の方式
+      <label class="field">{t('反映の方式')}
         <select bind:value={f.mode}>
           {#each modes as m (m.id)}<option value={m.id}>{m.label}</option>{/each}
         </select>
       </label>
       {#if mode?.needs === 'tag'}
-        <label class="field">タグ名の形（{'{date}'}・{'{seq}'}・{'{env}'} などを使えます）
+        <label class="field">{t('タグ名の形（{date}・{seq}・{env} などを使えます）')}
           <input bind:value={f.tag_pattern} class="mono" />
         </label>
       {:else}
-        <label class="field">{f.mode === 'pull-request' ? 'PR の向き先のブランチ' : '反映先のブランチ'}
+        <label class="field">{f.mode === 'pull-request' ? t('PR の向き先のブランチ') : t('反映先のブランチ')}
           <input bind:value={f.branch} class="mono" list="deploy-branches" placeholder={`release/${dp.env}`} />
           <datalist id="deploy-branches">
             {#each probe?.branch_names ?? [] as b (b)}<option value={b}></option>{/each}
@@ -170,49 +171,49 @@
         </label>
       {/if}
       <div class="row">
-        <button type="button" onclick={test} disabled={probing || (f.target === 'repo' ? !f.forge || !f.path.trim() : !f.source)}>{probing ? '確かめています…' : '確かめる'}</button>
-        <span class="small muted">git ls-remote で反映先を読み、ブランチがあるかを見ます（読むだけ）</span>
+        <button type="button" onclick={test} disabled={probing || (f.target === 'repo' ? !f.forge || !f.path.trim() : !f.source)}>{probing ? t('確かめています…') : t('確かめる')}</button>
+        <span class="small muted">{t('git ls-remote で反映先を読み、ブランチがあるかを見ます（読むだけ）')}</span>
       </div>
       {#if probe?.error_message}
         <div class="bad-text small selectable">{probe.error_message}</div>
       {:else if probe}
-        {#if stale}<div class="small muted">入力が変わりました。もう一度確かめてください。</div>{/if}
+        {#if stale}<div class="small muted">{t('入力が変わりました。もう一度確かめてください。')}</div>{/if}
         <ProbeResult r={probe} />
       {/if}
     {/if}
 
-    <label class="field">反映するイメージ
+    <label class="field">{t('反映するイメージ')}
       <select bind:value={f.image} disabled={!system.images.length}>
-        <option value="">なし</option>
+        <option value="">{t('なし')}</option>
         {#each system.images as im (im.id)}<option value={im.id}>{im.id}</option>{/each}
       </select>
-      {#if !system.images.length}<span class="small muted">システムにイメージ（[[image]]）がありません</span>{/if}
+      {#if !system.images.length}<span class="small muted">{t('システムにイメージ（{table}）がありません', { table: '[[image]]' })}</span>{/if}
     </label>
     {#if f.image}
-      <label class="field">付けるタグの形（カンマ区切り。空で環境名）
+      <label class="field">{t('付けるタグの形（カンマ区切り。空で環境名）')}
         <input bind:value={f.image_tags} class="mono" placeholder={'{env}'} />
       </label>
     {/if}
     {#if system.lines.length > 1}
-      <label class="field">この環境へ出す系列
+      <label class="field">{t('この環境へ出す系列')}
         <select bind:value={f.line}>
-          <option value="">（選んでください）</option>
-          {#each system.lines as l (l.id)}<option value={l.id}>{l.id}（{l.branch}）</option>{/each}
+          <option value="">{t('（選んでください）')}</option>
+          {#each system.lines as l (l.id)}<option value={l.id}>{t('{name}（{id}）', { name: l.id, id: l.branch })}</option>{/each}
         </select>
       </label>
     {/if}
     <details>
-      <summary class="small">そのほか</summary>
-      <label class="field">設定の overlay（空で環境名 {dp.env}）
+      <summary class="small">{t('そのほか')}</summary>
+      <label class="field">{t('設定の overlay（空で環境名 {env}）', { env: dp.env })}
         <input bind:value={f.overlay} class="mono" />
       </label>
-      <label class="field">説明
+      <label class="field">{t('説明')}
         <input bind:value={f.description} />
       </label>
     </details>
-    {#if f.target === 'none' && !f.image}<div class="small bad-text">git の反映先かイメージのどちらかを決めてください</div>{/if}
+    {#if f.target === 'none' && !f.image}<div class="small bad-text">{t('git の反映先かイメージのどちらかを決めてください')}</div>{/if}
     <p class="small muted">
-      systems/{system.id}/deploy/{dp.env}.toml を{dp.configured ? '書き換えます（コメントは残します）' : '作ります'}。{git ? '保存すると管理リポジトリにコミットします。' : '管理リポジトリが git ではないため、コミットはしません。'}
+      {dp.configured ? t('{path} を書き換えます（コメントは残します）。', { path: `systems/${system.id}/deploy/${dp.env}.toml` }) : t('{path} を作ります。', { path: `systems/${system.id}/deploy/${dp.env}.toml` })}{git ? t('保存すると管理リポジトリにコミットします。') : t('管理リポジトリが git ではないため、コミットはしません。')}
     </p>
   </Modal>
 {/if}

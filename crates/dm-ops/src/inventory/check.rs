@@ -87,7 +87,13 @@ pub fn check(snapshot: &Value) -> Value {
 fn check_repo(r: &Value, f: &mut Findings) {
     let at = At { app: str_of(&r["system"]), line: None, repo: r["repo"].as_str() };
     for e in r["errors"].as_array().into_iter().flatten() {
-        f.push("error", "collect_error", &at, None, format!("収集できません: {}", first_line(str_of(e))));
+        f.push(
+            "error",
+            "collect_error",
+            &at,
+            None,
+            dm_core::tr!("収集できません: {}", "Cannot collect: {}", first_line(str_of(e))),
+        );
     }
     let branches: Vec<&Value> = r["branches"].as_array().into_iter().flatten().collect();
     let stale: Vec<&Value> = branches
@@ -103,8 +109,9 @@ fn check_repo(r: &Value, f: &mut Findings) {
             "stale_branches",
             &at,
             None,
-            format!(
+            dm_core::tr!(
                 "90 日以上更新の無いブランチが {} 本（うちボット {bots}）: {}{}",
+                "{} branches not updated for 90 days or more ({bots} by bots): {}{}",
                 stale.len(),
                 names.join(", "),
                 if stale.len() > EXAMPLES { " …" } else { "" }
@@ -123,7 +130,12 @@ fn check_repo(r: &Value, f: &mut Findings) {
             "prs_outside_lines",
             &at,
             None,
-            format!("系列のブランチ以外を宛先にした PR が {} 件: {}", prs.len(), list.join(", ")),
+            dm_core::tr!(
+                "系列のブランチ以外を宛先にした PR が {} 件: {}",
+                "{} PRs target branches other than line branches: {}",
+                prs.len(),
+                list.join(", ")
+            ),
         );
     }
 }
@@ -150,7 +162,12 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
             "ci_failure",
             &at,
             None,
-            format!("HEAD（{}）の CI が失敗しています: {}", short(head_commit), failed.join(", ")),
+            dm_core::tr!(
+                "HEAD（{}）の CI が失敗しています: {}",
+                "CI of HEAD ({}) is failing: {}",
+                short(head_commit),
+                failed.join(", ")
+            ),
         );
     }
 
@@ -163,7 +180,12 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
             "no_release",
             &at,
             None,
-            "リリースのタグ（release_tag と versions に合うもの）がありません".into(),
+            dm_core::text!(
+                "リリースのタグ（release_tag と versions に合うもの）がありません",
+                "No release tag (matching release_tag and versions)"
+            )
+            .get()
+            .into(),
         );
     }
     if let Some(n) = release["commits_since"].as_u64()
@@ -174,7 +196,11 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
             "unreleased",
             &at,
             None,
-            format!("最新のリリース {} の後に {n} コミットあります", str_of(&release["tag"])),
+            dm_core::tr!(
+                "最新のリリース {} の後に {n} コミットあります",
+                "There are {n} commits after the latest release {}",
+                str_of(&release["tag"])
+            ),
         );
     }
 
@@ -186,8 +212,9 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
                 "upstream_outdated",
                 &at,
                 None,
-                format!(
+                dm_core::tr!(
                     "上流 {} の新しい版 {} があります（いまは {}、追う範囲 {}）",
+                    "Upstream {} has a new version {} (now {}, tracking {})",
                     str_of(&u["name"]),
                     str_of(&u["latest"]),
                     str_of(&u["value"]),
@@ -201,7 +228,12 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
                 "upstream_error",
                 &at,
                 None,
-                format!("上流 {} の新しい版を確かめられません: {}", str_of(&u["name"]), first_line(e)),
+                dm_core::tr!(
+                    "上流 {} の新しい版を確かめられません: {}",
+                    "Cannot check for new versions of upstream {}: {}",
+                    str_of(&u["name"]),
+                    first_line(e)
+                ),
             );
         }
     }
@@ -215,7 +247,7 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
                 "remote_missing",
                 &at,
                 None,
-                format!("{name} に系列のブランチがありません"),
+                dm_core::tr!("{name} に系列のブランチがありません", "{name} has no line branch"),
             );
             continue;
         }
@@ -225,7 +257,7 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
                 "remote_behind",
                 &at,
                 None,
-                format!("{name} に {n} コミットが反映されていません"),
+                dm_core::tr!("{name} に {n} コミットが反映されていません", "{n} commits are not published to {name}"),
             );
         }
         if let Some(n) = r["extra"].as_u64().filter(|n| *n > 0) {
@@ -234,7 +266,7 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
                 "remote_ahead",
                 &at,
                 None,
-                format!("{name} にだけあるコミットが {n} あります"),
+                dm_core::tr!("{name} にだけあるコミットが {n} あります", "{n} commits exist only on {name}"),
             );
         }
     }
@@ -247,7 +279,12 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
             "pr_ci_failure",
             &at,
             None,
-            format!("PR #{}（{}）の CI が失敗しています", str_of(&p["id"]), str_of(&p["title"])),
+            dm_core::tr!(
+                "PR #{}（{}）の CI が失敗しています",
+                "CI of PR #{} ({}) is failing",
+                str_of(&p["id"]),
+                str_of(&p["title"])
+            ),
         );
     }
     let bots: Vec<String> = prs.iter().filter(|p| p["bot"] == true).map(|p| format!("#{}", str_of(&p["id"]))).collect();
@@ -257,12 +294,23 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
             "bot_prs",
             &at,
             None,
-            format!("ボットの PR が {} 件開いています（取り込みの候補）: {}", bots.len(), bots.join(", ")),
+            dm_core::tr!(
+                "ボットの PR が {} 件開いています（取り込みの候補）: {}",
+                "{} bot PRs are open (candidates for adoption): {}",
+                bots.len(),
+                bots.join(", ")
+            ),
         );
     }
     let others = prs.len() - bots.len();
     if others > 0 {
-        f.push("info", "open_prs", &at, None, format!("開いている PR が {others} 件あります"));
+        f.push(
+            "info",
+            "open_prs",
+            &at,
+            None,
+            dm_core::tr!("開いている PR が {others} 件あります", "{others} PRs are open"),
+        );
     }
 
     // 成果物
@@ -277,7 +325,7 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
                 "artifact_error",
                 &at,
                 Some(id),
-                format!("{id} を読み取れません: {}", first_line(str_of(e))),
+                dm_core::tr!("{id} を読み取れません: {}", "Cannot read {id}: {}", first_line(str_of(e))),
             );
             continue;
         }
@@ -304,8 +352,7 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
             "image_older_than_head",
             &at,
             None,
-            format!(
-                "最新のイメージが HEAD のコミット（{}）より前に作られています: {}（CI でイメージを作らない変更なら問題ありません）",
+            dm_core::tr!("最新のイメージが HEAD のコミット（{}）より前に作られています: {}（CI でイメージを作らない変更なら問題ありません）", "The latest image was built before the HEAD commit ({}): {} (fine if the change does not build an image in CI)",
                 str_of(&l["head"]["date"]),
                 old_images.join(", ")
             ),
@@ -317,8 +364,9 @@ fn check_line(l: &Value, f: &mut Findings) -> Value {
             "no_revision_label",
             &at,
             None,
-            format!(
+            dm_core::tr!(
                 "イメージに {REVISION_LABEL} のラベルが無く、コミットとは作成日時でしか紐づけられません: {}",
+                "The image has no {REVISION_LABEL} label, so it can be linked to commits only by creation time: {}",
                 unlabeled.join(", ")
             ),
         );
@@ -354,7 +402,10 @@ fn check_maven(a: &Value, release: &Value, status: &str, at: &At, f: &mut Findin
                 "release_not_published",
                 at,
                 Some(id),
-                format!("リリース {ver} が {coords} にありません（CI が失敗したか、まだ終わっていません）"),
+                dm_core::tr!(
+                    "リリース {ver} が {coords} にありません（CI が失敗したか、まだ終わっていません）",
+                    "Release {ver} is not in {coords} (CI failed or has not finished yet)"
+                ),
             );
         } else if latest.is_some_and(|x| x != ver) {
             f.push(
@@ -362,8 +413,7 @@ fn check_maven(a: &Value, release: &Value, status: &str, at: &At, f: &mut Findin
                 "artifact_ahead_of_release",
                 at,
                 Some(id),
-                format!(
-                    "{coords} の最新 {} が git の最新のリリース {ver} と違います（タグの無い配置か、タグの付け忘れ）",
+                dm_core::tr!("{coords} の最新 {} が git の最新のリリース {ver} と違います（タグの無い配置か、タグの付け忘れ）", "The latest {} of {coords} differs from the latest git release {ver} (deployed without a tag, or the tag was forgotten)",
                     latest.unwrap_or("")
                 ),
             );
@@ -414,8 +464,9 @@ fn check_image(
                 "release_not_published",
                 at,
                 Some(id),
-                format!(
+                dm_core::tr!(
                     "{} に合うタグが {repository} にありません（CI が失敗したか、まだ終わっていません）",
+                    "No tag matching {} in {repository} (CI failed or has not finished yet)",
                     expected.join(", ")
                 ),
             );
@@ -431,7 +482,7 @@ fn check_image(
                 "moving_tag_missing",
                 at,
                 Some(id),
-                format!("{repository}:{tag} がありません"),
+                dm_core::tr!("{repository}:{tag} がありません", "{repository}:{tag} does not exist"),
             );
             continue;
         }
@@ -439,8 +490,9 @@ fn check_image(
         let points: Vec<&str> = m["points_to"].as_array().into_iter().flatten().map(str_of).collect();
         if !points.contains(&newest_tag) {
             let to = if points.is_empty() {
-                format!(
+                dm_core::tr!(
                     "新しい {} 件の版のタグのどれでもない {}",
+                    "{} is none of the {} newest version tags",
                     a["version_tags"].as_array().map_or(0, Vec::len),
                     str_of(&m["digest"])
                 )
@@ -452,7 +504,10 @@ fn check_image(
                 "moving_tag_stale",
                 at,
                 Some(id),
-                format!("{repository}:{tag} が最新の {newest_tag} を指していません（指している先: {to}）"),
+                dm_core::tr!(
+                    "{repository}:{tag} が最新の {newest_tag} を指していません（指している先: {to}）",
+                    "{repository}:{tag} does not point to the newest {newest_tag} (points to: {to})"
+                ),
             );
         }
     }
@@ -474,7 +529,7 @@ fn check_image(
         link["at_head"] = json!(c >= h);
         // リリースのタグで作る系列は、ブランチの HEAD とイメージの新しさを比べない
         if c < h && release.is_null() && a.get("current").is_some_and(|c| c["expected"].get("version").is_none()) {
-            older = Some(format!("{id}（{}）", str_of(&latest["tag"])));
+            older = Some(dm_core::tr!("{id}（{}）", "{id} ({})", str_of(&latest["tag"])));
         }
     }
     (link, older, latest.is_object() && revision.is_none())

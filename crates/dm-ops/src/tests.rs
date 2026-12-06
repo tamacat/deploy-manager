@@ -18,6 +18,23 @@ fn run(c: &Context, op: &str, input: Value) -> Value {
 }
 
 #[test]
+fn english_summaries_and_inputs() {
+    use dm_core::i18n::{Language, with_language};
+    // 表示言語が英語なら、操作の説明・入力の説明・エラーに日本語が残らない（翻訳の漏れを見つける）
+    let ja = |s: &str| s.chars().any(|c| matches!(c, '\u{3040}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}'));
+    with_language(Language::English, || {
+        for op in registry() {
+            assert!(!ja(op.summary), "{}: {}", op.name, op.summary);
+            let schema = (op.input)().to_string();
+            assert!(!ja(&schema), "{}: {schema}", op.name);
+        }
+        let c = ctx("english", Channel::Cli);
+        let e = execute(&c, "system.show", &json!({ "project": "billing", "system": "nothing" })).unwrap_err();
+        assert!(!ja(&e.to_string()), "{e}");
+    });
+}
+
+#[test]
 fn registry_is_consistent() {
     let ops = registry();
     let mut names = std::collections::BTreeSet::new();

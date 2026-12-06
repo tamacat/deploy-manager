@@ -13,7 +13,7 @@ pub fn all() -> Vec<Op> {
     vec![
         Op {
             name: "workspace.show",
-            summary: "ワークスペースの設定（設定ファイル、状態の保存先、外部ツール）を表示する",
+            summary: dm_core::text!("ワークスペースの設定（設定ファイル、状態の保存先、外部ツール）を表示する", "Show workspace settings (settings file, state directory, external tools)").get(),
             access: Access::Read,
             ai: true,
             input: || object(vec![]),
@@ -21,7 +21,7 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "project.list",
-            summary: "登録されているプロジェクトの一覧",
+            summary: dm_core::text!("登録されているプロジェクトの一覧", "List registered projects").get(),
             access: Access::Read,
             ai: true,
             input: || object(vec![]),
@@ -29,7 +29,7 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "project.show",
-            summary: "プロジェクトの詳細（環境、git ホスティング接続、システム、検証結果）",
+            summary: dm_core::text!("プロジェクトの詳細（環境、git ホスティング接続、システム、検証結果）", "Project details (environments, git hosting connections, systems, validation results)").get(),
             access: Access::Read,
             ai: true,
             input: || object(vec![schema::project()]),
@@ -37,7 +37,7 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "project.validate",
-            summary: "管理リポジトリの内容を検証する",
+            summary: dm_core::text!("管理リポジトリの内容を検証する", "Validate the contents of the management repository").get(),
             access: Access::Read,
             ai: true,
             input: || object(vec![schema::project()]),
@@ -45,27 +45,27 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "project.init",
-            summary: "管理リポジトリの雛形を作り（git にして最初のコミットまで）、ワークスペースに登録する",
+            summary: dm_core::text!("管理リポジトリの雛形を作り（git にして最初のコミットまで）、ワークスペースに登録する", "Create a management repository skeleton (initialize git and make the first commit) and register it in the workspace").get(),
             access: Access::LocalWrite,
             ai: false,
             input: || {
                 object(vec![
-                    string("id", "プロジェクト ID（英小文字・数字・-・_）", true),
-                    string("path", "作成する場所（workspace.toml からの相対パスも可）", true),
-                    string("name", "表示名", false),
+                    string("id", dm_core::text!("プロジェクト ID（英小文字・数字・-・_）", "Project ID (lowercase letters, digits, -, _)").get(), true),
+                    string("path", dm_core::text!("作成する場所（workspace.toml からの相対パスも可）", "Location to create (a path relative to workspace.toml is also allowed)").get(), true),
+                    string("name", dm_core::text!("表示名", "Display name").get(), false),
                     string(
                         "environments",
-                        "環境をカンマ区切りで（既定: dev,test,stage,prod。環境へ反映しないプロジェクトは none）",
+                        dm_core::text!("環境をカンマ区切りで（既定: dev,test,stage,prod。環境へ反映しないプロジェクトは none）", "Environments, comma-separated (default: dev,test,stage,prod; none for projects that do not publish to environments)").get(),
                         false,
                     ),
-                    boolean("no_register", "ワークスペースに登録しない"),
+                    boolean("no_register", dm_core::text!("ワークスペースに登録しない", "Do not register in the workspace").get()),
                 ])
             },
             handler: project_init,
         },
         Op {
             name: "system.list",
-            summary: "プロジェクトのシステムの一覧",
+            summary: dm_core::text!("プロジェクトのシステムの一覧", "List the systems of a project").get(),
             access: Access::Read,
             ai: true,
             input: || object(vec![schema::project()]),
@@ -73,113 +73,113 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "system.show",
-            summary: "システムの詳細（リポジトリ、環境ごとの反映先、設定キーの属性）",
+            summary: dm_core::text!("システムの詳細（リポジトリ、環境ごとの反映先、設定キーの属性）", "System details (repositories, publish targets per environment, attributes of configuration keys)").get(),
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("system", "システム ID", true)]),
+            input: || object(vec![schema::project(), string("system", dm_core::text!("システム ID", "System ID").get(), true)]),
             handler: app_show,
         },
         Op {
             name: "line.list",
-            summary: "系列（バージョンの系統 = リポジトリ × ブランチ）の一覧と、系列から出る成果物",
+            summary: dm_core::text!("系列（バージョンの系統 = リポジトリ × ブランチ）の一覧と、系列から出る成果物", "List lines (version series = repository × branch) and the artifacts they produce").get(),
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("system", "システム ID（省略時は全システム）", false)]),
+            input: || object(vec![schema::project(), string("system", dm_core::text!("システム ID（省略時は全システム）", "System ID (defaults to all systems)").get(), false)]),
             handler: line_list,
         },
         Op {
             name: "env.list",
-            summary: "環境の一覧（システムを指定すると、そのシステムの環境ごとの反映先）",
+            summary: dm_core::text!("環境の一覧（システムを指定すると、そのシステムの環境ごとの反映先）", "List environments (with a system, its publish targets per environment)").get(),
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("system", "システム ID", false)]),
+            input: || object(vec![schema::project(), string("system", dm_core::text!("システム ID", "System ID").get(), false)]),
             handler: env_list,
         },
         Op {
             name: "repo.list",
-            summary: "リポジトリの一覧（リモート URL、git ホスティングの capability、作業コピーの状態）",
+            summary: dm_core::text!("リポジトリの一覧（リモート URL、git ホスティングの capability、作業コピーの状態）", "List repositories (remote URLs, git hosting capabilities, working copy status)").get(),
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("system", "システム ID（省略時は全システム）", false)]),
+            input: || object(vec![schema::project(), string("system", dm_core::text!("システム ID（省略時は全システム）", "System ID (defaults to all systems)").get(), false)]),
             handler: repo_list,
         },
         Op {
             name: "repo.sync",
-            summary: "ツールが管理する作業コピーを clone / fetch する（リモートには書き込まない。local_repos は変更しない）",
+            summary: dm_core::text!("ツールが管理する作業コピーを clone / fetch する（リモートには書き込まない。local_repos は変更しない）", "Clone / fetch the working copies managed by the tool (nothing is written to the remote; local_repos are not changed)").get(),
             access: Access::LocalWrite,
             ai: true,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("system", "システム ID（省略時は全システム）", false),
-                    string("repo", "リポジトリ ID（app と一緒に指定）", false),
+                    string("system", dm_core::text!("システム ID（省略時は全システム）", "System ID (defaults to all systems)").get(), false),
+                    string("repo", dm_core::text!("リポジトリ ID（app と一緒に指定）", "Repository ID (given together with app)").get(), false),
                 ])
             },
             handler: repo_sync,
         },
         Op {
             name: "repo.log",
-            summary: "コミット履歴（新しい順）",
+            summary: dm_core::text!("コミット履歴（新しい順）", "Commit history (newest first)").get(),
             access: Access::Read,
             ai: true,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("system", "システム ID", true),
-                    string("repo", "リポジトリ ID", true),
-                    string("rev", "ブランチ・タグ・コミット（省略時は HEAD）", false),
-                    integer("limit", "件数（既定 20）", 1, 1000),
+                    string("system", dm_core::text!("システム ID", "System ID").get(), true),
+                    string("repo", dm_core::text!("リポジトリ ID", "Repository ID").get(), true),
+                    string("rev", dm_core::text!("ブランチ・タグ・コミット（省略時は HEAD）", "Branch, tag or commit (defaults to HEAD)").get(), false),
+                    integer("limit", dm_core::text!("件数（既定 20）", "Count (default 20)").get(), 1, 1000),
                 ])
             },
             handler: repo_log,
         },
         Op {
             name: "scan.run",
-            summary: "依存をスキャンする（software-update-checker-cli）。結果は保存され finding.list で参照できる",
+            summary: dm_core::text!("依存をスキャンする（software-update-checker-cli）。結果は保存され finding.list で参照できる", "Scan dependencies (software-update-checker-cli). The results are saved and can be viewed with finding.list").get(),
             access: Access::LocalWrite,
             ai: true,
-            input: || object(vec![schema::project(), string("system", "システム ID（省略時は全システム）", false)]),
+            input: || object(vec![schema::project(), string("system", dm_core::text!("システム ID（省略時は全システム）", "System ID (defaults to all systems)").get(), false)]),
             handler: scan_run,
         },
         Op {
             name: "finding.list",
-            summary: "検出事項の一覧（優先度順: 悪意あるパッケージ → KEV → 深刻度 → EPSS → EOL → 更新候補）",
+            summary: dm_core::text!("検出事項の一覧（優先度順: 悪意あるパッケージ → KEV → 深刻度 → EPSS → EOL → 更新候補）", "List findings (in priority order: malicious package → KEV → severity → EPSS → EOL → update candidates)").get(),
             access: Access::Read,
             ai: true,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("system", "システム ID（省略時は全システム）", false),
-                    string("line", "系列 ID（その系列のブランチの検出事項だけ）", false),
+                    string("system", dm_core::text!("システム ID（省略時は全システム）", "System ID (defaults to all systems)").get(), false),
+                    string("line", dm_core::text!("系列 ID（その系列のブランチの検出事項だけ）", "Line ID (only findings on that line's branch)").get(), false),
                     enumeration(
                         "kind",
-                        "種類",
+                        dm_core::text!("種類", "Kind").get(),
                         &["malicious", "vulnerability", "eol", "deprecated", "outdated"],
                         false,
                     ),
-                    enumeration("min_severity", "この深刻度以上", &["low", "medium", "high", "critical"], false),
+                    enumeration("min_severity", dm_core::text!("この深刻度以上", "This severity or higher").get(), &["low", "medium", "high", "critical"], false),
                     enumeration(
                         "severity",
-                        "この深刻度だけ",
+                        dm_core::text!("この深刻度だけ", "Only this severity").get(),
                         &["critical", "high", "medium", "low", "unknown", "info"],
                         false,
                     ),
-                    integer("limit", "件数（既定 100）", 1, 10000),
+                    integer("limit", dm_core::text!("件数（既定 100）", "Count (default 100)").get(), 1, 10000),
                 ])
             },
             handler: finding_list,
         },
         Op {
             name: "finding.show",
-            summary: "検出事項の詳細",
+            summary: dm_core::text!("検出事項の詳細", "Finding details").get(),
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("id", "Finding ID（F-…）", true)]),
+            input: || object(vec![schema::project(), string("id", dm_core::text!("Finding ID（F-…）", "Finding ID (F-…)").get(), true)]),
             handler: finding_show,
         },
         Op {
             name: "finding.summary",
-            summary: "全プロジェクトの検出事項の件数（読み取り専用の集計）",
+            summary: dm_core::text!("全プロジェクトの検出事項の件数（読み取り専用の集計）", "Number of findings in all projects (read-only summary)").get(),
             access: Access::Read,
             ai: true,
             input: || object(vec![]),
@@ -187,44 +187,44 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "config.show",
-            summary: "環境の設定（base + overlay を重ねた結果。シークレットは伏せる）",
+            summary: dm_core::text!("環境の設定（base + overlay を重ねた結果。シークレットは伏せる）", "Environment configuration (base + overlay merged; secrets are masked)").get(),
             access: Access::Read,
             ai: true,
             input: || {
-                object(vec![schema::project(), string("system", "システム ID", true), string("env", "環境", true)])
+                object(vec![schema::project(), string("system", dm_core::text!("システム ID", "System ID").get(), true), string("env", dm_core::text!("環境", "Environments").get(), true)])
             },
             handler: config_show,
         },
         Op {
             name: "diff.env",
-            summary: "環境間の設定の差分（normalized: 環境依存とシークレットを除いた、意図しない差だけ）",
+            summary: dm_core::text!("環境間の設定の差分（normalized: 環境依存とシークレットを除いた、意図しない差だけ）", "Configuration differences between environments (normalized: only unintended differences, excluding environment-specific values and secrets)").get(),
             access: Access::Read,
             ai: true,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("system", "システム ID", true),
-                    string("from", "比較元の環境", true),
-                    string("to", "比較先の環境", true),
-                    enumeration("view", "ビュー（既定: normalized）", &["raw", "normalized"], false),
+                    string("system", dm_core::text!("システム ID", "System ID").get(), true),
+                    string("from", dm_core::text!("比較元の環境", "Environment to compare from").get(), true),
+                    string("to", dm_core::text!("比較先の環境", "Environment to compare to").get(), true),
+                    enumeration("view", dm_core::text!("ビュー（既定: normalized）", "View (default: normalized)").get(), &["raw", "normalized"], false),
                 ])
             },
             handler: diff_env,
         },
         Op {
             name: "config.check",
-            summary: "設定の検査（must_equal の不一致、シークレットの平文）",
+            summary: dm_core::text!("設定の検査（must_equal の不一致、シークレットの平文）", "Check configuration (must_equal mismatches, plaintext secrets)").get(),
             access: Access::Read,
             ai: true,
-            input: || object(vec![schema::project(), string("system", "システム ID（省略時は全システム）", false)]),
+            input: || object(vec![schema::project(), string("system", dm_core::text!("システム ID（省略時は全システム）", "System ID (defaults to all systems)").get(), false)]),
             handler: config_check,
         },
         Op {
             name: "audit.verify",
-            summary: "監査ログのハッシュチェーンを検証する",
+            summary: dm_core::text!("監査ログのハッシュチェーンを検証する", "Verify the hash chain of the audit log").get(),
             access: Access::Read,
             ai: true,
-            input: || object(vec![string("project", "プロジェクト ID（省略時はワークスペースの監査ログ）", false)]),
+            input: || object(vec![string("project", dm_core::text!("プロジェクト ID（省略時はワークスペースの監査ログ）", "Project ID (defaults to the workspace audit log)").get(), false)]),
             handler: audit_verify,
         },
     ]
@@ -237,7 +237,7 @@ pub(crate) fn opt<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn req<'a>(input: &'a Value, key: &str) -> Result<&'a str> {
-    opt(input, key).ok_or_else(|| Error::invalid(format!("{key} を指定してください")))
+    opt(input, key).ok_or_else(|| Error::invalid(dm_core::tr!("{key} を指定してください", "Specify {key}")))
 }
 
 pub(crate) fn load(ctx: &Context, input: &Value) -> Result<Project> {
@@ -366,16 +366,22 @@ fn project_validate(ctx: &Context, input: &Value) -> Result<Value> {
 fn project_init(ctx: &Context, input: &Value) -> Result<Value> {
     let id = req(input, "id")?;
     if !dm_core::id::is_valid_id(id) {
-        return Err(Error::invalid(format!("プロジェクト ID {id:?} は使えません（英小文字・数字・-・_）")));
+        return Err(Error::invalid(dm_core::tr!(
+            "プロジェクト ID {id:?} は使えません（英小文字・数字・-・_）",
+            "Project ID {id:?} cannot be used (lowercase letters, digits, -, _)"
+        )));
     }
     let register = !input.get("no_register").and_then(Value::as_bool).unwrap_or(false);
     if register && ctx.ws.entry(id).is_ok() {
-        return Err(Error::invalid(format!("プロジェクト {id} は既に登録されています")));
+        return Err(Error::invalid(dm_core::tr!(
+            "プロジェクト {id} は既に登録されています",
+            "Project {id} is already registered"
+        )));
     }
     let path_input = req(input, "path")?;
     let root = ctx.ws.resolve(path_input);
     if root.exists() && root.read_dir().map(|mut d| d.next().is_some()).unwrap_or(true) {
-        return Err(Error::invalid(format!("{} は空ではありません", root.display())));
+        return Err(Error::invalid(dm_core::tr!("{} は空ではありません", "{} is not empty", root.display())));
     }
     let envs: Vec<String> = opt(input, "environments")
         .unwrap_or("dev,test,stage,prod")
@@ -384,7 +390,10 @@ fn project_init(ctx: &Context, input: &Value) -> Result<Value> {
         .filter(|s| !s.is_empty() && s != "none")
         .collect();
     if let Some(bad) = envs.iter().find(|e| !dm_core::id::is_valid_id(e)) {
-        return Err(Error::invalid(format!("環境 ID {bad:?} は使えません")));
+        return Err(Error::invalid(dm_core::tr!(
+            "環境 ID {bad:?} は使えません",
+            "Environment ID {bad:?} cannot be used"
+        )));
     }
     let toml_str = |s: &str| toml::Value::String(s.to_string()).to_string();
     let write = |rel: &str, text: String| -> Result<()> {
@@ -395,19 +404,24 @@ fn project_init(ctx: &Context, input: &Value) -> Result<Value> {
         fs::write(&p, text).map_err(|e| Error::io_at(&p, e))
     };
 
-    let mut project = format!("# プロジェクト定義（docs/design.md 5.1）\nid = {}\n", toml_str(id));
+    let mut project = dm_core::tr!(
+        "# プロジェクト定義（docs/design.md 5.1）\nid = {}\n",
+        "# Project definition (docs/design.md 5.1)\nid = {}\n",
+        toml_str(id)
+    );
     if let Some(name) = opt(input, "name") {
         project.push_str(&format!("name = {}\n", toml_str(name)));
     }
-    project.push_str(&format!(
+    project.push_str(&dm_core::tr!(
         "# 先頭から順に昇格する（環境へ反映しないプロジェクトは空）\nenvironments = [{}]\n",
+        "# Promoted from top to bottom (empty for projects that do not publish to environments)\nenvironments = [{}]\n",
         envs.iter().map(|e| toml_str(e)).collect::<Vec<_>>().join(", ")
     ));
     write("project.toml", project)?;
     let last = envs.last().cloned().unwrap_or_default();
     for e in &envs {
         let text = if *e == last {
-            "# 本番環境。publish には人の承認が必要\nproduction = true\napprovals = 2\npublish_roles = [\"publisher-prod\"]\n".to_string()
+            dm_core::text!("# 本番環境。publish には人の承認が必要\nproduction = true\napprovals = 2\npublish_roles = [\"publisher-prod\"]\n", "# Production environment. publish requires human approval\nproduction = true\napprovals = 2\npublish_roles = [\"publisher-prod\"]\n").get().to_string()
         } else {
             "production = false\napprovals = 0\npublish_roles = [\"publisher-nonprod\"]\n".to_string()
         };
@@ -415,21 +429,21 @@ fn project_init(ctx: &Context, input: &Value) -> Result<Value> {
     }
     write(
         "forges/README.md",
-        "# git ホスティング接続\n\n`<forge-id>.toml` を置く。例:\n\n```toml\nkind = \"azure-devops\"   # github | gitlab | azure-devops | codecommit | bitbucket | gitea | generic\nbase_url = \"https://dev.azure.com/example-org\"\nauth = { method = \"entra\" }\n```\n".into(),
+        dm_core::text!("# git ホスティング接続\n\n`<forge-id>.toml` を置く。例:\n\n```toml\nkind = \"azure-devops\"   # github | gitlab | azure-devops | codecommit | bitbucket | gitea | generic\nbase_url = \"https://dev.azure.com/example-org\"\nauth = { method = \"entra\" }\n```\n", "# Git hosting connections\n\nPut `<forge-id>.toml` here. Example:\n\n```toml\nkind = \"azure-devops\"   # github | gitlab | azure-devops | codecommit | bitbucket | gitea | generic\nbase_url = \"https://dev.azure.com/example-org\"\nauth = { method = \"entra\" }\n```\n").get().into(),
     )?;
     write(
         "systems/README.md",
-        "# システム（管理の単位）
+        dm_core::text!("# システム（管理の単位）
 
 - `<system>/system.toml` … ソース管理の連携（`[[source]]`）、系列（`[[line]]`）、成果物
 - `<system>/deploy/<env>.toml` … 環境ごとのデプロイ管理の連携（`[git]`、`[image]`）
 - `<system>/config/base/`、`<system>/config/overlays/<env>/`、`<system>/config.schema.toml` … 環境ごとの設定
-"
+", "# Systems (units of management)\n\n- `<system>/system.toml` … source control links (`[[source]]`), lines (`[[line]]`), artifacts\n- `<system>/deploy/<env>.toml` … per-environment deployment links (`[git]`, `[image]`)\n- `<system>/config/base/`, `<system>/config/overlays/<env>/`, `<system>/config.schema.toml` … per-environment configuration\n").get()
         .into(),
     )?;
     write(
         "roles.toml",
-        "# ロールの割り当て（P1 で使う）。docs/design.md 9.2\n# [[assign]]\n# principal = \"user:alice@example.com\"\n# roles = [\"approver\"]\n".into(),
+        dm_core::text!("# ロールの割り当て（P1 で使う）。docs/design.md 9.2\n# [[assign]]\n# principal = \"user:alice@example.com\"\n# roles = [\"approver\"]\n", "# Role assignments (used in P1). docs/design.md 9.2\n# [[assign]]\n# principal = \"user:alice@example.com\"\n# roles = [\"approver\"]\n").get().into(),
     )?;
 
     // 管理リポジトリは git にする（変更・承認・台帳をコミットで記録するため）。最初のコミットまで行う
@@ -439,7 +453,11 @@ fn project_init(ctx: &Context, input: &Value) -> Result<Value> {
         let init = dm_git::git(&tool, Some(&root), &["init", "-q"])
             .and_then(|_| dm_git::git(&tool, Some(&root), &["add", "-A"]))
             .and_then(|_| {
-                dm_git::git(&tool, Some(&root), &["commit", "-q", "-m", &format!("dm: プロジェクト {id} を作成")])
+                dm_git::git(
+                    &tool,
+                    Some(&root),
+                    &["commit", "-q", "-m", &dm_core::tr!("dm: プロジェクト {id} を作成", "dm: create project {id}")],
+                )
             })
             .and_then(|_| dm_git::head(&tool, &root));
         git = match init {
@@ -612,8 +630,13 @@ pub(crate) fn remote_specs(p: &Project, repo: &dm_core::model::RepoDef) -> Resul
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            let forge =
-                p.forges.get(&r.forge).ok_or_else(|| Error::invalid(format!("Forge 接続 {} がありません", r.forge)))?;
+            let forge = p.forges.get(&r.forge).ok_or_else(|| {
+                Error::invalid(dm_core::tr!(
+                    "Forge 接続 {} がありません",
+                    "Forge connection {} does not exist",
+                    r.forge
+                ))
+            })?;
             Ok(dm_git::RemoteSpec {
                 name: r.name.clone(),
                 url: dm_forge::remote_def_url(forge, r, &p.root)?,
@@ -673,7 +696,10 @@ fn repo_sync(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let only_repo = opt(input, "repo");
     if only_repo.is_some() && opt(input, "system").is_none() {
-        return Err(Error::invalid("repo を指定するときは app も指定してください"));
+        return Err(Error::invalid(
+            dm_core::text!("repo を指定するときは app も指定してください", "When specifying repo, also specify app")
+                .get(),
+        ));
     }
     let tool = git_tool(ctx);
     let mut out = Vec::new();
@@ -683,10 +709,16 @@ fn repo_sync(ctx: &Context, input: &Value) -> Result<Value> {
             let mut v = json!({ "system": a.id, "repo": r.id, "path": checkout.path.display().to_string() });
             if !checkout.managed {
                 v["action"] = json!("skipped");
-                v["message"] = json!("local_repos で指定した作業コピーは変更しません");
+                v["message"] = json!(
+                    dm_core::text!(
+                        "local_repos で指定した作業コピーは変更しません",
+                        "Working copies given in local_repos are not changed"
+                    )
+                    .get()
+                );
             } else if r.remotes.is_empty() {
                 v["action"] = json!("skipped");
-                v["message"] = json!("リモートがありません");
+                v["message"] = json!(dm_core::text!("リモートがありません", "There is no remote").get());
             } else {
                 match remote_specs(&p, r)
                     .and_then(|specs| dm_git::sync_managed(&tool, &checkout.path, &specs, r.branch.as_deref()))
@@ -708,7 +740,7 @@ fn repo_sync(ctx: &Context, input: &Value) -> Result<Value> {
     if let Some(id) = only_repo
         && out.is_empty()
     {
-        return Err(Error::not_found(format!("リポジトリ {id} はありません")));
+        return Err(Error::not_found(dm_core::tr!("リポジトリ {id} はありません", "Repository {id} does not exist")));
     }
     Ok(Value::Array(out))
 }
@@ -717,13 +749,19 @@ fn repo_log(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let a = p.app(req(input, "system")?)?;
     let repo_id = req(input, "repo")?;
-    a.repo(repo_id)
-        .ok_or_else(|| Error::not_found(format!("システム {} にリポジトリ {repo_id} はありません", a.id)))?;
+    a.repo(repo_id).ok_or_else(|| {
+        Error::not_found(dm_core::tr!(
+            "システム {} にリポジトリ {repo_id} はありません",
+            "System {} has no repository {repo_id}",
+            a.id
+        ))
+    })?;
     let checkout = ctx.ws.checkout(p.id(), &a.id, repo_id)?;
     let tool = git_tool(ctx);
     if !dm_git::is_work_tree(&tool, &checkout.path) {
-        return Err(Error::not_found(format!(
+        return Err(Error::not_found(dm_core::tr!(
             "{} は git の作業コピーではありません（`dm repo sync` を実行してください）",
+            "{} is not a git working copy (run `dm repo sync`)",
             checkout.path.display()
         )));
     }
@@ -841,7 +879,10 @@ fn finding_show(ctx: &Context, input: &Value) -> Result<Value> {
             return Ok(to_value(&f));
         }
     }
-    Err(Error::not_found(format!("Finding {id} はありません（scan.run の結果にありません）")))
+    Err(Error::not_found(dm_core::tr!(
+        "Finding {id} はありません（scan.run の結果にありません）",
+        "There is no finding {id} (not in the results of scan.run)"
+    )))
 }
 
 fn finding_summary(ctx: &Context, _: &Value) -> Result<Value> {

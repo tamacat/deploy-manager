@@ -50,17 +50,23 @@ impl Archive {
         let mut pos = 0u64;
         let mut long_name: Option<String> = None;
         let mut header = [0u8; BLOCK as usize];
-        let bad = |m: &str| Error::invalid(format!("{}: tar として読めません（{m}）", path.display()));
+        let bad = |m: &str| {
+            Error::invalid(dm_core::tr!(
+                "{}: tar として読めません（{m}）",
+                "{}: cannot be read as tar ({m})",
+                path.display()
+            ))
+        };
         while pos + BLOCK <= len {
             f.seek(SeekFrom::Start(pos)).map_err(|e| Error::io_at(path, e))?;
             f.read_exact(&mut header).map_err(|e| Error::io_at(path, e))?;
             if header.iter().all(|b| *b == 0) {
                 break; // 終端
             }
-            let size = parse_size(&header[124..136]).ok_or_else(|| bad("大きさ"))?;
+            let size = parse_size(&header[124..136]).ok_or_else(|| bad(dm_core::text!("大きさ", "size").get()))?;
             let data = pos + BLOCK;
             if data + size > len {
-                return Err(bad("途中で切れています"));
+                return Err(bad(dm_core::text!("途中で切れています", "truncated").get()));
             }
             let kind = header[156];
             match kind {
@@ -83,10 +89,9 @@ impl Archive {
     }
 
     fn read(&self, name: &str) -> Result<Vec<u8>> {
-        let &(offset, size) = self
-            .entries
-            .get(name)
-            .ok_or_else(|| Error::invalid(format!("{}: {name} がありません", self.path.display())))?;
+        let &(offset, size) = self.entries.get(name).ok_or_else(|| {
+            Error::invalid(dm_core::tr!("{}: {name} がありません", "{}: {name} is missing", self.path.display()))
+        })?;
         let mut f = File::open(&self.path).map_err(|e| Error::io_at(&self.path, e))?;
         f.seek(SeekFrom::Start(offset)).map_err(|e| Error::io_at(&self.path, e))?;
         let mut buf = vec![0u8; size as usize];
@@ -96,14 +101,14 @@ impl Archive {
 
     /// blob を読み、digest を確かめる。
     pub fn blob(&self, digest: &str) -> Result<Vec<u8>> {
-        let hex = digest
-            .strip_prefix("sha256:")
-            .filter(|h| crate::valid_digest(digest) && !h.is_empty())
-            .ok_or_else(|| Error::invalid(format!("digest {digest:?} は使えません")))?;
+        let hex = digest.strip_prefix("sha256:").filter(|h| crate::valid_digest(digest) && !h.is_empty()).ok_or_else(
+            || Error::invalid(dm_core::tr!("digest {digest:?} は使えません", "digest {digest:?} cannot be used")),
+        )?;
         let data = self.read(&format!("blobs/sha256/{hex}"))?;
         if sha256_digest(&data) != digest {
-            return Err(Error::invalid(format!(
+            return Err(Error::invalid(dm_core::tr!(
                 "{}: blob {digest} の内容が digest と一致しません",
+                "{}: the content of blob {digest} does not match its digest",
                 self.path.display()
             )));
         }
@@ -138,36 +143,65 @@ impl Archive {
 
     /// `index.json` から単一プラットフォームのイメージを取り出す。
     pub fn image(&self) -> Result<Image> {
-        let index: Value = serde_json::from_slice(&self.read("index.json")?)
-            .map_err(|e| Error::invalid(format!("{}: index.json を読めません: {e}", self.path.display())))?;
+        let index: Value = serde_json::from_slice(&self.read("index.json")?).map_err(|e| {
+            Error::invalid(dm_core::tr!(
+                "{}: index.json を読めません: {e}",
+                "{}: cannot read index.json: {e}",
+                self.path.display()
+            ))
+        })?;
         let mut desc = pick_manifest(&index, &self.path)?;
         // 入れ子の index（docker の containerd ストアなど）は 1 段だけたどる
         if matches!(desc.media_type.as_str(), MEDIA_OCI_INDEX | MEDIA_DOCKER_LIST) {
-            let inner: Value = serde_json::from_slice(&self.blob(&desc.digest)?)
-                .map_err(|e| Error::invalid(format!("index {} を読めません: {e}", desc.digest)))?;
+            let inner: Value = serde_json::from_slice(&self.blob(&desc.digest)?).map_err(|e| {
+                Error::invalid(dm_core::tr!("index {} を読めません: {e}", "Cannot read index {}: {e}", desc.digest))
+            })?;
             desc = pick_manifest(&inner, &self.path)?;
             if matches!(desc.media_type.as_str(), MEDIA_OCI_INDEX | MEDIA_DOCKER_LIST) {
-                return Err(Error::invalid("index の入れ子が深すぎます"));
+                return Err(Error::invalid(
+                    dm_core::text!("index の入れ子が深すぎます", "The index is nested too deeply").get(),
+                ));
             }
         }
         let manifest = self.blob(&desc.digest)?;
-        let m: Value = serde_json::from_slice(&manifest)
-            .map_err(|e| Error::invalid(format!("マニフェスト {} を読めません: {e}", desc.digest)))?;
+        let m: Value = serde_json::from_slice(&manifest).map_err(|e| {
+            Error::invalid(dm_core::tr!(
+                "マニフェスト {} を読めません: {e}",
+                "Cannot read manifest {}: {e}",
+                desc.digest
+            ))
+        })?;
         let media_type = m["mediaType"].as_str().map(str::to_string).unwrap_or(desc.media_type.clone());
         if !matches!(media_type.as_str(), MEDIA_OCI_MANIFEST | MEDIA_DOCKER_MANIFEST) {
-            return Err(Error::invalid(format!("マニフェストの種類 {media_type} は扱えません")));
+            return Err(Error::invalid(dm_core::tr!(
+                "マニフェストの種類 {media_type} は扱えません",
+                "Manifest type {media_type} is not supported"
+            )));
         }
-        let config =
-            Descriptor::from_json(&m["config"]).ok_or_else(|| Error::invalid("マニフェストに config がありません"))?;
+        let config = Descriptor::from_json(&m["config"]).ok_or_else(|| {
+            Error::invalid(dm_core::text!("マニフェストに config がありません", "The manifest has no config").get())
+        })?;
         let layers = m["layers"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|l| Descriptor::from_json(l).ok_or_else(|| Error::invalid("マニフェストの layers が読めません")))
+            .map(|l| {
+                Descriptor::from_json(l).ok_or_else(|| {
+                    Error::invalid(
+                        dm_core::text!("マニフェストの layers が読めません", "Cannot read the layers of the manifest")
+                            .get(),
+                    )
+                })
+            })
             .collect::<Result<Vec<_>>>()?;
         for d in std::iter::once(&config).chain(layers.iter()) {
             if !self.has_blob(&d.digest) {
-                return Err(Error::invalid(format!("{}: blob {} がありません", self.path.display(), d.digest)));
+                return Err(Error::invalid(dm_core::tr!(
+                    "{}: blob {} がありません",
+                    "{}: blob {} is missing",
+                    self.path.display(),
+                    d.digest
+                )));
             }
         }
         Ok(Image { manifest, media_type, digest: desc.digest, config, layers })
@@ -184,10 +218,15 @@ fn pick_manifest(index: &Value, path: &Path) -> Result<Descriptor> {
         .filter_map(Descriptor::from_json)
         .collect();
     match all.len() {
-        0 => Err(Error::invalid(format!("{}: index.json にマニフェストがありません", path.display()))),
+        0 => Err(Error::invalid(dm_core::tr!(
+            "{}: index.json にマニフェストがありません",
+            "{}: index.json has no manifest",
+            path.display()
+        ))),
         1 => Ok(all.into_iter().next().unwrap_or_else(|| unreachable!())),
-        n => Err(Error::invalid(format!(
+        n => Err(Error::invalid(dm_core::tr!(
             "{}: マニフェストが {n} 個あります（複数プラットフォームのイメージは未対応です）",
+            "{}: there are {n} manifests (multi-platform images are not supported)",
             path.display()
         ))),
     }
@@ -195,7 +234,11 @@ fn pick_manifest(index: &Value, path: &Path) -> Result<Descriptor> {
 
 fn read_string(f: &mut File, offset: u64, size: u64, path: &Path) -> Result<String> {
     if size > 1024 * 1024 {
-        return Err(Error::invalid(format!("{}: 拡張ヘッダーが大きすぎます", path.display())));
+        return Err(Error::invalid(dm_core::tr!(
+            "{}: 拡張ヘッダーが大きすぎます",
+            "{}: the extended header is too large",
+            path.display()
+        )));
     }
     f.seek(SeekFrom::Start(offset)).map_err(|e| Error::io_at(path, e))?;
     let mut buf = vec![0u8; size as usize];

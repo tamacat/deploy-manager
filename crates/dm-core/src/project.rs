@@ -115,16 +115,22 @@ impl Project {
         &self.def.id
     }
     pub fn app(&self, id: &str) -> Result<&App> {
-        self.apps
-            .iter()
-            .find(|a| a.id == id)
-            .ok_or_else(|| Error::not_found(format!("プロジェクト {} にシステム {id} はありません", self.id())))
+        self.apps.iter().find(|a| a.id == id).ok_or_else(|| {
+            Error::not_found(dm_core::tr!(
+                "プロジェクト {} にシステム {id} はありません",
+                "Project {} has no system {id}",
+                self.id()
+            ))
+        })
     }
     pub fn env(&self, id: &str) -> Result<&Env> {
-        self.envs
-            .iter()
-            .find(|e| e.id == id)
-            .ok_or_else(|| Error::not_found(format!("プロジェクト {} に環境 {id} はありません", self.id())))
+        self.envs.iter().find(|e| e.id == id).ok_or_else(|| {
+            Error::not_found(dm_core::tr!(
+                "プロジェクト {} に環境 {id} はありません",
+                "Project {} has no environment {id}",
+                self.id()
+            ))
+        })
     }
     pub fn has_errors(&self) -> bool {
         self.issues.iter().any(|i| i.level == "error")
@@ -140,7 +146,11 @@ impl Project {
         if !is_valid_id(&def.id) {
             issues.push(Issue::error(
                 "project.toml",
-                format!("プロジェクト ID {:?} は使えません（英小文字・数字・-・_）", def.id),
+                dm_core::tr!(
+                    "プロジェクト ID {:?} は使えません（英小文字・数字・-・_）",
+                    "Project ID {:?} cannot be used (lowercase letters, digits, -, _)",
+                    def.id
+                ),
             ));
         }
 
@@ -150,10 +160,16 @@ impl Project {
         let mut seen = BTreeSet::new();
         for id in &def.environments {
             if !is_valid_id(id) {
-                issues.push(Issue::error("project.toml", format!("環境 ID {id:?} は使えません")));
+                issues.push(Issue::error(
+                    "project.toml",
+                    dm_core::tr!("環境 ID {id:?} は使えません", "Environment ID {id:?} cannot be used"),
+                ));
             }
             if !seen.insert(id.clone()) {
-                issues.push(Issue::error("project.toml", format!("環境 {id} が重複しています")));
+                issues.push(Issue::error(
+                    "project.toml",
+                    dm_core::tr!("環境 {id} が重複しています", "Environment {id} is duplicated"),
+                ));
                 continue;
             }
             envs.push(Env { id: id.clone(), def: env_files.get(id).cloned().unwrap_or_default() });
@@ -162,7 +178,10 @@ impl Project {
             if !seen.contains(id) {
                 issues.push(Issue::error(
                     format!("envs/{id}.toml"),
-                    format!("環境 {id} は project.toml の environments にありません"),
+                    dm_core::tr!(
+                        "環境 {id} は project.toml の environments にありません",
+                        "Environment {id} is not in environments of project.toml"
+                    ),
                 ));
             }
         }
@@ -170,7 +189,11 @@ impl Project {
             if e.def.production && e.def.approvals == 0 {
                 issues.push(Issue::warning(
                     format!("envs/{}.toml", e.id),
-                    "本番環境なのに approvals が 0 です（人の承認なしで publish できます）",
+                    dm_core::text!(
+                        "本番環境なのに approvals が 0 です（人の承認なしで publish できます）",
+                        "approvals is 0 for a production environment (it can be published without human approval)"
+                    )
+                    .get(),
                 ));
             }
         }
@@ -180,13 +203,22 @@ impl Project {
         for (id, f) in &forges {
             let loc = format!("forges/{id}.toml");
             if !is_valid_id(id) {
-                issues.push(Issue::error(&loc, format!("Forge ID {id:?} は使えません")));
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::tr!("Forge ID {id:?} は使えません", "Forge ID {id:?} cannot be used"),
+                ));
             }
             if f.kind == ForgeKind::Codecommit && f.region.is_none() {
-                issues.push(Issue::error(&loc, "codecommit には region が必要です"));
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::text!("codecommit には region が必要です", "codecommit requires region").get(),
+                ));
             }
             if matches!(f.kind, ForgeKind::AzureDevops | ForgeKind::Gitlab | ForgeKind::Gitea) && f.base_url.is_none() {
-                issues.push(Issue::error(&loc, format!("{} には base_url が必要です", f.kind.as_str())));
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::tr!("{} には base_url が必要です", "{} requires base_url", f.kind.as_str()),
+                ));
             }
         }
         let clouds: BTreeMap<String, CloudFile> = read_dir_tomls(&root, "clouds")?;
@@ -194,22 +226,39 @@ impl Project {
         for (id, r) in &registries {
             let loc = format!("registries/{id}.toml");
             if !is_valid_id(id) {
-                issues.push(Issue::error(&loc, format!("レジストリ ID {id:?} は使えません")));
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::tr!("レジストリ ID {id:?} は使えません", "Registry ID {id:?} cannot be used"),
+                ));
             }
             if url_host(&r.url).is_none_or(|h| h.trim_end_matches('/').contains('/')) {
-                issues
-                    .push(Issue::error(&loc, "url は https://<ホスト> にしてください（http は手元のレジストリだけ）"));
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::text!(
+                        "url は https://<ホスト> にしてください（http は手元のレジストリだけ）",
+                        "Set url to https://<host> (http only for local registries)"
+                    )
+                    .get(),
+                ));
             }
             match r.auth.get("method").and_then(|m| m.as_str()).unwrap_or("none") {
                 "none" | "token" => {}
                 "ecr" | "acr"
                     if r.auth.get("cloud").and_then(|c| c.as_str()).is_some_and(|c| clouds.contains_key(c)) => {}
-                "ecr" | "acr" => {
-                    issues.push(Issue::error(&loc, "auth.cloud に clouds/ のクラウド ID を指定してください"))
-                }
+                "ecr" | "acr" => issues.push(Issue::error(
+                    &loc,
+                    dm_core::text!(
+                        "auth.cloud に clouds/ のクラウド ID を指定してください",
+                        "Set auth.cloud to a cloud ID in clouds/"
+                    )
+                    .get(),
+                )),
                 other => issues.push(Issue::error(
                     &loc,
-                    format!("auth.method {other:?} は使えません（ecr / acr / token / none）"),
+                    dm_core::tr!(
+                        "auth.method {other:?} は使えません（ecr / acr / token / none）",
+                        "auth.method {other:?} cannot be used (ecr / acr / token / none)"
+                    ),
                 )),
             }
         }
@@ -217,13 +266,30 @@ impl Project {
         for (id, c) in &channels {
             let loc = format!("channels/{id}.toml");
             if !is_valid_id(id) {
-                issues.push(Issue::error(&loc, format!("チャネル ID {id:?} は使えません")));
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::tr!("チャネル ID {id:?} は使えません", "Channel ID {id:?} cannot be used"),
+                ));
             }
             if c.kind != ArtifactKind::Maven {
-                issues.push(Issue::error(&loc, "kind は maven にしてください（イメージは registries/ に書きます）"));
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::text!(
+                        "kind は maven にしてください（イメージは registries/ に書きます）",
+                        "Set kind to maven (images go in registries/)"
+                    )
+                    .get(),
+                ));
             }
             if url_host(&c.url).is_none() {
-                issues.push(Issue::error(&loc, "url は https:// にしてください（http は手元だけ）"));
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::text!(
+                        "url は https:// にしてください（http は手元だけ）",
+                        "Set url to https:// (http only for local use)"
+                    )
+                    .get(),
+                ));
             }
         }
         let roles: RolesFile = read_optional_toml(&root, "roles.toml")?.unwrap_or_default();
@@ -235,7 +301,7 @@ impl Project {
         if list_dirs(&root.join("apps"))?.iter().any(|(_, d)| d.join("app.toml").is_file()) {
             issues.push(Issue::error(
                 "apps",
-                "以前の形式（apps/<id>/app.toml）です。systems/<id>/system.toml へ移してください（[[repo]] → [[source]]、反映先は deploy/<env>.toml の [git]。docs/adr/0013）",
+                dm_core::text!("以前の形式（apps/<id>/app.toml）です。systems/<id>/system.toml へ移してください（[[repo]] → [[source]]、反映先は deploy/<env>.toml の [git]。docs/adr/0013）", "Old format (apps/<id>/app.toml). Move it to systems/<id>/system.toml ([[repo]] → [[source]], publish targets go in [git] of deploy/<env>.toml; docs/adr/0013)").get(),
             ));
         }
         for (id, dir) in list_dirs(&root.join("systems"))? {
@@ -309,7 +375,10 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
     let Refs { env_ids, forges, registries, .. } = *refs;
     let rel = format!("systems/{id}");
     if !is_valid_id(id) {
-        issues.push(Issue::error(&rel, format!("システム ID {id:?} は使えません")));
+        issues.push(Issue::error(
+            &rel,
+            dm_core::tr!("システム ID {id:?} は使えません", "System ID {id:?} cannot be used"),
+        ));
     }
     let mut def: AppFile = read_toml(root, &format!("{rel}/system.toml"))?;
 
@@ -321,7 +390,7 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
                 if !env_ids.contains(e) {
                     issues.push(Issue::error(
                         format!("{rel}/system.toml"),
-                        format!("環境 {e} はプロジェクトにありません"),
+                        dm_core::tr!("環境 {e} はプロジェクトにありません", "Environment {e} is not in the project"),
                     ));
                 }
             }
@@ -334,38 +403,72 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
     for r in &def.repos {
         let loc = format!("{rel}/system.toml#source.{}", r.id);
         if !is_valid_id(&r.id) {
-            issues.push(Issue::error(&loc, format!("リポジトリ ID {:?} は使えません", r.id)));
+            issues.push(Issue::error(
+                &loc,
+                dm_core::tr!("リポジトリ ID {:?} は使えません", "Repository ID {:?} cannot be used", r.id),
+            ));
         }
         if !repo_ids.insert(r.id.clone()) {
-            issues.push(Issue::error(&loc, format!("リポジトリ {} が重複しています", r.id)));
+            issues.push(Issue::error(
+                &loc,
+                dm_core::tr!("リポジトリ {} が重複しています", "Repository {} is duplicated", r.id),
+            ));
         }
         let mut names = BTreeSet::new();
         for rm in &r.remotes {
             if !names.insert(rm.name.clone()) {
-                issues.push(Issue::error(&loc, format!("リモート名 {} が重複しています", rm.name)));
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::tr!("リモート名 {} が重複しています", "Remote name {} is duplicated", rm.name),
+                ));
             }
             if !forges.contains_key(&rm.forge) {
                 issues.push(Issue::error(
                     &loc,
-                    format!("Forge 接続 {} がありません（forges/{}.toml）", rm.forge, rm.forge),
+                    dm_core::tr!(
+                        "Forge 接続 {} がありません（forges/{}.toml）",
+                        "Forge connection {} does not exist (forges/{}.toml)",
+                        rm.forge,
+                        rm.forge
+                    ),
                 ));
             }
         }
         let primaries = r.remotes.iter().filter(|rm| rm.primary).count();
         if primaries > 1 {
-            issues.push(Issue::error(&loc, "primary のリモートが複数あります"));
+            issues.push(Issue::error(
+                &loc,
+                dm_core::text!("primary のリモートが複数あります", "There are multiple primary remotes").get(),
+            ));
         } else if primaries == 0 && r.remotes.len() > 1 {
-            issues.push(Issue::warning(&loc, "リモートが複数あるのに primary がありません（先頭を正とします）"));
+            issues.push(Issue::warning(
+                &loc,
+                dm_core::text!(
+                    "リモートが複数あるのに primary がありません（先頭を正とします）",
+                    "There are multiple remotes but none is primary (the first one is used)"
+                )
+                .get(),
+            ));
         }
         if r.remotes.is_empty() {
             issues.push(Issue::warning(
                 &loc,
-                "リモートがありません（ワークスペースの local_repos で場所を指定した場合だけ使えます）",
+                dm_core::text!(
+                    "リモートがありません（ワークスペースの local_repos で場所を指定した場合だけ使えます）",
+                    "There are no remotes (only usable when the location is given in local_repos of the workspace)"
+                )
+                .get(),
             ));
         }
         for s in &r.scan {
             if !is_relative_inside(s) {
-                issues.push(Issue::error(&loc, format!("scan のパス {s:?} はリポジトリ内の相対パスにしてください")));
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::tr!(
+                        "scan のパス {s:?} はリポジトリ内の相対パスにしてください",
+                        "Scan path {s:?} must be a relative path within the repository"
+                    ),
+                ));
             }
         }
     }
@@ -375,26 +478,55 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
     for im in &def.images {
         let loc = format!("{rel}/system.toml#image.{}", im.id);
         if !is_valid_id(&im.id) || !image_ids.insert(im.id.clone()) {
-            issues.push(Issue::error(&loc, format!("イメージ ID {:?} が使えないか重複しています", im.id)));
+            issues.push(Issue::error(
+                &loc,
+                dm_core::tr!(
+                    "イメージ ID {:?} が使えないか重複しています",
+                    "Image ID {:?} is invalid or duplicated",
+                    im.id
+                ),
+            ));
         }
         if !repo_ids.contains(&im.repo) {
-            issues.push(Issue::error(&loc, format!("source {} はこのシステムのソース管理にありません", im.repo)));
+            issues.push(Issue::error(
+                &loc,
+                dm_core::tr!(
+                    "source {} はこのシステムのソース管理にありません",
+                    "source {} is not in the source control of this system",
+                    im.repo
+                ),
+            ));
         }
         if !registries.contains_key(&im.registry) {
             issues.push(Issue::error(
                 &loc,
-                format!("レジストリ {} がありません（registries/{}.toml）", im.registry, im.registry),
+                dm_core::tr!(
+                    "レジストリ {} がありません（registries/{}.toml）",
+                    "Registry {} does not exist (registries/{}.toml)",
+                    im.registry,
+                    im.registry
+                ),
             ));
         }
         if !is_valid_repository(&im.repository) {
             issues.push(Issue::error(
                 &loc,
-                format!("repository {:?} は使えません（英小文字・数字・._-、/ 区切り）", im.repository),
+                dm_core::tr!(
+                    "repository {:?} は使えません（英小文字・数字・._-、/ 区切り）",
+                    "repository {:?} cannot be used (lowercase letters, digits, ._-, separated by /)",
+                    im.repository
+                ),
             ));
         }
         for p in [&im.dockerfile, &im.context].into_iter().flatten() {
             if Path::new(p).is_absolute() || p.split(['/', '\\']).any(|x| x == "..") {
-                issues.push(Issue::error(&loc, format!("{p:?} はリポジトリ内の相対パスにしてください")));
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::tr!(
+                        "{p:?} はリポジトリ内の相対パスにしてください",
+                        "{p:?} must be a relative path within the repository"
+                    ),
+                ));
             }
         }
         if let Some(f) = &im.fail_on
@@ -403,7 +535,10 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
         {
             issues.push(Issue::error(
                 &loc,
-                format!("fail_on {f:?} は使えません（critical / high / medium / low / none）"),
+                dm_core::tr!(
+                    "fail_on {f:?} は使えません（critical / high / medium / low / none）",
+                    "fail_on {f:?} cannot be used (critical / high / medium / low / none)"
+                ),
             ));
         }
     }
@@ -417,15 +552,26 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
     for (env, d) in deploys.iter_mut() {
         let loc = format!("{rel}/deploy/{env}.toml");
         if !envs.contains(env) {
-            issues.push(Issue::error(&loc, format!("環境 {env} はこのシステムの envs にありません")));
+            issues.push(Issue::error(
+                &loc,
+                dm_core::tr!(
+                    "環境 {env} はこのシステムの envs にありません",
+                    "Environment {env} is not in envs of this system"
+                ),
+            ));
         }
         match &d.line {
-            Some(l) if !lines.iter().any(|x| &x.id == l) => {
-                issues.push(Issue::error(&loc, format!("line {l} はこのシステムの系列にありません")))
-            }
+            Some(l) if !lines.iter().any(|x| &x.id == l) => issues.push(Issue::error(
+                &loc,
+                dm_core::tr!("line {l} はこのシステムの系列にありません", "line {l} is not a line of this system"),
+            )),
             None if lines.len() > 1 && (d.git.is_some() || d.image.is_some()) => issues.push(Issue::warning(
                 &loc,
-                "このシステムには系列が複数あります。どの系列を出すかを line に書いてください",
+                dm_core::text!(
+                    "このシステムには系列が複数あります。どの系列を出すかを line に書いてください",
+                    "This system has multiple lines. Set line to the line to publish"
+                )
+                .get(),
             )),
             _ => {}
         }
@@ -433,12 +579,19 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
             if !image_ids.contains(&it.image) {
                 issues.push(Issue::error(
                     &loc,
-                    format!("image.image {} はこのシステムの [[image]] にありません", it.image),
+                    dm_core::tr!(
+                        "image.image {} はこのシステムの [[image]] にありません",
+                        "image.image {} is not in [[image]] of this system",
+                        it.image
+                    ),
                 ));
             }
             for t in &it.tags {
                 if t.is_empty() || !t.chars().all(|c| c.is_ascii_alphanumeric() || "._-{}".contains(c)) {
-                    issues.push(Issue::error(&loc, format!("image.tags の {t:?} は使えません")));
+                    issues.push(Issue::error(
+                        &loc,
+                        dm_core::tr!("image.tags の {t:?} は使えません", "{t:?} in image.tags cannot be used"),
+                    ));
                 }
             }
         }
@@ -455,11 +608,16 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
         });
         let t = &g;
         match t.mode {
-            PublishMode::Tag if t.tag_pattern.is_none() => {
-                issues.push(Issue::error(&loc, "mode = \"tag\" には tag_pattern が必要です"))
-            }
+            PublishMode::Tag if t.tag_pattern.is_none() => issues.push(Issue::error(
+                &loc,
+                dm_core::text!("mode = \"tag\" には tag_pattern が必要です", "mode = \"tag\" requires tag_pattern")
+                    .get(),
+            )),
             PublishMode::Branch | PublishMode::PullRequest | PublishMode::Mirror if t.branch.is_none() => {
-                issues.push(Issue::error(&loc, "この mode には branch が必要です"))
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::text!("この mode には branch が必要です", "This mode requires branch").get(),
+                ))
             }
             _ => {}
         }
@@ -472,14 +630,20 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
             if !envs.contains(e) {
                 issues.push(Issue::error(
                     format!("{rel}/config.schema.toml"),
-                    format!("keys.{pattern:?} の must_equal の環境 {e} はこのシステムにありません"),
+                    dm_core::tr!(
+                        "keys.{pattern:?} の must_equal の環境 {e} はこのシステムにありません",
+                        "Environment {e} in must_equal of keys.{pattern:?} is not in this system"
+                    ),
                 ));
             }
         }
         if attr.secret && attr.env_specific {
             issues.push(Issue::warning(
                 format!("{rel}/config.schema.toml"),
-                format!("keys.{pattern:?} は secret と env_specific の両方です"),
+                dm_core::tr!(
+                    "keys.{pattern:?} は secret と env_specific の両方です",
+                    "keys.{pattern:?} is both secret and env_specific"
+                ),
             ));
         }
     }
@@ -489,7 +653,11 @@ fn load_app(root: &Path, id: &str, dir: &Path, refs: &Refs, issues: &mut Vec<Iss
         if !overlay_names.contains(&name) {
             issues.push(Issue::warning(
                 format!("{rel}/config/overlays/{name}"),
-                "どの環境からも使われていない overlay です",
+                dm_core::text!(
+                    "どの環境からも使われていない overlay です",
+                    "This overlay is not used by any environment"
+                )
+                .get(),
             ));
         }
     }
@@ -511,22 +679,48 @@ fn deploy_repo(
     match (&g.source, &g.forge, &g.path) {
         (Some(src), None, None) if g.url.is_none() => {
             let Some(r) = sources.iter().find(|r| &r.id == src) else {
-                issues.push(Issue::error(loc, format!("git.source {src} はこのシステムのソース管理にありません")));
+                issues.push(Issue::error(
+                    loc,
+                    dm_core::tr!(
+                        "git.source {src} はこのシステムのソース管理にありません",
+                        "git.source {src} is not in the source control of this system"
+                    ),
+                ));
                 return None;
             };
             if let Some(name) = &g.remote
                 && !r.remotes.iter().any(|rm| &rm.name == name)
             {
-                issues.push(Issue::error(loc, format!("git.remote {name} はリポジトリ {} にありません", r.id)));
+                issues.push(Issue::error(
+                    loc,
+                    dm_core::tr!(
+                        "git.remote {name} はリポジトリ {} にありません",
+                        "git.remote {name} is not in repository {}",
+                        r.id
+                    ),
+                ));
             }
             Some((r.id.clone(), g.remote.clone()))
         }
         (None, Some(forge), Some(path)) => {
             if !refs.forges.contains_key(forge) {
-                issues.push(Issue::error(loc, format!("git ホスティング {forge} がありません（forges/{forge}.toml）")));
+                issues.push(Issue::error(
+                    loc,
+                    dm_core::tr!(
+                        "git ホスティング {forge} がありません（forges/{forge}.toml）",
+                        "Git host {forge} does not exist (forges/{forge}.toml)"
+                    ),
+                ));
             }
             if g.remote.is_some() {
-                issues.push(Issue::warning(loc, "git.remote は source を書いたときだけ使います"));
+                issues.push(Issue::warning(
+                    loc,
+                    dm_core::text!(
+                        "git.remote は source を書いたときだけ使います",
+                        "git.remote is only used together with source"
+                    )
+                    .get(),
+                ));
             }
             // ソース管理と同じリポジトリなら、そのリポジトリ・リモートへ反映する
             for r in sources {
@@ -573,7 +767,14 @@ fn deploy_repo(
             Some((id, None))
         }
         _ => {
-            issues.push(Issue::error(loc, "[git] には source か、forge と path を書いてください（どちらか一方）"));
+            issues.push(Issue::error(
+                loc,
+                dm_core::text!(
+                    "[git] には source か、forge と path を書いてください（どちらか一方）",
+                    "Write either source, or forge and path, in [git] (one of them)"
+                )
+                .get(),
+            ));
             None
         }
     }
@@ -609,19 +810,33 @@ fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) ->
         if !is_valid_line_id(&l.id) || !ids.insert(l.id.clone()) {
             issues.push(Issue::error(
                 &loc,
-                format!("系列 ID {:?} が使えないか重複しています（英小文字・数字・.-_）", l.id),
+                dm_core::tr!(
+                    "系列 ID {:?} が使えないか重複しています（英小文字・数字・.-_）",
+                    "Line ID {:?} is invalid or duplicated (lowercase letters, digits, .-_)",
+                    l.id
+                ),
             ));
         }
         match def.repos.iter().find(|r| r.id == l.repo) {
-            None => {
-                issues.push(Issue::error(&loc, format!("source {} はこのシステムのソース管理にありません", l.repo)))
-            }
+            None => issues.push(Issue::error(
+                &loc,
+                dm_core::tr!(
+                    "source {} はこのシステムのソース管理にありません",
+                    "source {} is not in the source control of this system",
+                    l.repo
+                ),
+            )),
             Some(r) => {
                 let branch = l.branch.as_deref().or(r.branch.as_deref()).unwrap_or("");
                 if !refs_seen.insert((l.repo.clone(), branch.to_string())) {
                     issues.push(Issue::error(
                         &loc,
-                        format!("リポジトリ {} のブランチ {:?} を使う系列が複数あります", l.repo, branch),
+                        dm_core::tr!(
+                            "リポジトリ {} のブランチ {:?} を使う系列が複数あります",
+                            "Multiple lines use branch {:?} of repository {}",
+                            l.repo,
+                            branch
+                        ),
                     ));
                 }
             }
@@ -629,7 +844,13 @@ fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) ->
         if let Some(v) = &l.versions
             && (v.is_empty() || !v.chars().all(|c| c.is_ascii_alphanumeric() || "._-+*".contains(c)))
         {
-            issues.push(Issue::error(&loc, format!("versions {v:?} は使えません（英数字・._-+ と *）")));
+            issues.push(Issue::error(
+                &loc,
+                dm_core::tr!(
+                    "versions {v:?} は使えません（英数字・._-+ と *）",
+                    "versions {v:?} cannot be used (letters, digits, ._-+ and *)"
+                ),
+            ));
         }
         if let Some(t) = &l.release_tag {
             let ok = placeholders(t).is_some_and(|p| p == ["version"])
@@ -637,38 +858,58 @@ fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) ->
             if !ok {
                 issues.push(Issue::error(
                     &loc,
-                    format!("release_tag {t:?} は {{version}} を 1 つだけ含む形にしてください"),
+                    dm_core::tr!(
+                        "release_tag {t:?} は {{version}} を 1 つだけ含む形にしてください",
+                        "release_tag {t:?} must contain {{version}} exactly once"
+                    ),
                 ));
             }
         }
         let mut names = BTreeSet::new();
         for u in &l.upstream {
             if !is_valid_id(&u.name) || !names.insert(u.name.clone()) {
-                issues.push(Issue::error(&loc, format!("upstream の name {:?} が使えないか重複しています", u.name)));
+                issues.push(Issue::error(
+                    &loc,
+                    dm_core::tr!(
+                        "upstream の name {:?} が使えないか重複しています",
+                        "upstream name {:?} is invalid or duplicated",
+                        u.name
+                    ),
+                ));
             }
             match (&u.file, &u.key, &u.path) {
                 (Some(file), Some(key), None) => {
                     if !is_relative_inside(file) {
                         issues.push(Issue::error(
                             &loc,
-                            format!("upstream の file {file:?} はリポジトリ内の相対パスにしてください"),
+                            dm_core::tr!(
+                                "upstream の file {file:?} はリポジトリ内の相対パスにしてください",
+                                "upstream file {file:?} must be a relative path within the repository"
+                            ),
                         ));
                     }
                     if key.trim().is_empty() {
-                        issues.push(Issue::error(&loc, "upstream の key が空です"));
+                        issues.push(Issue::error(
+                            &loc,
+                            dm_core::text!("upstream の key が空です", "upstream key is empty").get(),
+                        ));
                     }
                 }
                 (None, None, Some(path)) => {
                     if !is_relative_inside(path) || placeholders(path).is_none_or(|p| p != ["version"]) {
                         issues.push(Issue::error(
                             &loc,
-                            format!("upstream の path {path:?} は {{version}} を 1 つ含むリポジトリ内の相対パスにしてください"),
+                            dm_core::tr!("upstream の path {path:?} は {{version}} を 1 つ含むリポジトリ内の相対パスにしてください", "upstream path {path:?} must be a relative path within the repository containing {{version}} once"),
                         ));
                     }
                 }
                 _ => issues.push(Issue::error(
                     &loc,
-                    format!("upstream {} には file と key、または path のどちらかを書いてください", u.name),
+                    dm_core::tr!(
+                        "upstream {} には file と key、または path のどちらかを書いてください",
+                        "upstream {} needs either file and key, or path",
+                        u.name
+                    ),
                 )),
             }
             // 新しい版を探す上流のリポジトリ（https / ssh / file の git の URL）
@@ -677,7 +918,10 @@ fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) ->
             {
                 issues.push(Issue::error(
                     &loc,
-                    format!("upstream の source {src:?} は https:// / ssh:// / file:// の URL にしてください"),
+                    dm_core::tr!(
+                        "upstream の source {src:?} は https:// / ssh:// / file:// の URL にしてください",
+                        "upstream source {src:?} must be an https:// / ssh:// / file:// URL"
+                    ),
                 ));
             }
             if let Some(t) = &u.source_tag
@@ -685,13 +929,20 @@ fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) ->
             {
                 issues.push(Issue::error(
                     &loc,
-                    format!("upstream の source_tag {t:?} は {{version}} を 1 つ含めてください"),
+                    dm_core::tr!(
+                        "upstream の source_tag {t:?} は {{version}} を 1 つ含めてください",
+                        "upstream source_tag {t:?} must contain {{version}} once"
+                    ),
                 ));
             }
             if (u.source_tag.is_some() || u.track.is_some()) && u.source.is_none() {
                 issues.push(Issue::warning(
                     &loc,
-                    format!("upstream {} の source_tag・track は source が無いと使いません", u.name),
+                    dm_core::tr!(
+                        "upstream {} の source_tag・track は source が無いと使いません",
+                        "source_tag and track of upstream {} are not used without source",
+                        u.name
+                    ),
                 ));
             }
         }
@@ -699,18 +950,39 @@ fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) ->
         for a in &l.artifacts {
             let aloc = format!("{loc}.artifact.{}", a.id);
             if !is_valid_id(&a.id) || !art_ids.insert(a.id.clone()) {
-                issues.push(Issue::error(&aloc, format!("成果物 ID {:?} が使えないか重複しています", a.id)));
+                issues.push(Issue::error(
+                    &aloc,
+                    dm_core::tr!(
+                        "成果物 ID {:?} が使えないか重複しています",
+                        "Artifact ID {:?} is invalid or duplicated",
+                        a.id
+                    ),
+                ));
             }
             match a.kind {
                 ArtifactKind::Maven => {
                     if a.registry.is_some() || a.repository.is_some() || !a.tags.is_empty() {
-                        issues.push(Issue::error(&aloc, "maven には registry・repository・tags を書けません"));
+                        issues.push(Issue::error(
+                            &aloc,
+                            dm_core::text!(
+                                "maven には registry・repository・tags を書けません",
+                                "maven cannot have registry, repository or tags"
+                            )
+                            .get(),
+                        ));
                     }
                     match &a.channel {
-                        None => issues.push(Issue::error(&aloc, "maven には channel が必要です")),
-                        Some(c) if !refs.channels.contains_key(c) => {
-                            issues.push(Issue::error(&aloc, format!("チャネル {c} がありません（channels/{c}.toml）")))
-                        }
+                        None => issues.push(Issue::error(
+                            &aloc,
+                            dm_core::text!("maven には channel が必要です", "maven requires channel").get(),
+                        )),
+                        Some(c) if !refs.channels.contains_key(c) => issues.push(Issue::error(
+                            &aloc,
+                            dm_core::tr!(
+                                "チャネル {c} がありません（channels/{c}.toml）",
+                                "Channel {c} does not exist (channels/{c}.toml)"
+                            ),
+                        )),
                         _ => {}
                     }
                     let coords_ok = a.coordinates.as_deref().is_some_and(|c| {
@@ -721,23 +993,45 @@ fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) ->
                             })
                     });
                     if !coords_ok {
-                        issues.push(Issue::error(&aloc, "coordinates は groupId:artifactId の形にしてください"));
+                        issues.push(Issue::error(
+                            &aloc,
+                            dm_core::text!(
+                                "coordinates は groupId:artifactId の形にしてください",
+                                "coordinates must have the form groupId:artifactId"
+                            )
+                            .get(),
+                        ));
                     }
                 }
                 ArtifactKind::Image => {
                     if a.channel.is_some() || a.coordinates.is_some() {
-                        issues.push(Issue::error(&aloc, "image には channel・coordinates を書けません"));
+                        issues.push(Issue::error(
+                            &aloc,
+                            dm_core::text!(
+                                "image には channel・coordinates を書けません",
+                                "image cannot have channel or coordinates"
+                            )
+                            .get(),
+                        ));
                     }
                     match &a.registry {
-                        None => issues.push(Issue::error(&aloc, "image には registry が必要です")),
-                        Some(r) if !refs.registries.contains_key(r) => issues
-                            .push(Issue::error(&aloc, format!("レジストリ {r} がありません（registries/{r}.toml）"))),
+                        None => issues.push(Issue::error(
+                            &aloc,
+                            dm_core::text!("image には registry が必要です", "image requires registry").get(),
+                        )),
+                        Some(r) if !refs.registries.contains_key(r) => issues.push(Issue::error(
+                            &aloc,
+                            dm_core::tr!(
+                                "レジストリ {r} がありません（registries/{r}.toml）",
+                                "Registry {r} does not exist (registries/{r}.toml)"
+                            ),
+                        )),
                         _ => {}
                     }
                     if !a.repository.as_deref().is_some_and(is_valid_repository) {
                         issues.push(Issue::error(
                             &aloc,
-                            "repository が無いか使えません（英小文字・数字・._-、/ 区切り）",
+                            dm_core::text!("repository が無いか使えません（英小文字・数字・._-、/ 区切り）", "repository is missing or cannot be used (lowercase letters, digits, ._-, separated by /)").get(),
                         ));
                     }
                     for t in &a.tags {
@@ -751,7 +1045,7 @@ fn load_lines(rel: &str, def: &AppFile, refs: &Refs, issues: &mut Vec<Issue>) ->
                         if t.is_empty() || !known || !chars {
                             issues.push(Issue::error(
                                 &aloc,
-                                format!("tags の {t:?} は使えません（{{version}} {{date}} {{upstream.<name>}} と英数字・._-）"),
+                                dm_core::tr!("tags の {t:?} は使えません（{{version}} {{date}} {{upstream.<name>}} と英数字・._-）", "{t:?} in tags cannot be used ({{version}} {{date}} {{upstream.<name>}} and letters, digits, ._-)"),
                             ));
                         }
                     }

@@ -125,7 +125,7 @@ pub fn log(tool: &Tool, path: &Path, rev: Option<&str>, limit: u32) -> Result<Ve
     let mut args = vec!["log", &n, "--format=%H%x1f%an%x1f%cI%x1f%s"];
     if let Some(r) = rev {
         if r.starts_with('-') {
-            return Err(Error::invalid(format!("rev {r:?} は使えません")));
+            return Err(Error::invalid(dm_core::tr!("rev {r:?} は使えません", "rev {r:?} cannot be used")));
         }
         args.push(r);
         args.push("--");
@@ -149,7 +149,7 @@ pub fn log(tool: &Tool, path: &Path, rev: Option<&str>, limit: u32) -> Result<Ve
 /// rev をコミット ID にする。
 pub fn rev_parse(tool: &Tool, path: &Path, rev: &str) -> Result<String> {
     if rev.starts_with('-') {
-        return Err(Error::invalid(format!("rev {rev:?} は使えません")));
+        return Err(Error::invalid(dm_core::tr!("rev {rev:?} は使えません", "rev {rev:?} cannot be used")));
     }
     Ok(git(tool, Some(path), &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])?.trim().to_string())
 }
@@ -205,7 +205,7 @@ pub struct Diff {
 pub fn diff(tool: &Tool, path: &Path, base: &str, head: &str, file: Option<&str>, max_bytes: usize) -> Result<Diff> {
     for r in [base, head] {
         if r.starts_with('-') {
-            return Err(Error::invalid(format!("rev {r:?} は使えません")));
+            return Err(Error::invalid(dm_core::tr!("rev {r:?} は使えません", "rev {r:?} cannot be used")));
         }
     }
     let status = git(tool, Some(path), &["diff", "--no-ext-diff", "-M", "--name-status", "-z", base, head])?;
@@ -274,7 +274,7 @@ fn parse_numstat(out: &str) -> Vec<(Option<u32>, Option<u32>)> {
 /// 元の作業コピーには何も書き込まない。
 pub fn prepare_workdir(tool: &Tool, src: &Path, dest: &Path, base: &str, branch: &str) -> Result<String> {
     if dest.exists() {
-        return Err(Error::invalid(format!("{} は既にあります", dest.display())));
+        return Err(Error::invalid(dm_core::tr!("{} は既にあります", "{} already exists", dest.display())));
     }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Error::io_at(parent, e))?;
@@ -364,7 +364,7 @@ pub fn is_dirty(tool: &Tool, repo: &Path, file: &Path) -> Result<bool> {
 /// 注釈付きタグを作る。
 pub fn create_tag(tool: &Tool, repo: &Path, name: &str, commit: &str, message: &str) -> Result<()> {
     if name.starts_with('-') {
-        return Err(Error::invalid(format!("タグ名 {name:?} は使えません")));
+        return Err(Error::invalid(dm_core::tr!("タグ名 {name:?} は使えません", "Tag name {name:?} cannot be used")));
     }
     git(tool, Some(repo), &["tag", "-a", "-m", message, name, commit])?;
     Ok(())
@@ -389,7 +389,7 @@ pub fn push(tool: &Tool, repo: &Path, url: &str, refspec: &str) -> Result<()> {
 /// 設定を付けて push する（force はしない）。
 pub fn push_with(tool: &Tool, repo: &Path, url: &str, refspec: &str, config: &[String]) -> Result<()> {
     if refspec.starts_with('+') || refspec.starts_with('-') {
-        return Err(Error::denied("force push はしません"));
+        return Err(Error::denied(dm_core::text!("force push はしません", "Force push is not performed").get()));
     }
     git_with(tool, Some(repo), config, &["push", "--porcelain", "--", url, refspec])?;
     Ok(())
@@ -424,7 +424,7 @@ pub fn ls_remote_with(tool: &Tool, url: &str, git_ref: &str, config: &[String]) 
 pub fn is_ancestor(tool: &Tool, repo: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
     for r in [ancestor, descendant] {
         if r.starts_with('-') {
-            return Err(Error::invalid(format!("rev {r:?} は使えません")));
+            return Err(Error::invalid(dm_core::tr!("rev {r:?} は使えません", "rev {r:?} cannot be used")));
         }
     }
     let args: Vec<OsString> =
@@ -440,7 +440,7 @@ pub fn is_ancestor(tool: &Tool, repo: &Path, ancestor: &str, descendant: &str) -
 /// リモートの ref を取得する（ローカルの ref は変えない。FETCH_HEAD だけが更新される）。
 pub fn fetch_ref_with(tool: &Tool, repo: &Path, url: &str, git_ref: &str, config: &[String]) -> Result<()> {
     if git_ref.starts_with('-') || url.starts_with('-') {
-        return Err(Error::invalid(format!("ref {git_ref:?} は使えません")));
+        return Err(Error::invalid(dm_core::tr!("ref {git_ref:?} は使えません", "ref {git_ref:?} cannot be used")));
     }
     git_with(tool, Some(repo), config, &["fetch", "-q", "--no-tags", "--", url, git_ref]).map(|_| ())
 }
@@ -449,7 +449,7 @@ pub fn fetch_ref_with(tool: &Tool, repo: &Path, url: &str, git_ref: &str, config
 pub fn fetch_into(tool: &Tool, repo: &Path, remote: &str, src: &str, dst: &str, config: &[String]) -> Result<()> {
     for x in [remote, src, dst] {
         if x.starts_with('-') || x.contains(':') && x != remote || x.is_empty() {
-            return Err(Error::invalid(format!("ref {x:?} は使えません")));
+            return Err(Error::invalid(dm_core::tr!("ref {x:?} は使えません", "ref {x:?} cannot be used")));
         }
     }
     let spec = format!("+{src}:{dst}");
@@ -459,7 +459,7 @@ pub fn fetch_into(tool: &Tool, repo: &Path, remote: &str, src: &str, dst: &str, 
 /// 2 つの rev の共通の祖先。
 pub fn merge_base(tool: &Tool, repo: &Path, a: &str, b: &str) -> Result<String> {
     if a.starts_with('-') || b.starts_with('-') {
-        return Err(Error::invalid("rev が不正です"));
+        return Err(Error::invalid(dm_core::text!("rev が不正です", "Invalid rev").get()));
     }
     Ok(git(tool, Some(repo), &["merge-base", a, b])?.trim().to_string())
 }
@@ -476,7 +476,7 @@ pub struct RemoteRefs {
 /// `git ls-remote --symref` でリモートの ref を読む。`config` は資格情報ヘルパーなどの設定。
 pub fn ls_remote_refs(tool: &Tool, url: &str, config: &[String]) -> Result<RemoteRefs> {
     if url.starts_with('-') {
-        return Err(Error::invalid(format!("URL {url:?} は使えません")));
+        return Err(Error::invalid(dm_core::tr!("URL {url:?} は使えません", "URL {url:?} cannot be used")));
     }
     let out = git_with(tool, None, config, &["ls-remote", "--symref", "--", url])?;
     let mut refs = RemoteRefs::default();
@@ -504,7 +504,7 @@ pub fn ls_remote_refs(tool: &Tool, url: &str, config: &[String]) -> Result<Remot
 /// リモートのタグの名前の一覧（`refs/tags/` を除いた名前。注釈付きタグの `^{}` は除く）。
 pub fn ls_remote_tags(tool: &Tool, url: &str) -> Result<Vec<String>> {
     if url.starts_with('-') {
-        return Err(Error::invalid(format!("URL {url:?} は使えません")));
+        return Err(Error::invalid(dm_core::tr!("URL {url:?} は使えません", "URL {url:?} cannot be used")));
     }
     let out = git(tool, None, &["ls-remote", "--tags", "--refs", "--", url])?;
     Ok(out
@@ -534,7 +534,7 @@ pub struct RefInfo {
 /// `prefix`（例: `refs/remotes/origin/`、`refs/tags/`）の下の ref。`merged` を指定すると、その rev から到達できるものだけ。
 pub fn list_refs(tool: &Tool, repo: &Path, prefix: &str, merged: Option<&str>) -> Result<Vec<RefInfo>> {
     if prefix.starts_with('-') || merged.is_some_and(|m| m.starts_with('-')) {
-        return Err(Error::invalid(format!("ref {prefix:?} は使えません")));
+        return Err(Error::invalid(dm_core::tr!("ref {prefix:?} は使えません", "ref {prefix:?} cannot be used")));
     }
     let fmt = "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(committerdate:unix)%1f%(*committerdate:unix)%1f%(creatordate:unix)%1f%(subject)";
     let merged_arg = merged.map(|m| format!("--merged={m}"));
@@ -568,7 +568,7 @@ pub fn list_refs(tool: &Tool, repo: &Path, prefix: &str, merged: Option<&str>) -
 /// `a...b` の (a にだけあるコミット数, b にだけあるコミット数)。
 pub fn ahead_behind(tool: &Tool, repo: &Path, a: &str, b: &str) -> Result<(u32, u32)> {
     if a.starts_with('-') || b.starts_with('-') {
-        return Err(Error::invalid("rev が不正です"));
+        return Err(Error::invalid(dm_core::text!("rev が不正です", "Invalid rev").get()));
     }
     let out = git(tool, Some(repo), &["rev-list", "--left-right", "--count", &format!("{a}...{b}"), "--"])?;
     let mut it = out.split_whitespace().map(|n| n.parse::<u32>().unwrap_or(0));
@@ -591,7 +591,7 @@ pub fn show_file(tool: &Tool, repo: &Path, rev: &str, path: &str) -> Option<Stri
 /// `rev` の時点のすべてのファイルのパス（`/` 区切り）。
 pub fn tree_files(tool: &Tool, repo: &Path, rev: &str) -> Result<Vec<String>> {
     if rev.starts_with('-') {
-        return Err(Error::invalid(format!("rev {rev:?} は使えません")));
+        return Err(Error::invalid(dm_core::tr!("rev {rev:?} は使えません", "rev {rev:?} cannot be used")));
     }
     let out = git(tool, Some(repo), &["ls-tree", "-r", "--name-only", "-z", rev])?;
     Ok(out.split('\0').filter(|l| !l.is_empty()).map(str::to_string).collect())
@@ -600,7 +600,7 @@ pub fn tree_files(tool: &Tool, repo: &Path, rev: &str) -> Result<Vec<String>> {
 /// `rev` の時点の、ディレクトリ直下の名前（`dir` が空ならリポジトリの最上位）。
 pub fn tree_names(tool: &Tool, repo: &Path, rev: &str, dir: &str) -> Result<Vec<String>> {
     if rev.starts_with('-') {
-        return Err(Error::invalid(format!("rev {rev:?} は使えません")));
+        return Err(Error::invalid(dm_core::tr!("rev {rev:?} は使えません", "rev {rev:?} cannot be used")));
     }
     let spec = if dir.is_empty() { rev.to_string() } else { format!("{rev}:{}", dir.trim_end_matches('/')) };
     let out = git(tool, Some(repo), &["ls-tree", "--name-only", &spec])?;
@@ -628,13 +628,17 @@ pub struct SyncResult {
 /// - 無ければ primary から clone し、他のリモートを追加する
 /// - あればリモートの URL をそろえて fetch し、変更が無く上流があれば fast-forward する
 pub fn sync_managed(tool: &Tool, dest: &Path, remotes: &[RemoteSpec], branch: Option<&str>) -> Result<SyncResult> {
-    let primary =
-        remotes.iter().find(|r| r.primary).or(remotes.first()).ok_or_else(|| Error::invalid("リモートがありません"))?;
+    let primary = remotes
+        .iter()
+        .find(|r| r.primary)
+        .or(remotes.first())
+        .ok_or_else(|| Error::invalid(dm_core::text!("リモートがありません", "There is no remote").get()))?;
     let mut warnings = Vec::new();
     let action = if !dest.join(".git").exists() {
         if dest.exists() && dest.read_dir().map(|mut d| d.next().is_some()).unwrap_or(false) {
-            return Err(Error::invalid(format!(
+            return Err(Error::invalid(dm_core::tr!(
                 "{} は git の作業コピーではありません（空ではないため clone しません）",
+                "{} is not a git working copy (not cloning because it is not empty)",
                 dest.display()
             )));
         }
@@ -656,7 +660,7 @@ pub fn sync_managed(tool: &Tool, dest: &Path, remotes: &[RemoteSpec], branch: Op
             git(tool, Some(dest), &["remote", "add", &r.name, &r.url])?;
             // 他のリモート（ミラーなど）も取得しておく（リモート間の差を見るため）
             if let Err(e) = git(tool, Some(dest), &["fetch", "--tags", &r.name]) {
-                warnings.push(format!("{} を fetch できません: {}", r.name, e.message));
+                warnings.push(dm_core::tr!("{} を fetch できません: {}", "Cannot fetch {}: {}", r.name, e.message));
             }
         }
         "cloned"
@@ -672,7 +676,11 @@ pub fn sync_managed(tool: &Tool, dest: &Path, remotes: &[RemoteSpec], branch: Op
                 }
                 Some(c) if c.url != r.url => {
                     git(tool, Some(dest), &["remote", "set-url", &r.name, &r.url])?;
-                    warnings.push(format!("リモート {} の URL を管理リポジトリの定義に合わせました", r.name));
+                    warnings.push(dm_core::tr!(
+                        "リモート {} の URL を管理リポジトリの定義に合わせました",
+                        "Updated the URL of remote {} to match the management repository",
+                        r.name
+                    ));
                 }
                 Some(_) => {}
             }
@@ -681,15 +689,28 @@ pub fn sync_managed(tool: &Tool, dest: &Path, remotes: &[RemoteSpec], branch: Op
         for r in remotes {
             match git(tool, Some(dest), &["fetch", "--prune", "--tags", &r.name]) {
                 Ok(_) => fetched += 1,
-                Err(e) => warnings.push(format!("{} を fetch できません: {}", r.name, e.message)),
+                Err(e) => {
+                    warnings.push(dm_core::tr!("{} を fetch できません: {}", "Cannot fetch {}: {}", r.name, e.message))
+                }
             }
         }
         if fetched == 0 {
-            return Err(Error::tool(format!("どのリモートからも fetch できません: {}", warnings.join(" / "))));
+            return Err(Error::tool(dm_core::tr!(
+                "どのリモートからも fetch できません: {}",
+                "Cannot fetch from any remote: {}",
+                warnings.join(" / ")
+            )));
         }
         let info = head(tool, dest)?;
         if info.changes > 0 {
-            warnings.push("未コミットの変更があるため fast-forward しません".into());
+            warnings.push(
+                dm_core::text!(
+                    "未コミットの変更があるため fast-forward しません",
+                    "Not fast-forwarding because there are uncommitted changes"
+                )
+                .get()
+                .into(),
+            );
             "fetched"
         } else if info.upstream.is_some() && info.behind.unwrap_or(0) > 0 {
             git(tool, Some(dest), &["merge", "--ff-only", "@{u}"])?;

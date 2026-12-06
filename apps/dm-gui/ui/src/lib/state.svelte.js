@@ -1,5 +1,6 @@
 // 画面全体の状態（選択中のプロジェクト・画面・ChangeRequest、通知）
 import { run } from './api.js';
+import { t } from './i18n.js';
 
 export const ui = $state({
   session: null,
@@ -58,7 +59,7 @@ export function call(name, input = {}) {
 export async function act(label, name, input = {}, { inDialog = false } = {}) {
   try {
     const v = await call(name, input);
-    notice('ok', `${label}: 完了しました`);
+    notice('ok', t('{label}: 完了しました', { label }));
     refresh();
     return v;
   } catch (e) {

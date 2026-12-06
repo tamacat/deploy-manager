@@ -69,16 +69,31 @@ impl SsoSession {
 
     /// `~/.aws/config` の `[sso-session <name>]` から作る。
     pub fn from_config(name: &str) -> Result<SsoSession> {
-        let path = config_path().ok_or_else(|| Error::not_found("ホームディレクトリが分かりません"))?;
+        let path = config_path().ok_or_else(|| {
+            Error::not_found(dm_core::text!("ホームディレクトリが分かりません", "Cannot find the home directory").get())
+        })?;
         let text = fs::read_to_string(&path).map_err(|e| {
-            Error::not_found(format!("{} を読めません（aws configure sso で作成してください）: {e}", path.display()))
+            Error::not_found(dm_core::tr!(
+                "{} を読めません（aws configure sso で作成してください）: {e}",
+                "Cannot read {} (create it with aws configure sso): {e}",
+                path.display()
+            ))
         })?;
         let cfg = parse_config(&text);
-        let sec = cfg
-            .get(&format!("sso-session {name}"))
-            .ok_or_else(|| Error::not_found(format!("{} に [sso-session {name}] がありません", path.display())))?;
+        let sec = cfg.get(&format!("sso-session {name}")).ok_or_else(|| {
+            Error::not_found(dm_core::tr!(
+                "{} に [sso-session {name}] がありません",
+                "{} has no [sso-session {name}]",
+                path.display()
+            ))
+        })?;
         let get = |k: &str| {
-            sec.get(k).cloned().ok_or_else(|| Error::invalid(format!("[sso-session {name}] に {k} がありません")))
+            sec.get(k).cloned().ok_or_else(|| {
+                Error::invalid(dm_core::tr!(
+                    "[sso-session {name}] に {k} がありません",
+                    "[sso-session {name}] has no {k}"
+                ))
+            })
         };
         let cache = home_dir().map(|h| h.join(".aws").join("sso").join("cache")).unwrap_or_default();
         Ok(SsoSession::new(name, &get("sso_start_url")?, &get("sso_region")?, cache))
@@ -151,15 +166,22 @@ impl SsoSession {
             return Err(Error::tool(format!("SSO OIDC StartDeviceAuthorization: HTTP {status} {dev}")));
         }
         let url = dev["verificationUriComplete"].as_str().or(dev["verificationUri"].as_str()).unwrap_or_default();
-        notify(&format!(
+        notify(&dm_core::tr!(
             "ブラウザで次の URL を開き、コード {} を確認してサインインしてください: {url}",
+            "Open the following URL in a browser, confirm code {} and sign in: {url}",
             dev["userCode"].as_str().unwrap_or_default()
         ));
         let deadline = now_secs() + dev["expiresIn"].as_i64().unwrap_or(600);
         let mut interval = dev["interval"].as_u64().unwrap_or(5);
         loop {
             if now_secs() > deadline {
-                return Err(Error::denied("サインインの期限が切れました。もう一度実行してください"));
+                return Err(Error::denied(
+                    dm_core::text!(
+                        "サインインの期限が切れました。もう一度実行してください",
+                        "The sign-in expired. Run it again"
+                    )
+                    .get(),
+                ));
             }
             poll_interval(interval);
             let (status, tok) = self.oidc(
@@ -180,8 +202,9 @@ impl SsoSession {
                 Some("authorization_pending") => {}
                 Some("slow_down") => interval += 5,
                 other => {
-                    return Err(Error::denied(format!(
+                    return Err(Error::denied(dm_core::tr!(
                         "SSO のサインインに失敗しました: {}",
+                        "SSO sign-in failed: {}",
                         other.unwrap_or("unknown")
                     )));
                 }
@@ -210,8 +233,9 @@ impl SsoSession {
     /// 有効なアクセストークン（期限切れならリフレッシュする。できなければサインインを求める）。
     pub fn access_token(&self, http: &Client) -> Result<Secret> {
         let need_login = || {
-            Error::denied(format!(
+            Error::denied(dm_core::tr!(
                 "AWS SSO（{}）にサインインしていません。`dm auth login` を実行してください",
+                "Not signed in to AWS SSO ({}). Run `dm auth login`",
                 self.name
             ))
         };
@@ -249,9 +273,12 @@ impl SsoSession {
             dm_http::url_encode(account_id),
             dm_http::url_encode(role)
         );
-        let r = http
-            .send(&Request::get(url).secret_header("x-amz-sso_bearer_token", token))?
-            .error_for_status(&format!("SSO GetRoleCredentials（{account_id} / {role}）"))?;
+        let r = http.send(&Request::get(url).secret_header("x-amz-sso_bearer_token", token))?.error_for_status(
+            &dm_core::tr!(
+                "SSO GetRoleCredentials（{account_id} / {role}）",
+                "SSO GetRoleCredentials ({account_id} / {role})"
+            ),
+        )?;
         let v = r.json()?;
         let c = &v["roleCredentials"];
         Ok(AwsCredentials {
@@ -304,7 +331,11 @@ pub fn web_identity_credentials(http: &Client, region: &str, sts_url: Option<&st
     let xml = r.text();
     let get = |t: &str| xml_text(&xml, t).map(str::to_string);
     Ok(Some(AwsCredentials {
-        access_key_id: get("AccessKeyId").ok_or_else(|| Error::tool("STS の応答に AccessKeyId がありません"))?,
+        access_key_id: get("AccessKeyId").ok_or_else(|| {
+            Error::tool(
+                dm_core::text!("STS の応答に AccessKeyId がありません", "The STS response has no AccessKeyId").get(),
+            )
+        })?,
         secret_access_key: get("SecretAccessKey").unwrap_or_default(),
         session_token: get("SessionToken"),
         expiration: get("Expiration").and_then(|e| parse_utc(&e)),

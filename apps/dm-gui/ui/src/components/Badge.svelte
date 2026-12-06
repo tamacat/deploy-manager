@@ -61,13 +61,17 @@
   .sev-info {
     background: var(--sev-info);
   }
-  @media (prefers-color-scheme: dark) {
-    .sev-critical,
-    .sev-high,
-    .sev-medium,
-    .sev-low,
-    .sev-info {
-      color: #11151c;
-    }
+  /* 暗いテーマでは、明るい地の色に暗い文字 */
+  :global(:root[data-theme='dark']) .sev-critical,
+  :global(:root[data-theme='dark']) .sev-high,
+  :global(:root[data-theme='dark']) .sev-medium,
+  :global(:root[data-theme='dark']) .sev-low,
+  :global(:root[data-theme='dark']) .sev-info,
+  :global(:root[data-theme='contrast']) .sev-critical,
+  :global(:root[data-theme='contrast']) .sev-high,
+  :global(:root[data-theme='contrast']) .sev-medium,
+  :global(:root[data-theme='contrast']) .sev-low,
+  :global(:root[data-theme='contrast']) .sev-info {
+    color: #11151c;
   }
 </style>

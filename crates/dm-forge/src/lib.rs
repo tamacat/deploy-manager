@@ -111,14 +111,23 @@ pub fn remote_url(forge: &ForgeFile, path: &str, project_root: &Path) -> Result<
         ForgeKind::Github => with_git_suffix(join(base.unwrap_or("https://github.com"), path)),
         ForgeKind::Bitbucket => with_git_suffix(join(base.unwrap_or("https://bitbucket.org"), path)),
         ForgeKind::Gitlab | ForgeKind::Gitea => with_git_suffix(join(
-            base.ok_or_else(|| Error::invalid(format!("{} には base_url が必要です", forge.kind.as_str())))?,
+            base.ok_or_else(|| {
+                Error::invalid(dm_core::tr!("{} には base_url が必要です", "{} requires base_url", forge.kind.as_str()))
+            })?,
             path,
         )),
-        ForgeKind::AzureDevops => {
-            join(base.ok_or_else(|| Error::invalid("azure-devops には base_url が必要です"))?, path)
-        }
+        ForgeKind::AzureDevops => join(
+            base.ok_or_else(|| {
+                Error::invalid(
+                    dm_core::text!("azure-devops には base_url が必要です", "azure-devops requires base_url").get(),
+                )
+            })?,
+            path,
+        ),
         ForgeKind::Codecommit => {
-            let region = forge.region.as_deref().ok_or_else(|| Error::invalid("codecommit には region が必要です"))?;
+            let region = forge.region.as_deref().ok_or_else(|| {
+                Error::invalid(dm_core::text!("codecommit には region が必要です", "codecommit requires region").get())
+            })?;
             let host =
                 base.map(str::to_string).unwrap_or_else(|| format!("https://git-codecommit.{region}.amazonaws.com"));
             join(&join(&host, "v1/repos"), path)

@@ -1,5 +1,6 @@
 <script>
   import Badge from '../components/Badge.svelte';
+  import { t, tmap } from '../lib/i18n.js';
   import Loader from '../components/Loader.svelte';
   import { time } from '../lib/format.js';
   import { act, call, ui } from '../lib/state.svelte.js';
@@ -11,7 +12,7 @@
   async function login(cloud) {
     busy = cloud;
     try {
-      await act(`${cloud} へのサインイン`, 'auth.login', { cloud });
+      await act(t('{cloud} へのサインイン', { cloud }), 'auth.login', { cloud });
     } catch {
       /* 通知済み */
     } finally {
@@ -22,7 +23,7 @@
   async function logout(cloud) {
     busy = cloud;
     try {
-      await act(`${cloud} のサインアウト`, 'auth.logout', { cloud });
+      await act(t('{cloud} のサインアウト', { cloud }), 'auth.logout', { cloud });
     } catch {
       /* 通知済み */
     } finally {
@@ -30,32 +31,32 @@
     }
   }
 
-  const methodLabel = {
+  const methodLabel = tmap({
     entra: 'Entra ID',
     sigv4: 'AWS（SigV4）',
     token: 'トークン（環境変数）',
     pat: 'PAT（環境変数）',
     'git-credential': 'git の資格情報',
     ssh: 'SSH',
-  };
+  });
 </script>
 
 <div class="stack">
   <header>
-    <h1>認証</h1>
+    <h1>{t('認証')}</h1>
     <p class="muted small m0">
-      サインインはデバイス認可で行います。表示されるコードを、ブラウザで開いた認証ページに入力してください。トークンはこの PC の state ディレクトリに保存します。
+      {t('サインインはデバイス認可で行います。表示されるコードを、ブラウザで開いた認証ページに入力してください。トークンはこの PC の state ディレクトリに保存します。')}
     </p>
   </header>
 
   <Loader {load} deps={[ui.project, ui.tick]}>
     {#snippet children(d)}
       <section class="card">
-        <header><h2>クラウド</h2></header>
+        <header><h2>{t('クラウド')}</h2></header>
         <div class="flush">
           {#if d.clouds.length}
             <table>
-              <thead><tr><th>クラウド</th><th>種類</th><th>状態</th><th></th></tr></thead>
+              <thead><tr><th>{t('クラウド')}</th><th>{t('種類')}</th><th>{t('状態')}</th><th></th></tr></thead>
               <tbody>
                 {#each d.clouds as c (c.cloud)}
                   <tr>
@@ -63,23 +64,23 @@
                     <td>{c.kind === 'aws' ? 'AWS IAM Identity Center' : c.kind === 'azure' ? 'Entra ID' : c.kind}</td>
                     <td>
                       {#if c.status.error}
-                        <Badge tone="warn">設定が必要</Badge>
+                        <Badge tone="warn">{t('設定が必要')}</Badge>
                         <div class="small selectable err">{c.status.error}</div>
                       {:else if c.status.logged_in}
-                        <Badge tone="ok">サインイン済み</Badge>
-                        {#if c.status.expires_at}<span class="small muted">期限 {time(c.status.expires_at)}</span>{/if}
+                        <Badge tone="ok">{t('サインイン済み')}</Badge>
+                        {#if c.status.expires_at}<span class="small muted">{t('期限 {time}', { time: time(c.status.expires_at) })}</span>{/if}
                       {:else}
-                        <Badge>未サインイン</Badge>
+                        <Badge>{t('未サインイン')}</Badge>
                       {/if}
                     </td>
                     <td class="num">
                       {#if !c.status.error}
                         <div class="row" style="justify-content:flex-end">
                           {#if c.status.logged_in}
-                            <button class="small" disabled={!!busy} onclick={() => logout(c.cloud)}>サインアウト</button>
+                            <button class="small" disabled={!!busy} onclick={() => logout(c.cloud)}>{t('サインアウト')}</button>
                           {/if}
                           <button class="small primary" disabled={!!busy} onclick={() => login(c.cloud)}>
-                            {busy === c.cloud ? 'コードの入力を待っています…' : 'サインイン'}
+                            {busy === c.cloud ? t('コードの入力を待っています…') : t('サインイン')}
                           </button>
                         </div>
                       {/if}
@@ -89,16 +90,16 @@
               </tbody>
             </table>
           {:else}
-            <div class="empty">clouds/ にクラウドの定義はありません</div>
+            <div class="empty">{t('clouds/ にクラウドの定義はありません')}</div>
           {/if}
         </div>
       </section>
 
       <section class="card">
-        <header><h2>git ホスティング</h2></header>
+        <header><h2>{t('git ホスティング')}</h2></header>
         <div class="flush">
           <table>
-            <thead><tr><th>forge</th><th>種類</th><th>認証方式</th><th>クラウド</th><th>PR</th><th>資格情報ヘルパー</th></tr></thead>
+            <thead><tr><th>forge</th><th>{t('種類')}</th><th>{t('認証方式')}</th><th>{t('クラウド')}</th><th>PR</th><th>{t('資格情報ヘルパー')}</th></tr></thead>
             <tbody>
               {#each d.forges as f (f.forge)}
                 <tr>
@@ -106,8 +107,8 @@
                   <td>{f.kind}</td>
                   <td>{methodLabel[f.method] ?? f.method}</td>
                   <td class="mono small">{f.cloud ?? '—'}</td>
-                  <td>{#if f.pull_requests}<Badge tone="ok">対応</Badge>{:else}<span class="muted">—</span>{/if}</td>
-                  <td>{#if f.git_helper}<Badge tone="info" title="push のときに dm が短期の資格情報を作って git に渡す">dm</Badge>{:else}<span class="muted small">ユーザーの git 設定</span>{/if}</td>
+                  <td>{#if f.pull_requests}<Badge tone="ok">{t('対応')}</Badge>{:else}<span class="muted">—</span>{/if}</td>
+                  <td>{#if f.git_helper}<Badge tone="info" title={t('push のときに dm が短期の資格情報を作って git に渡す')}>dm</Badge>{:else}<span class="muted small">{t('ユーザーの git 設定')}</span>{/if}</td>
                 </tr>
               {/each}
             </tbody>

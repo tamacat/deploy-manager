@@ -1,4 +1,5 @@
 <script>
+  import { t } from '../lib/i18n.js';
   // unified diff を行ごとに色分けして表示する（ファイルごとに折りたたみ）
   let { patch = '' } = $props();
 
@@ -41,7 +42,7 @@
 </script>
 
 {#if !files.length}
-  <div class="empty">差分はありません</div>
+  <div class="empty">{t('差分はありません')}</div>
 {:else}
   {#each files as f (f.name)}
     <details class="file" open>

@@ -22,7 +22,11 @@ pub fn all() -> Vec<Op> {
     vec![
         Op {
             name: "line.create",
-            summary: "システムに系列（リポジトリ × ブランチ）を追加する（system.toml に [[line]] を足す）",
+            summary: dm_core::text!(
+                "システムに系列（リポジトリ × ブランチ）を追加する（system.toml に [[line]] を足す）",
+                "Add a line (repository × branch) to a system (adds [[line]] to system.toml)"
+            )
+            .get(),
             access: Access::LocalWrite,
             ai: false,
             input: || line_schema(true),
@@ -30,7 +34,11 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "line.update",
-            summary: "系列の設定（ブランチ・状態・版の形・リリースのタグの形・JDK）を変える。コメントは残す",
+            summary: dm_core::text!(
+                "系列の設定（ブランチ・状態・版の形・リリースのタグの形・JDK）を変える。コメントは残す",
+                "Change line settings (branch, status, version pattern, release tag pattern, JDK); comments are kept"
+            )
+            .get(),
             access: Access::LocalWrite,
             ai: false,
             input: || line_schema(false),
@@ -38,31 +46,55 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "line.delete",
-            summary: "系列を削除する（デプロイ管理・変更の記録が参照していれば削除しない）",
-            access: Access::LocalWrite,
-            ai: false,
-            input: || {
-                object(vec![schema::project(), string("system", "システム ID", true), string("line", "系列 ID", true)])
-            },
-            handler: line_delete,
-        },
-        Op {
-            name: "line.order",
-            summary: "システムの系列の並び（表示の順）を変える。system.toml の [[line]] の塊を並べ替える",
+            summary: dm_core::text!(
+                "系列を削除する（デプロイ管理・変更の記録が参照していれば削除しない）",
+                "Delete a line (not deleted if deployments or change records refer to it)"
+            )
+            .get(),
             access: Access::LocalWrite,
             ai: false,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("system", "システム ID", true),
-                    string("order", "すべての系列 ID を並べたい順にカンマ区切りで（例: 1.7,1.6）", true),
+                    string("system", dm_core::text!("システム ID", "System ID").get(), true),
+                    string("line", dm_core::text!("系列 ID", "Line ID").get(), true),
+                ])
+            },
+            handler: line_delete,
+        },
+        Op {
+            name: "line.order",
+            summary: dm_core::text!(
+                "システムの系列の並び（表示の順）を変える。system.toml の [[line]] の塊を並べ替える",
+                "Change the order of a system's lines (display order). Reorders the [[line]] blocks in system.toml"
+            )
+            .get(),
+            access: Access::LocalWrite,
+            ai: false,
+            input: || {
+                object(vec![
+                    schema::project(),
+                    string("system", dm_core::text!("システム ID", "System ID").get(), true),
+                    string(
+                        "order",
+                        dm_core::text!(
+                            "すべての系列 ID を並べたい順にカンマ区切りで（例: 1.7,1.6）",
+                            "All line IDs in the desired order, comma-separated (e.g. 1.7,1.6)"
+                        )
+                        .get(),
+                        true,
+                    ),
                 ])
             },
             handler: line_order,
         },
         Op {
             name: "artifact.create",
-            summary: "系列から出る成果物（Maven・イメージ）を追加する（[[line.artifact]] を足す）",
+            summary: dm_core::text!(
+                "系列から出る成果物（Maven・イメージ）を追加する（[[line.artifact]] を足す）",
+                "Add an artifact produced by a line (Maven, image) (adds [[line.artifact]])"
+            )
+            .get(),
             access: Access::LocalWrite,
             ai: false,
             input: || artifact_schema(true),
@@ -70,7 +102,11 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "artifact.update",
-            summary: "成果物の設定を変える（種類は変えられない。コメントは残す）",
+            summary: dm_core::text!(
+                "成果物の設定を変える（種類は変えられない。コメントは残す）",
+                "Change artifact settings (the kind cannot be changed; comments are kept)"
+            )
+            .get(),
             access: Access::LocalWrite,
             ai: false,
             input: || artifact_schema(false),
@@ -78,15 +114,15 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "artifact.delete",
-            summary: "系列から成果物を外す",
+            summary: dm_core::text!("系列から成果物を外す", "Remove an artifact from a line").get(),
             access: Access::LocalWrite,
             ai: false,
             input: || {
                 object(vec![
                     schema::project(),
-                    string("system", "システム ID", true),
-                    string("line", "系列 ID", true),
-                    string("artifact", "成果物 ID", true),
+                    string("system", dm_core::text!("システム ID", "System ID").get(), true),
+                    string("line", dm_core::text!("系列 ID", "Line ID").get(), true),
+                    string("artifact", dm_core::text!("成果物 ID", "Artifact ID").get(), true),
                 ])
             },
             handler: artifact_delete,
@@ -97,23 +133,116 @@ pub fn all() -> Vec<Op> {
 fn line_schema(create: bool) -> Value {
     object(vec![
         schema::project(),
-        string("system", "システム ID", true),
-        string("line", "系列 ID（例: 1.7、main。英小文字・数字・.-_）", true),
-        string("source", "ソース管理のリポジトリ ID", create),
-        string("name", "表示名（空で消す）", false),
-        string("description", "説明（空で消す）", false),
-        string("branch", "ブランチ（空でリポジトリの既定のブランチ）", false),
-        enumeration("status", "状態（active / maintained / dev / eol）", &STATUSES, false),
-        string("versions", "この系列の版の形（例: 1.7.*。空で消す）", false),
-        string("release_tag", "リリースの git タグの形（例: v{version}。空でタグを打たない系列）", false),
-        string("jdk", "ビルドに使う JDK のメジャー版（例: 25。空でリポジトリの設定）", false),
-        string("upstream_name", "取り込んでいる上流の名前（例: zabbix。空で上流の設定を消す）", false),
-        string("upstream_path", "上流の版を名前に含むパスの形（例: sources/zabbix-{version}）", false),
-        string("upstream_file", "上流の版を書いたファイル（upstream_key と一緒に。path の代わり）", false),
-        string("upstream_key", "そのファイルの KEY=VALUE の KEY", false),
-        string("upstream_source", "上流の git リポジトリの URL（新しい版をタグから探す）", false),
-        string("upstream_source_tag", "上流のタグの形（既定 {version}）", false),
-        string("upstream_track", "追う版の範囲（例: 7.0.*。既定は今の版の先頭 2 つの数字）", false),
+        string("system", dm_core::text!("システム ID", "System ID").get(), true),
+        string(
+            "line",
+            dm_core::text!(
+                "系列 ID（例: 1.7、main。英小文字・数字・.-_）",
+                "Line ID (e.g. 1.7, main; lowercase letters, digits, .-_)"
+            )
+            .get(),
+            true,
+        ),
+        string("source", dm_core::text!("ソース管理のリポジトリ ID", "Source repository ID").get(), create),
+        string("name", dm_core::text!("表示名（空で消す）", "Display name (empty to remove)").get(), false),
+        string("description", dm_core::text!("説明（空で消す）", "Description (empty to remove)").get(), false),
+        string(
+            "branch",
+            dm_core::text!(
+                "ブランチ（空でリポジトリの既定のブランチ）",
+                "Branch (empty for the repository's default branch)"
+            )
+            .get(),
+            false,
+        ),
+        enumeration(
+            "status",
+            dm_core::text!("状態（active / maintained / dev / eol）", "Status (active / maintained / dev / eol)").get(),
+            &STATUSES,
+            false,
+        ),
+        string(
+            "versions",
+            dm_core::text!(
+                "この系列の版の形（例: 1.7.*。空で消す）",
+                "Version pattern of this line (e.g. 1.7.*; empty to remove)"
+            )
+            .get(),
+            false,
+        ),
+        string(
+            "release_tag",
+            dm_core::text!(
+                "リリースの git タグの形（例: v{version}。空でタグを打たない系列）",
+                "Release git tag pattern (e.g. v{version}; empty for a line without tags)"
+            )
+            .get(),
+            false,
+        ),
+        string(
+            "jdk",
+            dm_core::text!(
+                "ビルドに使う JDK のメジャー版（例: 25。空でリポジトリの設定）",
+                "Major version of the JDK used for builds (e.g. 25; empty for the repository's setting)"
+            )
+            .get(),
+            false,
+        ),
+        string(
+            "upstream_name",
+            dm_core::text!(
+                "取り込んでいる上流の名前（例: zabbix。空で上流の設定を消す）",
+                "Name of the bundled upstream (e.g. zabbix; empty to remove the upstream settings)"
+            )
+            .get(),
+            false,
+        ),
+        string(
+            "upstream_path",
+            dm_core::text!(
+                "上流の版を名前に含むパスの形（例: sources/zabbix-{version}）",
+                "Pattern of a path whose name contains the upstream version (e.g. sources/zabbix-{version})"
+            )
+            .get(),
+            false,
+        ),
+        string(
+            "upstream_file",
+            dm_core::text!(
+                "上流の版を書いたファイル（upstream_key と一緒に。path の代わり）",
+                "File containing the upstream version (with upstream_key; instead of path)"
+            )
+            .get(),
+            false,
+        ),
+        string(
+            "upstream_key",
+            dm_core::text!("そのファイルの KEY=VALUE の KEY", "KEY of KEY=VALUE in that file").get(),
+            false,
+        ),
+        string(
+            "upstream_source",
+            dm_core::text!(
+                "上流の git リポジトリの URL（新しい版をタグから探す）",
+                "URL of the upstream git repository (new versions are found from tags)"
+            )
+            .get(),
+            false,
+        ),
+        string(
+            "upstream_source_tag",
+            dm_core::text!("上流のタグの形（既定 {version}）", "Upstream tag pattern (default {version})").get(),
+            false,
+        ),
+        string(
+            "upstream_track",
+            dm_core::text!(
+                "追う版の範囲（例: 7.0.*。既定は今の版の先頭 2 つの数字）",
+                "Version range to follow (e.g. 7.0.*; defaults to the first two numbers of the current version)"
+            )
+            .get(),
+            false,
+        ),
     ])
 }
 
@@ -133,7 +262,11 @@ fn set_upstream(t: &mut Table, input: &Value) -> Result<bool> {
     };
     if count > 1 {
         return Err(Error::invalid(
-            "上流が 2 つ以上ある系列は、画面では変えられません（system.toml で書いてください）",
+            dm_core::text!(
+                "上流が 2 つ以上ある系列は、画面では変えられません（system.toml で書いてください）",
+                "Lines with two or more upstreams cannot be changed on screen (edit system.toml)"
+            )
+            .get(),
         ));
     }
     if input.get("upstream_name").and_then(Value::as_str).map(str::trim) == Some("") {
@@ -148,11 +281,16 @@ fn set_upstream(t: &mut Table, input: &Value) -> Result<bool> {
     }
     let pin: &mut dyn TableLike = match t.get_mut("upstream").expect("upstream") {
         Item::ArrayOfTables(a) => a.get_mut(0).expect("pin"),
-        Item::Value(toml_edit::Value::Array(a)) => a
-            .get_mut(0)
-            .and_then(toml_edit::Value::as_inline_table_mut)
-            .ok_or_else(|| Error::invalid("upstream の形が読めません"))?,
-        _ => return Err(Error::invalid("upstream の形が読めません")),
+        Item::Value(toml_edit::Value::Array(a)) => {
+            a.get_mut(0).and_then(toml_edit::Value::as_inline_table_mut).ok_or_else(|| {
+                Error::invalid(dm_core::text!("upstream の形が読めません", "Cannot read the form of upstream").get())
+            })?
+        }
+        _ => {
+            return Err(Error::invalid(
+                dm_core::text!("upstream の形が読めません", "Cannot read the form of upstream").get(),
+            ));
+        }
     };
     for k in UPSTREAM_KEYS {
         set_text(pin, k, input.get(format!("upstream_{k}").as_str()))?;
@@ -177,19 +315,56 @@ fn set_upstream(t: &mut Table, input: &Value) -> Result<bool> {
 fn artifact_schema(create: bool) -> Value {
     let mut v = vec![
         schema::project(),
-        string("system", "システム ID", true),
-        string("line", "系列 ID", true),
-        string("artifact", "成果物 ID（系列の中で一意。例: jar、image）", true),
+        string("system", dm_core::text!("システム ID", "System ID").get(), true),
+        string("line", dm_core::text!("系列 ID", "Line ID").get(), true),
+        string(
+            "artifact",
+            dm_core::text!(
+                "成果物 ID（系列の中で一意。例: jar、image）",
+                "Artifact ID (unique within the line, e.g. jar, image)"
+            )
+            .get(),
+            true,
+        ),
     ];
     if create {
-        v.push(enumeration("kind", "種類（maven / image）", &KINDS, true));
+        v.push(enumeration(
+            "kind",
+            dm_core::text!("種類（maven / image）", "Kind (maven / image)").get(),
+            &KINDS,
+            true,
+        ));
     }
     v.extend([
-        string("channel", "maven: 置き場（channels/<id>.toml）", false),
+        string(
+            "channel",
+            dm_core::text!("maven: 置き場（channels/<id>.toml）", "maven: repository (channels/<id>.toml)").get(),
+            false,
+        ),
         string("coordinates", "maven: groupId:artifactId", false),
-        string("registry", "image: レジストリ（registries/<id>.toml）", false),
-        string("repository", "image: レジストリ上のリポジトリ名（例: tamacat/tamacat-httpd）", false),
-        string("tags", "image: タグの形をカンマ区切りで（例: {version}, 1.7, latest。空で {version}）", false),
+        string(
+            "registry",
+            dm_core::text!("image: レジストリ（registries/<id>.toml）", "image: registry (registries/<id>.toml)").get(),
+            false,
+        ),
+        string(
+            "repository",
+            dm_core::text!(
+                "image: レジストリ上のリポジトリ名（例: tamacat/tamacat-httpd）",
+                "image: repository name on the registry (e.g. tamacat/tamacat-httpd)"
+            )
+            .get(),
+            false,
+        ),
+        string(
+            "tags",
+            dm_core::text!(
+                "image: タグの形をカンマ区切りで（例: {version}, 1.7, latest。空で {version}）",
+                "image: tag patterns, comma-separated (e.g. {version}, 1.7, latest; empty for {version})"
+            )
+            .get(),
+            false,
+        ),
     ]);
     object(v)
 }
@@ -202,8 +377,13 @@ fn is_line_id(id: &str) -> bool {
 
 /// `[[line]]` の中から系列を探す（表と、配列の中の位置）。
 fn line_table<'a>(doc: &'a mut DocumentMut, a: &App, id: &str) -> Result<&'a mut Table> {
-    let not_found =
-        || Error::not_found(format!("システム {} に系列 {id} がありません（system.toml の [[line]]）", a.id));
+    let not_found = || {
+        Error::not_found(dm_core::tr!(
+            "システム {} に系列 {id} がありません（system.toml の [[line]]）",
+            "System {} has no line {id} ([[line]] in system.toml)",
+            a.id
+        ))
+    };
     doc.get_mut("line")
         .and_then(Item::as_array_of_tables_mut)
         .and_then(|arr| arr.iter_mut().find(|t| t.get("id").and_then(Item::as_str) == Some(id)))
@@ -216,7 +396,14 @@ pub(crate) fn set_jdk(t: &mut Table, v: Option<&Value>) -> Result<bool> {
         None
     } else {
         Some(
-            s.parse::<u32>().map_err(|_| Error::invalid(format!("jdk {s:?} は数で指定してください（例: 25）")))?.into(),
+            s.parse::<u32>()
+                .map_err(|_| {
+                    Error::invalid(dm_core::tr!(
+                        "jdk {s:?} は数で指定してください（例: 25）",
+                        "jdk {s:?} must be a number (e.g. 25)"
+                    ))
+                })?
+                .into(),
         )
     };
     let before = t.get("update").map(|u| u.to_string());
@@ -259,14 +446,25 @@ fn line_create(ctx: &Context, input: &Value) -> Result<Value> {
     let a = p.app(req(input, "system")?)?;
     let id = req(input, "line")?;
     if !is_line_id(id) {
-        return Err(Error::invalid(format!("系列 ID {id:?} は使えません（英小文字・数字・.-_）")));
+        return Err(Error::invalid(dm_core::tr!(
+            "系列 ID {id:?} は使えません（英小文字・数字・.-_）",
+            "Line ID {id:?} cannot be used (lowercase letters, digits, .-_)"
+        )));
     }
     if a.def.lines.iter().any(|l| l.id == id) {
-        return Err(Error::invalid(format!("システム {} には既に系列 {id} があります", a.id)));
+        return Err(Error::invalid(dm_core::tr!(
+            "システム {} には既に系列 {id} があります",
+            "System {} already has line {id}",
+            a.id
+        )));
     }
     let source = req(input, "source")?;
     if !a.def.repos.iter().any(|r| r.id == source && r.role == RepoRole::Source) {
-        return Err(Error::invalid(format!("{source} はシステム {} のソース管理にありません", a.id)));
+        return Err(Error::invalid(dm_core::tr!(
+            "{source} はシステム {} のソース管理にありません",
+            "{source} is not in the source control of system {}",
+            a.id
+        )));
     }
     // 表を作ってから、テキストとして最後の系列の後ろに入れる
     let mut t = DocumentMut::new();
@@ -287,7 +485,12 @@ fn line_create(ctx: &Context, input: &Value) -> Result<Value> {
     // 最初の系列を書くと、リポジトリごとの暗黙の系列は使わなくなる
     let replaced: Vec<&str> =
         if a.def.lines.is_empty() { a.lines.iter().map(|l| l.id.as_str()).collect() } else { Vec::new() };
-    let commit = save(ctx, &p, &[(&file, Some(text))], &format!("dm: システム {} に系列 {id} を追加", a.id))?;
+    let commit = save(
+        ctx,
+        &p,
+        &[(&file, Some(text))],
+        &dm_core::tr!("dm: システム {} に系列 {id} を追加", "dm: add line {id} to system {}", a.id),
+    )?;
     Ok(json!({
         "project": p.id(), "system": a.id, "line": id, "implicit_replaced": replaced, "commit": commit,
     }))
@@ -300,7 +503,11 @@ fn line_update(ctx: &Context, input: &Value) -> Result<Value> {
     if let Some(s) = opt(input, "source")
         && !a.def.repos.iter().any(|r| r.id == s && r.role == RepoRole::Source)
     {
-        return Err(Error::invalid(format!("{s} はシステム {} のソース管理にありません", a.id)));
+        return Err(Error::invalid(dm_core::tr!(
+            "{s} はシステム {} のソース管理にありません",
+            "{s} is not in the source control of system {}",
+            a.id
+        )));
     }
     let file = a.dir.join("system.toml");
     let mut doc = read_doc(&file)?;
@@ -320,8 +527,12 @@ fn line_update(ctx: &Context, input: &Value) -> Result<Value> {
     if set_upstream(t, input)? {
         changed.push("upstream");
     }
-    let commit =
-        save(ctx, &p, &[(&file, Some(doc.to_string()))], &format!("dm: システム {} の系列 {id} を変更", a.id))?;
+    let commit = save(
+        ctx,
+        &p,
+        &[(&file, Some(doc.to_string()))],
+        &dm_core::tr!("dm: システム {} の系列 {id} を変更", "dm: update line {id} of system {}", a.id),
+    )?;
     Ok(json!({ "project": p.id(), "system": a.id, "line": id, "changed": changed, "commit": commit }))
 }
 
@@ -330,7 +541,7 @@ fn line_users(a: &App, id: &str) -> Vec<String> {
     let mut v = Vec::new();
     for (env, d) in &a.deploys {
         if d.line.as_deref() == Some(id) {
-            v.push(format!("デプロイ管理 {env}"));
+            v.push(dm_core::tr!("デプロイ管理 {env}", "deployment {env}"));
         }
     }
     let n = fs::read_dir(a.dir.join("changes"))
@@ -345,7 +556,7 @@ fn line_users(a: &App, id: &str) -> Vec<String> {
         })
         .count();
     if n > 0 {
-        v.push(format!("変更の記録 {n} 件"));
+        v.push(dm_core::tr!("変更の記録 {n} 件", "{n} change records"));
     }
     v
 }
@@ -355,11 +566,19 @@ fn line_delete(ctx: &Context, input: &Value) -> Result<Value> {
     let a = p.app(req(input, "system")?)?;
     let id = req(input, "line")?;
     if !a.def.lines.iter().any(|l| l.id == id) {
-        return Err(Error::not_found(format!("システム {} に系列 {id} がありません（system.toml の [[line]]）", a.id)));
+        return Err(Error::not_found(dm_core::tr!(
+            "システム {} に系列 {id} がありません（system.toml の [[line]]）",
+            "System {} has no line {id} ([[line]] in system.toml)",
+            a.id
+        )));
     }
     let users = line_users(a, id);
     if !users.is_empty() {
-        return Err(Error::invalid(format!("系列 {id} は参照されているため削除できません: {}", users.join("、"))));
+        return Err(Error::invalid(dm_core::tr!(
+            "系列 {id} は参照されているため削除できません: {}",
+            "Line {id} is referenced and cannot be deleted: {}",
+            users.join(dm_core::text!("、", ",").get())
+        )));
     }
     let file = a.dir.join("system.toml");
     let mut doc = read_doc(&file)?;
@@ -369,8 +588,12 @@ fn line_delete(ctx: &Context, input: &Value) -> Result<Value> {
     if arr.is_empty() {
         doc.remove("line");
     }
-    let commit =
-        save(ctx, &p, &[(&file, Some(doc.to_string()))], &format!("dm: システム {} から系列 {id} を削除", a.id))?;
+    let commit = save(
+        ctx,
+        &p,
+        &[(&file, Some(doc.to_string()))],
+        &dm_core::tr!("dm: システム {} から系列 {id} を削除", "dm: delete line {id} from system {}", a.id),
+    )?;
     Ok(json!({ "project": p.id(), "system": a.id, "line": id, "deleted": true, "commit": commit }))
 }
 
@@ -380,8 +603,9 @@ fn line_order(ctx: &Context, input: &Value) -> Result<Value> {
     let order: Vec<&str> = req(input, "order")?.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     let now: Vec<&str> = a.def.lines.iter().map(|l| l.id.as_str()).collect();
     if now.is_empty() {
-        return Err(Error::invalid(format!(
+        return Err(Error::invalid(dm_core::tr!(
             "システム {} には system.toml に書いた系列がありません（暗黙の系列は並べ替えられません）",
+            "System {} has no lines written in system.toml (implicit lines cannot be reordered)",
             a.id
         )));
     }
@@ -389,23 +613,32 @@ fn line_order(ctx: &Context, input: &Value) -> Result<Value> {
     x.sort_unstable();
     y.sort_unstable();
     if x != y {
-        return Err(Error::invalid(format!("order にはすべての系列を 1 回ずつ並べてください（{}）", now.join(", "))));
+        return Err(Error::invalid(dm_core::tr!(
+            "order にはすべての系列を 1 回ずつ並べてください（{}）",
+            "List every line exactly once in order ({})",
+            now.join(", ")
+        )));
     }
     let file = a.dir.join("system.toml");
     let text = fs::read_to_string(&file).map_err(|e| Error::io_at(&file, e))?;
     let idx: Vec<usize> = order.iter().map(|id| now.iter().position(|n| n == id).expect("line")).collect();
     let text = reorder_blocks(&text, "line", &idx);
     // 読み直して、並びがその通りになったかを確かめる（テキストの切り分けを誤ったときに書かない）
-    let doc: DocumentMut =
-        text.parse().map_err(|e| Error::invalid(format!("並べ替えた system.toml が読めません: {e}")))?;
+    let doc: DocumentMut = text.parse().map_err(|e| {
+        Error::invalid(dm_core::tr!(
+            "並べ替えた system.toml が読めません: {e}",
+            "Cannot read the reordered system.toml: {e}"
+        ))
+    })?;
     let got: Vec<&str> = doc
         .get("line")
         .and_then(Item::as_array_of_tables)
         .map(|a| a.iter().filter_map(|t| t.get("id").and_then(Item::as_str)).collect())
         .unwrap_or_default();
     if got != order {
-        return Err(Error::invalid(format!(
+        return Err(Error::invalid(dm_core::tr!(
             "system.toml の [[line]] をテキストとして並べ替えられませんでした（{}）。ファイルで並べ替えてください",
+            "Could not reorder [[line]] in system.toml as text ({}). Reorder them in the file",
             got.join(", ")
         )));
     }
@@ -413,7 +646,12 @@ fn line_order(ctx: &Context, input: &Value) -> Result<Value> {
         ctx,
         &p,
         &[(&file, Some(text))],
-        &format!("dm: システム {} の系列の並びを {} に変更", a.id, order.join(", ")),
+        &dm_core::tr!(
+            "dm: システム {} の系列の並びを {} に変更",
+            "dm: change the line order of system {} to {}",
+            a.id,
+            order.join(", ")
+        ),
     )?;
     Ok(json!({ "project": p.id(), "system": a.id, "order": order, "commit": commit }))
 }
@@ -471,21 +709,31 @@ fn artifact_create(ctx: &Context, input: &Value) -> Result<Value> {
     let a = p.app(req(input, "system")?)?;
     let line = req(input, "line")?;
     let index = a.def.lines.iter().position(|l| l.id == line).ok_or_else(|| {
-        Error::not_found(format!(
+        Error::not_found(dm_core::tr!(
             "システム {} に系列 {line} がありません（成果物は [[line]] に書いた系列に付けます）",
+            "System {} has no line {line} (artifacts are attached to lines written as [[line]])",
             a.id
         ))
     })?;
     let id = req(input, "artifact")?;
     if !dm_core::id::is_valid_id(id) {
-        return Err(Error::invalid(format!("成果物 ID {id:?} は使えません（英小文字・数字・-・_）")));
+        return Err(Error::invalid(dm_core::tr!(
+            "成果物 ID {id:?} は使えません（英小文字・数字・-・_）",
+            "Artifact ID {id:?} cannot be used (lowercase letters, digits, -, _)"
+        )));
     }
     if a.def.lines[index].artifacts.iter().any(|x| x.id == id) {
-        return Err(Error::invalid(format!("系列 {line} には既に成果物 {id} があります")));
+        return Err(Error::invalid(dm_core::tr!(
+            "系列 {line} には既に成果物 {id} があります",
+            "Line {line} already has artifact {id}"
+        )));
     }
     let kind = req(input, "kind")?;
     if !KINDS.contains(&kind) {
-        return Err(Error::invalid(format!("種類 {kind} は使えません（maven / image）")));
+        return Err(Error::invalid(dm_core::tr!(
+            "種類 {kind} は使えません（maven / image）",
+            "Kind {kind} cannot be used (maven / image)"
+        )));
     }
     let mut t = DocumentMut::new();
     t.insert("id", value(id));
@@ -495,8 +743,16 @@ fn artifact_create(ctx: &Context, input: &Value) -> Result<Value> {
     let file = a.dir.join("system.toml");
     let text = fs::read_to_string(&file).map_err(|e| Error::io_at(&file, e))?;
     let text = insert_block(&text, &block, "line", Some(index));
-    let commit =
-        save(ctx, &p, &[(&file, Some(text))], &format!("dm: システム {} の系列 {line} に成果物 {id} を追加", a.id))?;
+    let commit = save(
+        ctx,
+        &p,
+        &[(&file, Some(text))],
+        &dm_core::tr!(
+            "dm: システム {} の系列 {line} に成果物 {id} を追加",
+            "dm: add artifact {id} to line {line} of system {}",
+            a.id
+        ),
+    )?;
     Ok(json!({ "project": p.id(), "system": a.id, "line": line, "artifact": id, "commit": commit }))
 }
 
@@ -505,7 +761,9 @@ fn artifact_table<'a>(doc: &'a mut DocumentMut, a: &App, line: &str, id: &str) -
     t.get_mut("artifact")
         .and_then(Item::as_array_of_tables_mut)
         .and_then(|arr| arr.iter_mut().find(|t| t.get("id").and_then(Item::as_str) == Some(id)))
-        .ok_or_else(|| Error::not_found(format!("系列 {line} に成果物 {id} がありません")))
+        .ok_or_else(|| {
+            Error::not_found(dm_core::tr!("系列 {line} に成果物 {id} がありません", "Line {line} has no artifact {id}"))
+        })
 }
 
 fn artifact_update(ctx: &Context, input: &Value) -> Result<Value> {
@@ -522,7 +780,11 @@ fn artifact_update(ctx: &Context, input: &Value) -> Result<Value> {
         ctx,
         &p,
         &[(&file, Some(doc.to_string()))],
-        &format!("dm: システム {} の系列 {line} の成果物 {id} を変更", a.id),
+        &dm_core::tr!(
+            "dm: システム {} の系列 {line} の成果物 {id} を変更",
+            "dm: update artifact {id} of line {line} of system {}",
+            a.id
+        ),
     )?;
     Ok(json!({ "project": p.id(), "system": a.id, "line": line, "artifact": id, "changed": changed, "commit": commit }))
 }
@@ -546,7 +808,11 @@ fn artifact_delete(ctx: &Context, input: &Value) -> Result<Value> {
         ctx,
         &p,
         &[(&file, Some(doc.to_string()))],
-        &format!("dm: システム {} の系列 {line} から成果物 {id} を外す", a.id),
+        &dm_core::tr!(
+            "dm: システム {} の系列 {line} から成果物 {id} を外す",
+            "dm: remove artifact {id} from line {line} of system {}",
+            a.id
+        ),
     )?;
     Ok(json!({ "project": p.id(), "system": a.id, "line": line, "artifact": id, "deleted": true, "commit": commit }))
 }

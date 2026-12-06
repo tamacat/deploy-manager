@@ -49,7 +49,8 @@ fn read_all(path: &Path) -> Result<Vec<LedgerEntry>> {
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty())
         .map(|(i, l)| {
-            serde_json::from_str(l).map_err(|e| Error::invalid(format!("{} {} 行目: {e}", path.display(), i + 1)))
+            serde_json::from_str(l)
+                .map_err(|e| Error::invalid(dm_core::tr!("{} {} 行目: {e}", "{} line {}: {e}", path.display(), i + 1)))
         })
         .collect()
 }
@@ -77,10 +78,20 @@ pub fn verify(path: &Path) -> Result<Vec<LedgerEntry>> {
     let mut prev = GENESIS.to_string();
     for e in &entries {
         if e.prev != prev {
-            return Err(Error::invalid(format!("{}: seq {} が前の記録とつながっていません", path.display(), e.seq)));
+            return Err(Error::invalid(dm_core::tr!(
+                "{}: seq {} が前の記録とつながっていません",
+                "{}: seq {} is not chained to the previous record",
+                path.display(),
+                e.seq
+            )));
         }
         if e.hash != entry_hash(e) {
-            return Err(Error::invalid(format!("{}: seq {} の内容がハッシュと一致しません", path.display(), e.seq)));
+            return Err(Error::invalid(dm_core::tr!(
+                "{}: seq {} の内容がハッシュと一致しません",
+                "{}: the content of seq {} does not match the hash",
+                path.display(),
+                e.seq
+            )));
         }
         prev = e.hash.clone();
     }

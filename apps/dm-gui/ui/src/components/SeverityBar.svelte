@@ -1,12 +1,13 @@
 <script>
   import { SEVERITIES, severityLabel } from '../lib/format.js';
+  import { t } from '../lib/i18n.js';
   // 深刻度ごとの件数を積み上げの帯で示す
   let { counts = {} } = $props();
   const total = $derived(SEVERITIES.reduce((s, k) => s + (counts[k] ?? 0), 0));
 </script>
 
 {#if total}
-  <div class="bar" role="img" aria-label={SEVERITIES.map((k) => `${severityLabel[k]} ${counts[k] ?? 0}`).join('、')}>
+  <div class="bar" role="img" aria-label={SEVERITIES.map((k) => `${severityLabel[k]} ${counts[k] ?? 0}`).join(t('、'))}>
     {#each SEVERITIES as k (k)}
       {#if counts[k]}
         <span class="seg" style:flex-grow={counts[k]} style:background="var(--sev-{k})" title="{severityLabel[k]} {counts[k]}"></span>
@@ -21,7 +22,7 @@
     {/each}
   </div>
 {:else}
-  <div class="muted small">Finding はありません</div>
+  <div class="muted small">{t('Finding はありません')}</div>
 {/if}
 
 <style>

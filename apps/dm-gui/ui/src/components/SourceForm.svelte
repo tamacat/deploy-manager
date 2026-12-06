@@ -1,6 +1,7 @@
 <script>
   // システムのソース管理へのリポジトリの連携（source.create / source.update）。保存の前に「確かめる」で読めるか見る
   import Modal from './Modal.svelte';
+  import { t } from '../lib/i18n.js';
   import ProbeResult from './ProbeResult.svelte';
   import { act, call } from '../lib/state.svelte.js';
 
@@ -63,75 +64,75 @@
 
   async function save() {
     const input = { system, source: f.id, forge: f.forge, path: f.path, url: f.url, branch: f.branch, updater: f.updater, jdk: f.updater ? f.jdk : '' };
-    if (source) await act(`ソース ${f.id} の変更`, 'source.update', input, { inDialog: true });
+    if (source) await act(t('ソース {id} の変更', { id: f.id }), 'source.update', input, { inDialog: true });
     else {
       if (!input.url) delete input.url;
       if (!input.branch) delete input.branch;
       if (!input.updater) delete input.updater;
       if (!input.jdk) delete input.jdk;
-      await act(`ソース ${f.id} の連携`, 'source.create', input, { inDialog: true });
+      await act(t('ソース {id} の連携', { id: f.id }), 'source.create', input, { inDialog: true });
     }
   }
 </script>
 
-<Modal bind:open title={source ? `ソース ${source.id} の連携` : `システム ${system} のソース管理にリポジトリを連携`} confirmLabel={source ? '保存する' : '連携する'} canConfirm={ok} onconfirm={save}>
-  <p class="small muted">ソースのある git リポジトリです。状態の観測・スキャン・更新の提案の対象になります。</p>
+<Modal bind:open title={source ? t('ソース {id} の連携', { id: source.id }) : t('システム {id} のソース管理にリポジトリを連携', { id: system })} confirmLabel={source ? t('保存する') : t('連携する')} canConfirm={ok} onconfirm={save}>
+  <p class="small muted">{t('ソースのある git リポジトリです。状態の観測・スキャン・更新の提案の対象になります。')}</p>
   {#if !source}
-    <label class="field">ID（システムの中での名前。英小文字・数字・-・_）
+    <label class="field">{t('ID（システムの中での名前。英小文字・数字・-・_）')}
       <input bind:value={f.id} placeholder="api" autocomplete="off" />
     </label>
   {/if}
   {#if forges.length}
-    <label class="field">git ホスティングとの接続
+    <label class="field">{t('git ホスティングとの接続')}
       <select bind:value={f.forge}>
-        {#each forges as x (x.id)}<option value={x.id}>{x.id}（{x.kind}）{x.description ? ` ${x.description}` : ''}</option>{/each}
+        {#each forges as x (x.id)}<option value={x.id}>{t('{name}（{id}）', { name: x.id, id: x.kind })}{x.description ? ` ${x.description}` : ''}</option>{/each}
       </select>
     </label>
   {:else}
-    <p class="bad-text small">git ホスティングとの接続がありません。先に「接続」のタブで追加してください。</p>
+    <p class="bad-text small">{t('git ホスティングとの接続がありません。先に「接続」のタブで追加してください。')}</p>
   {/if}
-  <label class="field">ホスティング内のパス
+  <label class="field">{t('ホスティング内のパス')}
     <input bind:value={f.path} class="mono" placeholder={pathHint[forge?.kind] ?? ''} />
   </label>
-  <label class="field">clone に使う URL（省略可。SSH の URL などを使うとき）
+  <label class="field">{t('clone に使う URL（省略可。SSH の URL などを使うとき）')}
     <input bind:value={f.url} class="mono" />
   </label>
-  <label class="field">既定のブランチ（省略時はリモートの既定のブランチ）
+  <label class="field">{t('既定のブランチ（省略時はリモートの既定のブランチ）')}
     <input bind:value={f.branch} class="mono" list="source-branches" placeholder={probe?.default_branch ?? ''} />
     <datalist id="source-branches">
       {#each probe?.branch_names ?? [] as b (b)}<option value={b}></option>{/each}
     </datalist>
     {#if probe?.default_branch && f.branch.trim() === probe.default_branch}
       <span class="small muted">
-        リモートの既定のブランチと同じです。空にしても今は同じ動きで、空ならリモートの既定が変わったときに追従します（書くと固定）。
-        <button type="button" class="ghost small" onclick={() => (f.branch = '')}>空にする</button>
+        {t('リモートの既定のブランチと同じです。空にしても今は同じ動きで、空ならリモートの既定が変わったときに追従します（書くと固定）。')}
+        <button type="button" class="ghost small" onclick={() => (f.branch = '')}>{t('空にする')}</button>
       </span>
     {/if}
   </label>
-  <label class="field">更新アダプタ
+  <label class="field">{t('更新アダプタ')}
     <select bind:value={f.updater}>
-      <option value="">なし（更新の提案をしない）</option>
-      <option value="maven">Maven（dependency-auto-update-tool）</option>
+      <option value="">{t('なし（更新の提案をしない）')}</option>
+      <option value="maven">{t('{name}（{id}）', { name: 'Maven', id: 'dependency-auto-update-tool' })}</option>
     </select>
   </label>
   {#if f.updater}
-    <label class="field">ビルドに使う JDK（メジャー版。例: 21。系列に JDK が無いときに使います。workspace.toml の [jdk] に場所が要ります）
+    <label class="field">{t('ビルドに使う JDK（メジャー版。例: 21。系列に JDK が無いときに使います。workspace.toml の [jdk] に場所が要ります）')}
       <input bind:value={f.jdk} class="mono" inputmode="numeric" placeholder="21" />
     </label>
-    {#if f.jdk.trim() && !/^\d+$/.test(f.jdk.trim())}<span class="small bad-text">数で入れてください（例: 21）</span>{/if}
+    {#if f.jdk.trim() && !/^\d+$/.test(f.jdk.trim())}<span class="small bad-text">{t('数で入れてください（例: 21）')}</span>{/if}
   {/if}
   <div class="row">
-    <button type="button" onclick={test} disabled={probing || !f.forge || !f.path.trim()}>{probing ? '確かめています…' : '確かめる'}</button>
-    <span class="small muted">git ls-remote でブランチとタグを、対応するホスティングでは API で PR を読みます（読むだけ）</span>
+    <button type="button" onclick={test} disabled={probing || !f.forge || !f.path.trim()}>{probing ? t('確かめています…') : t('確かめる')}</button>
+    <span class="small muted">{t('git ls-remote でブランチとタグを、対応するホスティングでは API で PR を読みます（読むだけ）')}</span>
   </div>
   {#if probe?.error_message}
     <div class="bad-text small selectable">{probe.error_message}</div>
   {:else if probe}
-    {#if stale}<div class="small muted">入力が変わりました。もう一度確かめてください。</div>{/if}
+    {#if stale}<div class="small muted">{t('入力が変わりました。もう一度確かめてください。')}</div>{/if}
     <ProbeResult r={probe} />
   {/if}
   <p class="small muted">
-    system.toml の [[source]] を{source ? '書き換えます（コメントは残します）' : '足します'}。{git ? '保存すると管理リポジトリにコミットします。' : '管理リポジトリが git ではないため、コミットはしません。'}
+    {source ? t('{file} の {table} を書き換えます（コメントは残します）。', { file: 'system.toml', table: '[[source]]' }) : t('{file} に {table} を足します。', { file: 'system.toml', table: '[[source]]' })}{git ? t('保存すると管理リポジトリにコミットします。') : t('管理リポジトリが git ではないため、コミットはしません。')}
   </p>
 </Modal>
 

@@ -14,7 +14,7 @@ use std::path::Path;
 pub fn all() -> Vec<Op> {
     vec![Op {
         name: "project.structure",
-        summary: "管理の枠組み（システム・リポジトリ・系列・成果物・環境・接続・ロール）と、設定の進み具合・誤りをまとめて表示する",
+        summary: dm_core::text!("管理の枠組み（システム・リポジトリ・系列・成果物・環境・接続・ロール）と、設定の進み具合・誤りをまとめて表示する", "Show the management framework (systems, repositories, lines, artifacts, environments, connections, roles) together with setup progress and errors").get(),
         access: Access::Read,
         ai: true,
         input: || object(vec![schema::project()]),
@@ -108,42 +108,56 @@ fn setup(ctx: &Context, p: &Project) -> Vec<Value> {
     vec![
         step(
             "project",
-            "プロジェクト",
+            dm_core::text!("プロジェクト", "Project").get(),
             if errors == 0 { "done" } else { "todo" },
             if errors == 0 {
-                "設定の誤りはありません".into()
+                dm_core::text!("設定の誤りはありません", "No configuration errors").get().into()
             } else {
-                format!("設定の誤りが {errors} 件あります")
+                dm_core::tr!("設定の誤りが {errors} 件あります", "There are {errors} configuration errors")
             },
         ),
         step(
             "forges",
-            "git ホスティングとの接続",
+            dm_core::text!("git ホスティングとの接続", "Git hosting connections").get(),
             if p.forges.is_empty() { "todo" } else { "done" },
-            format!("{} 件", p.forges.len()),
+            dm_core::tr!("{} 件", "{}", p.forges.len()),
         ),
-        step("systems", "システム", if p.apps.is_empty() { "todo" } else { "done" }, format!("{} 件", p.apps.len())),
+        step(
+            "systems",
+            dm_core::text!("システム", "System").get(),
+            if p.apps.is_empty() { "todo" } else { "done" },
+            dm_core::tr!("{} 件", "{}", p.apps.len()),
+        ),
         step(
             "repos",
-            "リポジトリの連携",
+            dm_core::text!("リポジトリの連携", "Repository links").get(),
             if repos == 0 || !apps_without_repo.is_empty() { "todo" } else { "done" },
             if apps_without_repo.is_empty() {
-                format!(
+                dm_core::tr!(
                     "ソース管理 {sources} 件・デプロイ管理 {} 件。手元に取得済み {cloned} / {repos}{}",
+                    "Source control {sources}, deployment {}. Cloned locally {cloned} / {repos}{}",
                     repos - sources,
                     if cloned < repos {
-                        "（未取得のものは、つながるか確かめていません）"
+                        dm_core::text!(
+                            "（未取得のものは、つながるか確かめていません）",
+                            " (connectivity of those not cloned has not been checked)"
+                        )
+                        .get()
                     } else {
                         ""
                     }
                 )
             } else {
-                format!("ソース管理のリポジトリが無いシステム: {}", apps_without_repo.join(", "))
+                dm_core::tr!(
+                    "ソース管理のリポジトリが無いシステム: {}",
+                    "Systems without a source repository: {}",
+                    apps_without_repo.join(", ")
+                )
             },
         ),
         step(
             "environments",
-            "環境",
+            dm_core::text!("環境", "Environments").get(),
             if !uses_envs {
                 "skipped"
             } else if deploys_missing.is_empty() {
@@ -152,41 +166,51 @@ fn setup(ctx: &Context, p: &Project) -> Vec<Value> {
                 "todo"
             },
             if !uses_envs {
-                "環境へ反映しないプロジェクト（観測と更新の提案だけ）".into()
+                dm_core::text!(
+                    "環境へ反映しないプロジェクト（観測と更新の提案だけ）",
+                    "A project that does not publish to environments (observation and update proposals only)"
+                )
+                .get()
+                .into()
             } else if deploys_missing.is_empty() {
-                format!("{} 件、反映先はすべて設定済み", p.envs.len())
+                dm_core::tr!("{} 件、反映先はすべて設定済み", "{}, all publish targets configured", p.envs.len())
             } else {
-                format!("反映先が無い: {}", deploys_missing.join(", "))
+                dm_core::tr!("反映先が無い: {}", "No publish target: {}", deploys_missing.join(", "))
             },
         ),
         step(
             "lines",
-            "系列（ブランチ・版）",
+            dm_core::text!("系列（ブランチ・版）", "Lines (branches and versions)").get(),
             if explicit_lines > 0 { "done" } else { "optional" },
             if explicit_lines > 0 {
-                format!("{explicit_lines} 件")
+                dm_core::tr!("{explicit_lines} 件", "{explicit_lines}")
             } else {
-                "未設定（リポジトリの既定のブランチを 1 つの系列として扱う）".into()
+                dm_core::text!(
+                    "未設定（リポジトリの既定のブランチを 1 つの系列として扱う）",
+                    "Not set (each repository's default branch is treated as one line)"
+                )
+                .get()
+                .into()
             },
         ),
         step(
             "artifacts",
-            "成果物（Maven・イメージ）",
+            dm_core::text!("成果物（Maven・イメージ）", "Artifacts (Maven, images)").get(),
             if artifacts > 0 { "done" } else { "optional" },
             if artifacts > 0 {
-                format!("{artifacts} 件")
+                dm_core::tr!("{artifacts} 件", "{artifacts}")
             } else {
-                "未設定（成果物は観測しない）".into()
+                dm_core::text!("未設定（成果物は観測しない）", "Not set (artifacts are not observed)").get().into()
             },
         ),
         step(
             "roles",
-            "ロール",
+            dm_core::text!("ロール", "Roles").get(),
             if p.roles.assign.is_empty() { "optional" } else { "done" },
             if p.roles.assign.is_empty() {
-                "未設定（ロールによる制限をしない）".into()
+                dm_core::text!("未設定（ロールによる制限をしない）", "Not set (no restriction by role)").get().into()
             } else {
-                format!("割り当て {} 件", p.roles.assign.len())
+                dm_core::tr!("割り当て {} 件", "{} assignments", p.roles.assign.len())
             },
         ),
     ]
