@@ -150,6 +150,7 @@ pub fn all() -> Vec<Op> {
                 object(vec![
                     schema::project(),
                     string("system", "システム ID（省略時は全システム）", false),
+                    string("line", "系列 ID（その系列のブランチの検出事項だけ）", false),
                     enumeration(
                         "kind",
                         "種類",
@@ -759,6 +760,7 @@ fn finding_brief(f: &Finding) -> Value {
         "id": f.id,
         "system": f.app,
         "repo": f.repo,
+        "line": f.line,
         "source": f.source,
         "kind": f.kind,
         "severity": f.severity,
@@ -800,7 +802,12 @@ fn finding_list(ctx: &Context, input: &Value) -> Result<Value> {
             }
         }
     }
-    all.retain(|f| kind.is_none_or(|k| f.kind == k) && min.is_none_or(|m| f.severity >= m));
+    let line = opt(input, "line");
+    all.retain(|f| {
+        kind.is_none_or(|k| f.kind == k)
+            && min.is_none_or(|m| f.severity >= m)
+            && line.is_none_or(|l| f.line.as_deref() == Some(l))
+    });
     all.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.app.cmp(&b.app)).then_with(|| a.title.cmp(&b.title)));
     let total = all.len();
     Ok(json!({

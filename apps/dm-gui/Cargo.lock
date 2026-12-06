@@ -735,6 +735,7 @@ version = "0.1.0"
 dependencies = [
  "dm-core",
  "dm-exec",
+ "dm-git",
  "serde",
  "serde_json",
 ]

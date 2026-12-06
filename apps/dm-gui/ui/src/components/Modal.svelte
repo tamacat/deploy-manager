@@ -21,6 +21,15 @@
     } else if (!open && dialog.open) dialog.close();
   });
 
+  // Enter で確定する（IME の変換の確定、textarea の改行、ボタン・選択の上の Enter は除く）
+  function onkeydown(e) {
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+    const tag = e.target?.tagName;
+    if (tag !== 'INPUT' || ['checkbox', 'radio', 'button', 'submit'].includes(e.target.type)) return;
+    e.preventDefault();
+    if (!busy && canConfirm && tone !== 'danger') confirm();
+  }
+
   async function confirm() {
     busy = true;
     error = null;
@@ -35,7 +44,7 @@
   }
 </script>
 
-<dialog bind:this={dialog} onclose={() => (open = false)} oncancel={(e) => busy && e.preventDefault()}>
+<dialog bind:this={dialog} onclose={() => (open = false)} oncancel={(e) => busy && e.preventDefault()} {onkeydown}>
   <form method="dialog" onsubmit={(e) => e.preventDefault()}>
     <h2>{title}</h2>
     <div class="content">{@render children()}</div>

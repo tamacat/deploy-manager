@@ -588,6 +588,15 @@ pub fn show_file(tool: &Tool, repo: &Path, rev: &str, path: &str) -> Option<Stri
     git(tool, Some(repo), &["show", &format!("{rev}:{path}")]).ok()
 }
 
+/// `rev` の時点のすべてのファイルのパス（`/` 区切り）。
+pub fn tree_files(tool: &Tool, repo: &Path, rev: &str) -> Result<Vec<String>> {
+    if rev.starts_with('-') {
+        return Err(Error::invalid(format!("rev {rev:?} は使えません")));
+    }
+    let out = git(tool, Some(repo), &["ls-tree", "-r", "--name-only", "-z", rev])?;
+    Ok(out.split('\0').filter(|l| !l.is_empty()).map(str::to_string).collect())
+}
+
 /// `rev` の時点の、ディレクトリ直下の名前（`dir` が空ならリポジトリの最上位）。
 pub fn tree_names(tool: &Tool, repo: &Path, rev: &str, dir: &str) -> Result<Vec<String>> {
     if rev.starts_with('-') {

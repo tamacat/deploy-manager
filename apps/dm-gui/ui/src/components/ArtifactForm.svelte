@@ -154,7 +154,7 @@
       <button type="button" onclick={test} disabled={probing || !ok}>{probing ? '確かめています…' : '確かめる'}</button>
       <span class="small muted">{f.kind === 'maven' ? 'maven-metadata.xml の版' : 'レジストリのタグの一覧'}を読みます（読むだけ）</span>
     </div>
-    {#if probe}<StoreProbe r={probe} />{/if}
+    {#if probe}<StoreProbe r={probe} versions={line?.versions ?? ''} />{/if}
     <p class="small muted">
       system.toml の系列 {line.id} の [[line.artifact]] を{artifact ? '書き換えます（コメントは残します）' : '足します'}。{git ? '保存すると管理リポジトリにコミットします。' : '管理リポジトリが git ではないため、コミットはしません。'}
     </p>

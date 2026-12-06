@@ -140,6 +140,9 @@ pub struct Finding {
     #[serde(rename = "system", alias = "app")]
     pub app: String,
     pub repo: String,
+    /// 系列（系列のブランチをスキャンしたもの。古い結果には無い）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
     /// リポジトリ内の入力ファイル（`pom.xml` など）
     pub source: String,
     pub component: ComponentRef,

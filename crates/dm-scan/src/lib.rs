@@ -7,7 +7,7 @@ pub mod convert;
 pub mod trivy;
 
 use dm_core::finding::Finding;
-use dm_core::model::RepoDef;
+use dm_core::model::{LineDef, RepoDef};
 use dm_core::project::{App, Project};
 use dm_core::workspace::Workspace;
 use dm_core::{Error, Result};
@@ -56,6 +56,15 @@ pub struct InputScan {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct RepoScan {
     pub repo: String,
+    /// 系列（系列のブランチをスキャンしたとき）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    /// スキャンしたブランチ（作業コピーのままなら None）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// スキャンしたコミット（系列のブランチから入力ファイルを取り出したとき）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     pub path: String,
     pub managed: bool,
     pub inputs: Vec<InputScan>,
@@ -186,10 +195,13 @@ impl<'a> Scanner<'a> {
         ))
     }
 
-    fn scan_repo(&self, repo: &RepoDef, dir: &Path, managed: bool) -> RepoResult {
+    fn scan_repo(&self, repo: &RepoDef, dir: &Path, managed: bool, line: Option<&str>, line_in_id: bool) -> RepoResult {
         let mut out = RepoResult {
             scan: RepoScan {
                 repo: repo.id.clone(),
+                line: line.map(str::to_string),
+                branch: None,
+                commit: None,
                 path: dir.display().to_string(),
                 managed,
                 inputs: Vec::new(),
@@ -250,6 +262,8 @@ impl<'a> Scanner<'a> {
                                     repo: &repo.id,
                                     source: &source,
                                     detected_at: &self.scanned_at,
+                                    line,
+                                    line_in_id,
                                 },
                             )
                         });
@@ -289,14 +303,38 @@ pub fn scan_app(ws: &Workspace, project: &Project, app: &App) -> Result<AppScan>
         repos: Vec::new(),
         findings: Vec::new(),
     };
+    let git = dm_git::tool(ws.tool("git"), &ws.dir());
     for repo in &app.def.repos {
         let checkout = ws.checkout(project.id(), &app.id, &repo.id)?;
-        let r = scanner.scan_repo(repo, &checkout.path, checkout.managed);
-        if result.tool.is_none() {
-            result.tool = r.tool;
+        let lines: Vec<&LineDef> = app.lines.iter().filter(|l| l.repo == repo.id).collect();
+        let mut results = Vec::new();
+        if lines.is_empty() {
+            results.push(scanner.scan_repo(repo, &checkout.path, checkout.managed, None, false));
         }
-        result.findings.extend(r.findings);
-        result.repos.push(r.scan);
+        // 系列ごとに、そのブランチの入力ファイルをスキャンする（作業コピーのブランチと同じなら作業コピーのまま）
+        let current = checkout.path.is_dir().then(|| dm_git::symbolic_ref(&git, &checkout.path, "HEAD")).flatten();
+        let multi = lines.len() > 1;
+        for l in &lines {
+            let branch = app.line_branch(l);
+            let r = match branch {
+                Some(b) if current.as_deref() != Some(b) => {
+                    scan_line_branch(&scanner, &git, ws, project, app, repo, &checkout, l, b, multi)
+                }
+                _ => {
+                    let mut r = scanner.scan_repo(repo, &checkout.path, checkout.managed, Some(&l.id), multi);
+                    r.scan.branch = branch.map(str::to_string).or(current.clone());
+                    r
+                }
+            };
+            results.push(r);
+        }
+        for r in results {
+            if result.tool.is_none() {
+                result.tool = r.tool;
+            }
+            result.findings.extend(r.findings);
+            result.repos.push(r.scan);
+        }
     }
     sort_findings(&mut result.findings);
     let path = scan_path(ws, project.id(), &app.id);
@@ -306,6 +344,97 @@ pub fn scan_app(ws: &Workspace, project: &Project, app: &App) -> Result<AppScan>
     let json = serde_json::to_string_pretty(&result).map_err(|e| Error::invalid(e.to_string()))?;
     fs::write(&path, json).map_err(|e| Error::io_at(&path, e))?;
     Ok(result)
+}
+
+/// 系列のブランチの入力ファイルだけを取り出す場所（`state/projects/<p>/scan/lines/<system>/<line>`）
+fn line_dir(ws: &Workspace, project: &str, app: &str, line: &str) -> PathBuf {
+    ws.project_state_dir(project).join("scan").join("lines").join(app).join(line)
+}
+
+/// 入力ファイルとして読むパスか（自動検出と同じ規則: 名前・深さ・飛ばすディレクトリ）
+fn is_input_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let Some((name, dirs)) = parts.split_last() else { return false };
+    dirs.len() <= MAX_DEPTH
+        && dirs.iter().all(|d| !SKIP_DIRS.contains(d) && !d.starts_with('.'))
+        && (INPUT_FILES.contains(name) || INPUT_SUFFIXES.iter().any(|s| name.ends_with(s)))
+}
+
+/// 系列のブランチの rev（ツールが管理する clone はリモートのブランチを先に、手元の作業コピーは手元のブランチを先に見る）
+fn line_rev(git: &Tool, dir: &Path, repo: &RepoDef, branch: &str, managed: bool) -> Option<String> {
+    let primary = repo.remotes.iter().find(|r| r.primary).or(repo.remotes.first());
+    let remote = primary.map(|r| format!("refs/remotes/{}/{branch}", r.name));
+    let local = format!("refs/heads/{branch}");
+    let order: Vec<String> =
+        if managed { remote.into_iter().chain([local]).collect() } else { [local].into_iter().chain(remote).collect() };
+    order.into_iter().find_map(|r| dm_git::rev_parse(git, dir, &r).ok())
+}
+
+/// `rev` の時点の入力ファイル（`explicit` が空なら自動検出の規則で）を `dest` に取り出す。作業コピーは変えない。
+pub fn extract_inputs(git: &Tool, repo_dir: &Path, rev: &str, dest: &Path, explicit: &[String]) -> Result<Vec<String>> {
+    let files = dm_git::tree_files(git, repo_dir, rev)?;
+    let wanted: Vec<String> = if explicit.is_empty() {
+        files.into_iter().filter(|f| is_input_path(f)).collect()
+    } else {
+        files.into_iter().filter(|f| explicit.contains(f)).collect()
+    };
+    let _ = fs::remove_dir_all(dest);
+    fs::create_dir_all(dest).map_err(|e| Error::io_at(dest, e))?;
+    for f in &wanted {
+        let Some(text) = dm_git::show_file(git, repo_dir, rev, f) else { continue };
+        let target = dest.join(f);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| Error::io_at(parent, e))?;
+        }
+        fs::write(&target, text).map_err(|e| Error::io_at(&target, e))?;
+    }
+    Ok(wanted)
+}
+
+/// 作業コピーと違うブランチの系列: そのブランチの入力ファイルを git から取り出してスキャンする（作業コピーは変えない）
+#[allow(clippy::too_many_arguments)]
+fn scan_line_branch(
+    scanner: &Scanner,
+    git: &Tool,
+    ws: &Workspace,
+    project: &Project,
+    app: &App,
+    repo: &RepoDef,
+    checkout: &dm_core::workspace::Checkout,
+    line: &LineDef,
+    branch: &str,
+    multi: bool,
+) -> RepoResult {
+    let dest = line_dir(ws, project.id(), &app.id, &line.id);
+    let fail = |msg: String| RepoResult {
+        scan: RepoScan {
+            repo: repo.id.clone(),
+            line: Some(line.id.clone()),
+            branch: Some(branch.to_string()),
+            commit: None,
+            path: checkout.path.display().to_string(),
+            managed: checkout.managed,
+            inputs: Vec::new(),
+            error: Some(msg),
+        },
+        tool: None,
+        findings: Vec::new(),
+        inventory: Vec::new(),
+    };
+    if !checkout.path.is_dir() {
+        return fail("作業コピーがありません（収集するか `dm repo sync` で取得してください）".into());
+    }
+    let Some(rev) = line_rev(git, &checkout.path, repo, branch, checkout.managed) else {
+        return fail(format!("ブランチ {branch} が手元にありません（収集すると取得します）"));
+    };
+    if let Err(e) = extract_inputs(git, &checkout.path, &rev, &dest, &repo.scan) {
+        return fail(e.message);
+    }
+    let mut r = scanner.scan_repo(repo, &dest, checkout.managed, Some(&line.id), multi);
+    r.scan.branch = Some(branch.to_string());
+    r.scan.commit = Some(rev);
+    r.scan.path = checkout.path.display().to_string();
+    r
 }
 
 /// 任意のディレクトリ（提案の作業コピーなど）を 1 リポジトリとしてスキャンした結果。保存はしない。
@@ -320,9 +449,20 @@ pub struct DirScan {
     pub inventory: Vec<convert::InventoryItem>,
 }
 
-pub fn scan_dir(ws: &Workspace, project: &Project, app: &App, repo: &RepoDef, dir: &Path) -> Result<DirScan> {
+/// `line` は提案の系列。系列のスキャンと同じ規則で Finding の ID を作る（同じリポジトリに系列が 2 つ以上なら ID に系列を含める）。
+pub fn scan_dir(
+    ws: &Workspace,
+    project: &Project,
+    app: &App,
+    repo: &RepoDef,
+    dir: &Path,
+    line: Option<&str>,
+) -> Result<DirScan> {
     let (scanner, verified) = Scanner::new(ws, project, app)?;
-    let mut r = scanner.scan_repo(repo, dir, true);
+    let lines: Vec<&LineDef> = app.lines.iter().filter(|l| l.repo == repo.id).collect();
+    // 系列の指定が無ければ、リポジトリの系列が 1 つのときはそれとみなす
+    let line = line.or_else(|| (lines.len() == 1).then(|| lines[0].id.as_str()));
+    let mut r = scanner.scan_repo(repo, dir, true, line, lines.len() > 1);
     sort_findings(&mut r.findings);
     Ok(DirScan {
         scanned_at: scanner.scanned_at,
@@ -412,5 +552,59 @@ mod tests {
         }
         assert_eq!(detect_inputs(&root), ["pom.xml", "sbom/app.cdx.json", "web/package-lock.json"]);
         fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    #[test]
+    fn input_paths() {
+        assert!(is_input_path("pom.xml"));
+        assert!(is_input_path("sub/module/pom.xml"));
+        assert!(is_input_path("sbom/app.cdx.json"));
+        assert!(!is_input_path("target/pom.xml"));
+        assert!(!is_input_path(".github/pom.xml"));
+        assert!(!is_input_path("a/b/c/d/e/pom.xml"));
+        assert!(!is_input_path("README.md"));
+    }
+
+    /// 系列のブランチの入力ファイルだけを、作業コピーを変えずに取り出す。
+    #[test]
+    fn extracts_inputs_at_rev() {
+        use std::process::Command;
+        let dir = std::env::temp_dir().join(format!("dm-scan-extract-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        fs::create_dir_all(repo.join("sub")).unwrap();
+        let git_cmd = |args: &[&str]| {
+            let o = Command::new("git").args(args).current_dir(&repo).output().unwrap();
+            assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        git_cmd(&["init", "-q", "-b", "main"]);
+        git_cmd(&["config", "user.email", "t@example.invalid"]);
+        git_cmd(&["config", "user.name", "t"]);
+        git_cmd(&["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("pom.xml"), "<project>main</project>").unwrap();
+        git_cmd(&["add", "."]);
+        git_cmd(&["commit", "-q", "-m", "main"]);
+        git_cmd(&["checkout", "-q", "-b", "v1"]);
+        fs::write(repo.join("pom.xml"), "<project>v1</project>").unwrap();
+        fs::write(repo.join("sub/pom.xml"), "<project>sub</project>").unwrap();
+        fs::write(repo.join("README.md"), "x").unwrap();
+        git_cmd(&["add", "."]);
+        git_cmd(&["commit", "-q", "-m", "v1"]);
+        git_cmd(&["checkout", "-q", "main"]);
+
+        let git = dm_git::tool(None, &dir);
+        let dest = dir.join("out");
+        let got = extract_inputs(&git, &repo, "refs/heads/v1", &dest, &[]).unwrap();
+        assert_eq!(got, ["pom.xml", "sub/pom.xml"]);
+        assert_eq!(fs::read_to_string(dest.join("pom.xml")).unwrap(), "<project>v1</project>");
+        assert!(!dest.join("README.md").exists());
+        // 作業コピーは main のまま
+        assert_eq!(fs::read_to_string(repo.join("pom.xml")).unwrap(), "<project>main</project>");
+        fs::remove_dir_all(&dir).ok();
     }
 }

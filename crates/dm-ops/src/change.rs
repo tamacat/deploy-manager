@@ -433,12 +433,14 @@ fn base_rev(
 }
 
 /// 直近のスキャン結果のうち、このリポジトリのセキュリティ上の検出事項（提案・取り込みの対象）。
-fn security_findings(ctx: &Context, p: &Project, app: &App, repo: &str) -> Result<Vec<FindingRef>> {
+/// `line` があれば、その系列のスキャンの検出事項だけ（系列の無い古いスキャン結果はリポジトリで絞る）。
+fn security_findings(ctx: &Context, p: &Project, app: &App, repo: &str, line: Option<&str>) -> Result<Vec<FindingRef>> {
     Ok(dm_scan::load_app_scan(&ctx.ws, p.id(), &app.id)?
         .map(|s| s.findings)
         .unwrap_or_default()
         .into_iter()
         .filter(|f| f.repo == repo && is_security(f.kind))
+        .filter(|f| line.is_none() || f.line.is_none() || f.line.as_deref() == line)
         .map(|f| FindingRef {
             id: f.id.clone(),
             title: f.title.clone(),
@@ -557,7 +559,7 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
     }
 
     // 提案の対象（直近のスキャン結果のうち、このリポジトリのセキュリティ上の検出事項）
-    let findings = security_findings(ctx, &p, app, &repo.id)?;
+    let findings = security_findings(ctx, &p, app, &repo.id, target.line.map(|l| l.id.as_str()))?;
 
     let id = change::new_id(p.id(), &app.id);
     let branch = format!("dm/{id}");
@@ -887,7 +889,7 @@ fn change_adopt(ctx: &Context, input: &Value) -> Result<Value> {
         head_commit: Some(head.clone()),
         workdir: workdir.to_string_lossy().to_string(),
         updater: "pull-request".into(),
-        findings: security_findings(ctx, &p, app, &repo.id)?,
+        findings: security_findings(ctx, &p, app, &repo.id, line.map(|l| l.id.as_str()))?,
         updates,
         validation: None,
         adopted: Some(PullRequestRef {
@@ -952,11 +954,17 @@ fn change_validate(ctx: &Context, input: &Value) -> Result<Value> {
     let tool = ensure_mgmt_repo(ctx, &p)?;
     workdir_head(&tool, &cr)?;
     let repo = app.repo(&cr.repo).ok_or_else(|| Error::not_found(format!("リポジトリ {} がありません", cr.repo)))?;
-    let scan = dm_scan::scan_dir(&ctx.ws, &p, app, repo, Path::new(&cr.workdir))?;
+    let scan = dm_scan::scan_dir(&ctx.ws, &p, app, repo, Path::new(&cr.workdir), cr.line.as_deref())?;
 
     let after: BTreeSet<&str> = scan.findings.iter().filter(|f| is_security(f.kind)).map(|f| f.id.as_str()).collect();
     let before: BTreeSet<String> = dm_scan::load_app_scan(&ctx.ws, p.id(), &app.id)?
-        .map(|s| s.findings.into_iter().filter(|f| f.repo == cr.repo).map(|f| f.id).collect())
+        .map(|s| {
+            s.findings
+                .into_iter()
+                .filter(|f| f.repo == cr.repo && (cr.line.is_none() || f.line.is_none() || f.line == cr.line))
+                .map(|f| f.id)
+                .collect()
+        })
         .unwrap_or_else(|| cr.findings.iter().map(|f| f.id.clone()).collect());
     let resolved: Vec<String> =
         cr.findings.iter().filter(|f| !after.contains(f.id.as_str())).map(|f| f.id.clone()).collect();

@@ -433,7 +433,7 @@
                             <div>
                               <span class="mono">{m.name}</span>{#if m.primary} <Badge tone="muted">主</Badge>{/if}
                               {forgeLabel[m.forge_kind] ?? m.forge}（{m.forge}）
-                              <div class="mono muted selectable">{m.url ?? m.path}</div>
+                              <div class="mono muted selectable wrap-any">{m.url ?? m.path}</div>
                             </div>
                           {/each}
                         </td>
@@ -442,7 +442,7 @@
                         <td class="small">
                           {#if r.checkout?.cloned}<Badge tone="ok">あり</Badge>{:else}<Badge tone="warn">未取得</Badge>{/if}
                           {#if r.checkout && !r.checkout.managed}<div class="muted">作業コピーを使う</div>{/if}
-                          <div class="mono muted selectable">{r.checkout?.path}</div>
+                          <div class="mono muted selectable wrap-any">{r.checkout?.path}</div>
                         </td>
                         <td class="nowrap">
                           <button type="button" class="small" onclick={() => probeSource(a, r)} disabled={probes[`source/${a.id}/${r.id}`]?.busy}>確かめる</button>
@@ -527,7 +527,7 @@
                               <span class="muted">—</span>
                             {:else if other}
                               {#each other.remotes as m (m.name)}
-                                <div>{forgeLabel[m.forge_kind] ?? m.forge}（{m.forge}）<div class="mono muted selectable">{m.url ?? m.path}</div></div>
+                                <div>{forgeLabel[m.forge_kind] ?? m.forge}（{m.forge}）<div class="mono muted selectable wrap-any">{m.url ?? m.path}</div></div>
                               {/each}
                               <div>{how(dp.target)} {#if other.checkout?.cloned}<Badge tone="ok">手元にあり</Badge>{:else}<Badge tone="warn">未取得</Badge>{/if}</div>
                             {:else}
@@ -675,7 +675,7 @@
                     <tr>
                       <td class="mono">{r.id}{#if r.description}<div class="small muted">{r.description}</div>{/if}</td>
                       <td class="small">レジストリ</td>
-                      <td class="mono small">{r.url}</td>
+                      <td class="mono small wrap-any">{r.url}</td>
                       <td class="small">{r.used_by.length ? `${r.used_by.length} 件（${[...new Set(r.used_by.map((u) => u.system))].join(', ')}）` : '未使用'}</td>
                       <td class="nowrap">
                         <button type="button" class="small" onclick={() => probeStore('registry', r)} disabled={probes[`registry/${r.id}`]?.busy} title="資格情報を作れるか確かめる">確かめる</button>
@@ -934,5 +934,9 @@
   }
   .card.focus {
     border-color: var(--accent, var(--border-strong));
+  }
+  .wrap-any {
+    overflow-wrap: anywhere;
+    min-width: 12ch;
   }
 </style>

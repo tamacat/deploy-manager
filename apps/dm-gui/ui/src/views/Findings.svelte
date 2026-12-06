@@ -5,6 +5,8 @@
   import { call, ui } from '../lib/state.svelte.js';
 
   let app = $state(ui.filter?.system ?? '');
+  // 系列の画面から来たときは、その系列だけ（「すべて」に戻せる）
+  let line = $state(ui.filter?.line ?? '');
   let kind = $state('');
   let minSeverity = $state('');
   let selected = $state(null);
@@ -14,6 +16,7 @@
   function load() {
     const input = { limit: 500 };
     if (app) input.system = app;
+    if (app && line) input.line = line;
     if (kind) input.kind = kind;
     if (minSeverity) input.min_severity = minSeverity;
     return call('finding.list', input);
@@ -34,6 +37,7 @@
           {#each list as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
         </select>
       {/await}
+      {#if line}<button class="small" title="系列の絞り込みを外す" onclick={() => (line = '')}>系列 {line} ×</button>{/if}
       <select bind:value={kind} aria-label="種類">
         <option value="">すべての種類</option>
         {#each Object.entries(kindLabel) as [k, l] (k)}<option value={k}>{l}</option>{/each}
@@ -47,7 +51,7 @@
 
   <div class="split" class:open={selected}>
     <section class="card list">
-      <Loader {load} deps={[ui.project, ui.tick, app, kind, minSeverity]}>
+      <Loader {load} deps={[ui.project, ui.tick, app, line, kind, minSeverity]}>
         {#snippet children(d)}
           <div class="meta small muted">
             {d.shown} / {d.total} 件
@@ -74,7 +78,7 @@
                       <td class="mono small nowrap">{f.version ?? '—'} → <span class="fix">{f.fix ?? '—'}</span></td>
                       <td class="title">{f.title}</td>
                       <td class="num small">{f.epss != null ? (f.epss * 100).toFixed(1) + '%' : '—'}</td>
-                      <td class="small nowrap">{f.system}/{f.repo}</td>
+                      <td class="small nowrap">{f.system}/{f.repo}{#if f.line && f.line !== f.repo}<span class="muted"> · {f.line}</span>{/if}</td>
                     </tr>
                   {/each}
                 </tbody>

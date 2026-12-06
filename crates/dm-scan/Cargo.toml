@@ -10,5 +10,6 @@ publish.workspace = true
 [dependencies]
 dm-core.workspace = true
 dm-exec.workspace = true
+dm-git.workspace = true
 serde.workspace = true
 serde_json.workspace = true

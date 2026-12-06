@@ -5,7 +5,7 @@
   import Modal from '../components/Modal.svelte';
   import ProposeProgress from '../components/ProposeProgress.svelte';
   import Tabs from '../components/Tabs.svelte';
-  import { actor, shortDigest, stateLabel, stateTone, time } from '../lib/format.js';
+  import { actor, severityLabel, shortDigest, stateLabel, stateTone, time } from '../lib/format.js';
   import {
     ciLabel,
     ciTone,
@@ -35,11 +35,12 @@
   let adopting = $state(null);
 
   async function load() {
-    const [inv, check, diff, crs] = await Promise.all([
+    const [inv, check, diff, crs, scan] = await Promise.all([
       call('inventory.show', { system: app, line }),
       call('inventory.check', { system: app, line }).catch(() => null),
       call('inventory.diff', { system: app, line }).catch(() => null),
       call('change.list', { system: app, line }).catch(() => []),
+      call('finding.list', { system: app, line, limit: 500 }).catch(() => null),
     ]);
     const l = inv.lines[0];
     const repo = (inv.repos ?? []).find((r) => r.repo === l.repo);
@@ -48,7 +49,7 @@
     const changes = (diff?.changes ?? []).filter((c) => c.line === line || (c.line == null && c.repo === l.repo));
     // 取り込み済みの PR（進行中の ChangeRequest）
     const adopted = new Map(crs.filter((c) => c.adopted && !TERMINAL.includes(c.state)).map((c) => [c.adopted.id, c.change]));
-    return { inv, l, repo, findings, link, diff, changes, crs, adopted };
+    return { inv, l, repo, findings, link, diff, changes, crs, adopted, scan };
   }
 
   async function collect() {
@@ -122,6 +123,7 @@
           { id: 'artifacts', label: '成果物', count: l.artifacts?.length ?? 0 },
           { id: 'prs', label: 'PR', count: l.pull_requests?.length ?? 0 },
           { id: 'findings', label: '指摘', count: d.findings.length },
+          { id: 'scan', label: '依存の検出', count: d.scan?.findings?.length ?? 0 },
           { id: 'crs', label: '変更', count: d.crs.length },
           { id: 'changes', label: '前回からの変化', count: d.changes.length },
         ]}
@@ -342,6 +344,37 @@
               </table>
             {:else}
               <div class="empty">指摘はありません</div>
+            {/if}
+          </div>
+        </section>
+      {:else if tab === 'scan'}
+        <section class="card">
+          <header>
+            <h2>依存の検出（スキャン）</h2>
+            <span class="muted small">系列のブランチ {l.branch ?? ''} の依存の脆弱性・更新候補{#if d.scan?.scanned?.[0]?.scanned_at} · {time(d.scan.scanned[0].scanned_at)}{/if}</span>
+            <button class="small" onclick={() => go('findings', { system: app, line })}>Finding の画面で見る</button>
+          </header>
+          <div class="flush">
+            {#if !d.scan}
+              <div class="empty">読めませんでした</div>
+            {:else if d.scan.not_scanned?.length}
+              <div class="empty">まだスキャンしていません（スキャンの画面で、このシステムをスキャンします）</div>
+            {:else if d.scan.findings.length}
+              <table>
+                <thead><tr><th>深刻度</th><th>コンポーネント</th><th>現在 → 修正</th><th>内容</th></tr></thead>
+                <tbody>
+                  {#each d.scan.findings as f (f.id)}
+                    <tr>
+                      <td class="nowrap"><Badge tone="sev-{f.severity}">{severityLabel[f.severity] ?? f.severity}</Badge>{#if f.kev} <Badge tone="bad">KEV</Badge>{/if}</td>
+                      <td class="mono small">{f.component}</td>
+                      <td class="mono small nowrap">{f.version ?? '—'} → {f.fix ?? '—'}</td>
+                      <td class="small">{f.title}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <div class="empty">この系列のブランチには検出事項がありません（系列ごとのスキャンより前の結果なら、もう一度スキャンします）</div>
             {/if}
           </div>
         </section>

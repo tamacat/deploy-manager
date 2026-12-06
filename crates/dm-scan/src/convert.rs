@@ -16,6 +16,10 @@ pub struct Context<'a> {
     pub repo: &'a str,
     pub source: &'a str,
     pub detected_at: &'a str,
+    /// 系列（Finding に付ける）
+    pub line: Option<&'a str>,
+    /// ID に系列を含めるか（同じリポジトリに系列が 2 つ以上あるとき。1 つなら ID は今までどおり）
+    pub line_in_id: bool,
 }
 
 /// 変換結果。
@@ -102,7 +106,16 @@ pub fn convert(doc: &Value, ctx: &Context) -> Result<Converted, String> {
                 title: String,
                 c: ComponentRef,
                 extra: &str| Finding {
-        id: stable_id("F", &[ctx.project, ctx.app, ctx.repo, ctx.source, kind.as_str(), &component_key(&c), extra]),
+        id: {
+            let key = component_key(&c);
+            let mut parts = vec![ctx.project, ctx.app, ctx.repo, ctx.source, kind.as_str(), key.as_str(), extra];
+            if ctx.line_in_id
+                && let Some(l) = ctx.line
+            {
+                parts.push(l);
+            }
+            stable_id("F", &parts)
+        },
         kind,
         severity,
         priority: priority(kind, severity, kev, epss),
@@ -110,6 +123,7 @@ pub fn convert(doc: &Value, ctx: &Context) -> Result<Converted, String> {
         project: ctx.project.into(),
         app: ctx.app.into(),
         repo: ctx.repo.into(),
+        line: ctx.line.map(str::to_string),
         source: ctx.source.into(),
         component: c,
         vulnerability: None,
@@ -223,6 +237,8 @@ mod tests {
             repo: "web",
             source: "package-lock.json",
             detected_at: "2026-12-03T00:00:00Z",
+            line: None,
+            line_in_id: false,
         }
     }
 
