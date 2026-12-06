@@ -2,13 +2,31 @@
   import Badge from '../components/Badge.svelte';
   import Loader from '../components/Loader.svelte';
   import Modal from '../components/Modal.svelte';
+  import ProposeProgress from '../components/ProposeProgress.svelte';
   import { STATES, actor, stateLabel, stateTone, time } from '../lib/format.js';
   import { act, call, go, notice, ui } from '../lib/state.svelte.js';
 
   let app = $state(ui.filter?.system ?? '');
   let st = $state('');
   let proposing = $state(false);
-  let propose = $state({ app: '', title: '' });
+  let propose = $state({ app: '', line: '', title: '' });
+  let running = $state(false);
+  // 提案の対象: システムの系列（更新アダプタと JDK が決まっているものだけ選べる）
+  let lines = $state([]);
+  $effect(() => {
+    const sys = propose.app;
+    lines = [];
+    if (!proposing || !sys) return;
+    call('line.list', { system: sys })
+      .then((v) => {
+        if (propose.app !== sys) return;
+        lines = (Array.isArray(v) ? v : (v.lines ?? [])).filter((l) => l.system === undefined || l.system === sys);
+        const ok = lines.find((l) => l.updater && l.build_jdk);
+        if (!propose.line || !lines.some((l) => l.id === propose.line)) propose.line = ok?.id ?? '';
+      })
+      .catch(() => (lines = []));
+  });
+  const chosen = $derived(lines.find((l) => l.id === propose.line));
 
   const apps = call('system.list').catch(() => []);
 
@@ -21,8 +39,15 @@
 
   async function doPropose() {
     const input = { system: propose.app };
+    if (propose.line) input.line = propose.line;
     if (propose.title.trim()) input.title = propose.title.trim();
-    const v = await act('提案', 'change.propose', input, { inDialog: true });
+    running = true;
+    let v;
+    try {
+      v = await act('提案', 'change.propose', input, { inDialog: true });
+    } finally {
+      running = false;
+    }
     if (v?.created && v.change) go('change', { app: propose.app, change: v.change });
     else if (v?.message) notice('info', v.message, 0);
   }
@@ -44,7 +69,7 @@
         <button
           class="primary"
           onclick={() => {
-            propose = { app: app || list[0]?.id || '', title: '' };
+            propose = { app: app || list[0]?.id || '', line: '', title: '' };
             proposing = true;
           }}>提案を作る</button>
       {/await}
@@ -83,7 +108,7 @@
   </section>
 </div>
 
-<Modal bind:open={proposing} title="依存の更新を提案する" confirmLabel="提案する" canConfirm={!!propose.app} onconfirm={doPropose}>
+<Modal bind:open={proposing} title="依存の更新を提案する" confirmLabel="提案する" canConfirm={!!propose.app && (!lines.length || !!(chosen?.updater && chosen?.build_jdk))} onconfirm={doPropose}>
   <p class="muted small" style="margin:0">
     作業コピーを別の場所に clone して更新ツールを実行し、候補ごとにビルドとテストを行います。通った更新だけをコミットします。
     数分かかることがあります。元の作業コピーには書き込みません。
@@ -95,7 +120,28 @@
       </select>
     </label>
   {/await}
+  {#if lines.length}
+    <label class="field">系列（系列のブランチと JDK で提案します）
+      <select bind:value={propose.line}>
+        {#each lines as l (l.id)}
+          <option value={l.id} disabled={!(l.updater && l.build_jdk)}>
+            {l.id}（{l.repo}@{l.branch ?? '既定'}{l.updater ? ` · JDK ${l.build_jdk ?? 'なし'}` : ' · 更新アダプタなし'}）
+          </option>
+        {/each}
+      </select>
+    </label>
+    {#if !lines.some((l) => l.updater && l.build_jdk)}
+      <div class="small bad-text">提案できる系列がありません（更新アダプタと JDK のある系列が要ります）。構成の画面で設定してください</div>
+    {/if}
+  {/if}
   <label class="field">題名（省略可）
     <input bind:value={propose.title} placeholder="自動で付けます" />
   </label>
+  <ProposeProgress active={running} system={propose.app} line={propose.line} />
 </Modal>
+
+<style>
+  .bad-text {
+    color: var(--bad);
+  }
+</style>

@@ -130,6 +130,15 @@ impl Output {
 
 /// ツールを実行する。
 pub fn run(tool: &Tool, args: &[OsString], cwd: Option<&Path>) -> Result<Output> {
+    run_inner(tool, args, cwd, None)
+}
+
+/// [`run`] と同じ。標準出力を読みながら `log` にも書く（長く動くツールの進み具合を、別の操作から読めるようにする）。
+pub fn run_logged(tool: &Tool, args: &[OsString], cwd: Option<&Path>, log: &Path) -> Result<Output> {
+    run_inner(tool, args, cwd, Some(log))
+}
+
+fn run_inner(tool: &Tool, args: &[OsString], cwd: Option<&Path>, log: Option<&Path>) -> Result<Output> {
     let program = tool.resolve()?;
     let verified = tool.verify(&program)?;
 
@@ -151,9 +160,25 @@ pub fn run(tool: &Tool, args: &[OsString], cwd: Option<&Path>) -> Result<Output>
     let mut child = cmd.spawn().map_err(|e| Error::tool(format!("{} を起動できません: {e}", program.display())))?;
     let mut out_pipe = child.stdout.take().expect("piped stdout");
     let mut err_pipe = child.stderr.take().expect("piped stderr");
+    let mut log_file = match log {
+        Some(path) => Some(std::fs::File::create(path).map_err(|e| Error::io_at(path, e))?),
+        None => None,
+    };
     let out_reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = out_pipe.read_to_end(&mut buf);
+        let mut chunk = [0u8; 8192];
+        loop {
+            match out_pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(f) = log_file.as_mut() {
+                        let _ = std::io::Write::write_all(f, &chunk[..n]);
+                        let _ = std::io::Write::flush(f);
+                    }
+                }
+            }
+        }
         buf
     });
     let err_reader = std::thread::spawn(move || {

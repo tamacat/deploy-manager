@@ -8,6 +8,14 @@
   let { project } = $props();
   // スキャン中の対象（'' は全システム、null はしていない）
   let scanning = $state(null);
+  let started = $state(0);
+  let now = $state(0);
+  $effect(() => {
+    if (scanning === null) return;
+    const t = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(t);
+  });
+  const elapsed = $derived(Math.max(0, Math.round((now - started) / 1000)));
 
   async function load() {
     const [summary, apps, changes, validation, ledger] = await Promise.all([
@@ -23,6 +31,7 @@
 
   async function scan(system = '') {
     scanning = system;
+    started = now = Date.now();
     try {
       await act(system ? `${system} のスキャン` : 'スキャン', 'scan.run', system ? { system } : {});
     } catch {
@@ -45,6 +54,12 @@
       {scanning === '' ? 'スキャン中…' : 'すべてスキャン'}
     </button>
   </header>
+  {#if scanning !== null}
+    <div class="card"><div class="body small">
+      <b>スキャン中（{scanning || 'すべてのシステム'}）</b> · 経過 {elapsed < 60 ? `${elapsed} 秒` : `${Math.floor(elapsed / 60)} 分 ${elapsed % 60} 秒`}
+      <div class="muted">リポジトリを取得し、software-update-checker で依存と脆弱性を調べています。リポジトリの数と大きさによって数分かかります。終わると下の数が変わります。</div>
+    </div></div>
+  {/if}
 
   <Loader {load} deps={[ui.project, ui.tick]}>
     {#snippet children(d)}

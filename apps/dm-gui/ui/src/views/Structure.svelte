@@ -19,7 +19,12 @@
   import { run } from '../lib/api.js';
   import { act, call, go, ui } from '../lib/state.svelte.js';
 
-  let tab = $state('overview');
+  // 他の画面から「構成の画面を開く」（{ system }）で来たら、システムのタブのそのシステムを開く
+  const focus = ui.filter?.system ?? '';
+  let tab = $state(focus ? 'systems' : 'overview');
+  function scrollToFocus(node, id) {
+    if (id === focus) setTimeout(() => node.scrollIntoView({ block: 'start' }), 0);
+  }
 
   const load = () => call('project.structure');
 
@@ -393,7 +398,7 @@
           <button type="button" class="primary" onclick={() => newSystem(d)}>＋ システムを追加</button>
         </div>
         {#each d.systems as a (a.id)}
-          <section class="card">
+          <section class="card" class:focus={a.id === focus} use:scrollToFocus={a.id}>
             <header>
               <div class="row wrap">
                 <h2>{a.name ?? a.id}</h2>
@@ -926,5 +931,8 @@
   }
   .bad-text {
     color: var(--bad);
+  }
+  .card.focus {
+    border-color: var(--accent, var(--border-strong));
   }
 </style>

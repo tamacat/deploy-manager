@@ -96,6 +96,14 @@
     publishOpen = true;
   }
 
+  // 更新ツールの検証の結果（入らなかったもの）
+  const outcomeText = {
+    INCOMPATIBLE: 'ビルドかテストが通りませんでした（または、新しい Java 向けのクラスを読み込めませんでした）。手で直すか、範囲を狭めて提案し直します',
+    INFRA_FAILURE: '依存の取得などの環境の失敗です。もう一度提案すると通ることがあります',
+  };
+  // 古い記録は改行が ` \n `（バックスラッシュと n）のまま残っている
+  const diag = (t) => t.replaceAll(' \\n ', '\n').replaceAll('\\n', '\n');
+
   const modeLabel = { branch: 'ブランチへ push', mirror: 'ミラー', tag: 'タグを push', 'pull-request': 'PR を作成' };
 
   const active = (s) => !['verified', 'closed', 'rejected'].includes(s);
@@ -143,7 +151,8 @@
               {busy === 'change.review' ? 'PR を作成中…' : 'レビュー用 PR を作る'}
             </button>
           {/if}
-          {#if ['validated', 'approved', 'published'].includes(cr.state)}
+          <!-- 環境の無いシステムは、承認 1 件で取り込める。承認済みの後は承認のボタンを出さない -->
+          {#if ['validated', 'approved', 'published'].includes(cr.state) && (cr.gates.length || cr.state === 'validated')}
             <button
               class="primary"
               disabled={!!busy}
@@ -286,6 +295,21 @@
                     <td class="small">{u.fixes?.length ? `${u.fixes.length} 件` : '—'}</td>
                     <td class="mono small">{short(u.commit)}</td>
                   </tr>
+                  {#if !u.commit}
+                    <tr class="reason">
+                      <td colspan="6">
+                        <details>
+                          <summary class="small">入らなかった理由: {outcomeText[u.validation] ?? u.validation ?? '不明'}</summary>
+                          {#if u.diagnostic}
+                            <div class="small muted">更新ツールが残した、ビルド（mvn clean verify）の出力の最後の部分です（最大 40 行）。全体のログは残っていません。</div>
+                            <pre class="diag selectable">{diag(u.diagnostic)}</pre>
+                          {:else}
+                            <div class="small muted">更新ツールは理由を残していません。</div>
+                          {/if}
+                        </details>
+                      </td>
+                    </tr>
+                  {/if}
                 {/each}
               </tbody>
             </table>
@@ -691,5 +715,20 @@
     .diff-layout {
       grid-template-columns: 1fr;
     }
+  }
+  tr.reason td {
+    padding-top: 0;
+    border-top: none;
+  }
+  pre.diag {
+    max-height: 320px;
+    overflow: auto;
+    margin: 4px 0 0;
+    padding: 8px;
+    font-size: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: var(--bg-subtle, rgba(127, 127, 127, 0.08));
+    border-radius: 4px;
   }
 </style>

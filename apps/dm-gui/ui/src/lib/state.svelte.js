@@ -39,7 +39,7 @@ export function go(view, arg = null) {
   ui.view = view;
   ui.change = view === 'change' ? arg : null;
   ui.line = view === 'line' ? arg : null;
-  ui.filter = view === 'findings' || view === 'changes' ? arg : null;
+  ui.filter = view === 'findings' || view === 'changes' || view === 'structure' ? arg : null;
 }
 
 export function refresh() {

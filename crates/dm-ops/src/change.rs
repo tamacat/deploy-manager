@@ -53,6 +53,14 @@ pub fn all() -> Vec<Op> {
             handler: change_propose,
         },
         Op {
+            name: "change.progress",
+            summary: "作成中の提案の進み具合（作業コピーの用意、更新ツールが確かめた候補）を読む",
+            access: Access::Read,
+            ai: true,
+            input: || object(vec![schema::project()]),
+            handler: change_progress,
+        },
+        Op {
             name: "change.adopt",
             summary: "既存の PR（dependabot・自動更新ツールなど）を ChangeRequest として取り込む（PR の head を手元に取得するだけで、リモートには書き込まない）",
             access: Access::LocalWrite,
@@ -465,6 +473,49 @@ fn is_security(kind: FindingKind) -> bool {
 
 // ---------------------------------------------------------------- propose
 
+/// 作成中の提案の目印（提案の作業場所の直下）
+const PROPOSE_MARKER: &str = "propose.json";
+/// これより古い目印は、止まった提案の残りとして見せない
+const PROGRESS_STALE_SECS: u64 = 2 * 3600;
+
+fn change_progress(ctx: &Context, input: &Value) -> Result<Value> {
+    let p = load(ctx, input)?;
+    let dir = ctx.ws.project_state_dir(p.id()).join("work");
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(&dir) else { return Ok(Value::Array(out)) };
+    for e in entries.flatten() {
+        let root = e.path();
+        let Ok(text) = fs::read_to_string(root.join(PROPOSE_MARKER)) else { continue };
+        let Ok(marker) = serde_json::from_str::<Value>(&text) else { continue };
+        let (Some(id), Some(system)) = (marker["change"].as_str(), marker["system"].as_str()) else { continue };
+        // 提案ができていれば、作成中ではない
+        if p.app(system).is_ok_and(|a| a.dir.join("changes").join(format!("{id}.json")).is_file()) {
+            continue;
+        }
+        let log = root.join("updater").join(dm_update::PROGRESS_LOG);
+        let newest = [root.join(PROPOSE_MARKER), log.clone()]
+            .iter()
+            .filter_map(|f| fs::metadata(f).and_then(|m| m.modified()).ok())
+            .max();
+        if newest.and_then(|t| t.elapsed().ok()).is_none_or(|d| d.as_secs() > PROGRESS_STALE_SECS) {
+            continue;
+        }
+        let mut v = marker.clone();
+        match fs::read_to_string(&log) {
+            Ok(text) => {
+                let pr = dm_update::parse_progress(&text);
+                v["stage"] = "validate".into();
+                v["candidates"] = json!(pr.candidates);
+                v["done"] = to_value(&pr.done);
+                v["last_line"] = json!(pr.last_line);
+            }
+            Err(_) => v["stage"] = "prepare".into(),
+        }
+        out.push(v);
+    }
+    Ok(Value::Array(out))
+}
+
 fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let app = p.app(req(input, "system")?)?;
@@ -493,6 +544,17 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
             checkout.path.display()
         )));
     }
+    // ツールが管理する clone は、提案の前にリモートから取得する（前回の収集・スキャンの時点の古いブランチから提案しない）
+    if checkout.managed && !repo.remotes.is_empty() {
+        crate::ops::remote_specs(&p, repo)
+            .and_then(|specs| dm_git::sync_managed(&tool, &checkout.path, &specs, repo.branch.as_deref()))
+            .map_err(|e| {
+                Error::tool(format!(
+                    "リポジトリ {} をリモートから取得できません（古いブランチから提案しないため止めます）: {}",
+                    repo.id, e.message
+                ))
+            })?;
+    }
 
     // 提案の対象（直近のスキャン結果のうち、このリポジトリのセキュリティ上の検出事項）
     let findings = security_findings(ctx, &p, app, &repo.id)?;
@@ -502,6 +564,13 @@ fn change_propose(ctx: &Context, input: &Value) -> Result<Value> {
     let root = work_root(ctx, &p, &id);
     let workdir = root.join(&repo.id);
     let base = base_rev(&tool, &checkout, repo, target.branch.as_deref());
+    // 進み具合の目印（change.progress が読む。提案ができるか、失敗して作業場所を消すまで残る）
+    fs::create_dir_all(&root).map_err(|e| Error::io_at(&root, e))?;
+    let marker = json!({
+        "change": id, "system": app.id, "repo": repo.id, "line": target.line.map(|l| l.id.clone()),
+        "branch": target.branch, "started_at": dm_core::time::now_utc(), "actor": ctx.actor,
+    });
+    fs::write(root.join(PROPOSE_MARKER), marker.to_string()).map_err(|e| Error::io_at(&root, e))?;
     let run = || -> Result<(String, dm_update::Outcome)> {
         let base_commit = dm_git::prepare_workdir(&tool, &checkout.path, &workdir, &base, &branch)?;
         let outcome = dm_update::run_maven(&ctx.ws, &workdir, &branch, &target.settings, &root.join("updater"))?;
@@ -2037,7 +2106,17 @@ fn change_verify(ctx: &Context, input: &Value) -> Result<Value> {
             let tg = target_of(&p, app, &rec.repo, Some(&rec.remote))?;
             let (git, config) = git_for(ctx, &p, &tg.forge);
             let remote_commit = dm_git::ls_remote_with(&git, &tg.url, &rec.git_ref, &config)?;
-            ok &= remote_commit.as_deref() == Some(rec.commit.as_str());
+            let mut same = remote_commit.as_deref() == Some(rec.commit.as_str());
+            // 系列のブランチへの取り込み（環境の無い反映）は、後から積まれたコミットがあっても、取り込んだコミットを含んでいればよい
+            if !same
+                && rec.env.is_empty()
+                && let Some(rc) = remote_commit.as_deref()
+                && dm_git::fetch_ref_with(&git, Path::new(&cr.workdir), &tg.url, &rec.git_ref, &config).is_ok()
+            {
+                same = dm_git::is_ancestor(&git, Path::new(&cr.workdir), &rec.commit, rc).unwrap_or(false);
+                result["contains"] = json!(same);
+            }
+            ok &= same;
             result["ref"] = json!(rec.git_ref);
             result["expected"] = json!(rec.commit);
             result["remote"] = json!(remote_commit);

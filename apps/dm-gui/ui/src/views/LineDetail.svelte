@@ -3,6 +3,7 @@
   import Badge from '../components/Badge.svelte';
   import Loader from '../components/Loader.svelte';
   import Modal from '../components/Modal.svelte';
+  import ProposeProgress from '../components/ProposeProgress.svelte';
   import Tabs from '../components/Tabs.svelte';
   import { actor, shortDigest, stateLabel, stateTone, time } from '../lib/format.js';
   import {
@@ -68,8 +69,14 @@
     if (v?.message && !v.created) notice('info', v.message, 0);
   }
 
+  let running = $state(false);
   async function doPropose() {
-    opened(await act(`${app}/${line} の更新の提案`, 'change.propose', { system: app, line }, { inDialog: true }));
+    running = true;
+    try {
+      opened(await act(`${app}/${line} の更新の提案`, 'change.propose', { system: app, line }, { inDialog: true }));
+    } finally {
+      running = false;
+    }
   }
 
   async function adopt(pr) {
@@ -413,9 +420,10 @@
       <div class="small bad-text">更新アダプタがありません。構成の画面で、ソース {cfg.repo} の「更新アダプタ」を Maven にしてください</div>
     {:else if !cfg.build_jdk}
       <div class="small bad-text">ビルドに使う JDK が決まっていません。構成の画面で系列 {line} を編集し、「ビルドに使う JDK」にメジャー版（例: 21）を入れてください</div>
-      <div><button class="small" onclick={() => ((proposing = false), go('structure'))}>構成の画面を開く</button></div>
+      <div><button class="small" onclick={() => ((proposing = false), go('structure', { system: app }))}>構成の画面を開く</button></div>
     {/if}
   {/if}
+  <ProposeProgress active={running} system={app} {line} />
 </Modal>
 
 <style>

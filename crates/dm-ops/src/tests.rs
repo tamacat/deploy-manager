@@ -1771,8 +1771,18 @@ fn merge_without_envs() {
     let merged = run(&c, "change.merge", input.clone());
     assert_eq!(merged["state"], "published", "{merged}");
     assert_eq!(git(&bare, &["rev-parse", "refs/heads/main"]), head, "bare の main が提案のコミットになる");
+    // 確かめる前に、別の人がその上にコミットを積んでも、取り込んだコミットを含んでいれば確認できる
+    let other = dir.join("other");
+    git(&dir, &["clone", "-q", bare.to_str().unwrap(), "other"]);
+    ident(&other);
+    std::fs::write(other.join("README"), "x").unwrap();
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "-q", "-m", "later"]);
+    git(&other, &["push", "-q", "origin", "main"]);
+    let tip = git(&other, &["rev-parse", "HEAD"]);
     let v = run(&c, "change.verify", input.clone());
     assert_eq!(v["state"], "verified", "{v}");
+    assert_eq!(v["results"][0]["contains"], true, "{v}");
     let show = run(&c, "change.show", input.clone());
     assert!(show["history"].to_string().contains("系列のブランチ main へ取り込み"), "{show}");
     let ledger = run(&c, "ledger.verify", json!({ "project": "solo", "system": "app" }));
@@ -1793,6 +1803,36 @@ fn merge_without_envs() {
     let dry = run(&c, "change.merge", d2);
     assert!(dry["blockers"].to_string().contains("提案の後に進んでいます"), "{dry}");
     assert!(execute(&c, "change.merge", &input2).is_err());
-    assert_eq!(git(&bare, &["rev-parse", "refs/heads/main"]), head, "bare は変わらない");
+    assert_eq!(git(&bare, &["rev-parse", "refs/heads/main"]), tip, "bare は変わらない");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 作成中の提案の進み具合（作業場所の目印と、更新ツールの標準出力の写しを読む）。
+#[test]
+fn propose_progress() {
+    let c = ctx("progress", Channel::Cli);
+    let input = json!({ "project": "billing" });
+    assert_eq!(run(&c, "change.progress", input.clone()), json!([]));
+    let root = c.ws.project_state_dir("billing").join("work").join("CR-20261206-prog01");
+    std::fs::create_dir_all(root.join("updater")).unwrap();
+    std::fs::write(
+        root.join("propose.json"),
+        json!({ "change": "CR-20261206-prog01", "system": "web-api", "repo": "api", "started_at": "2026-12-06T00:00:00Z" })
+            .to_string(),
+    )
+    .unwrap();
+    let v = run(&c, "change.progress", input.clone());
+    assert_eq!(v[0]["stage"], "prepare", "{v}");
+    std::fs::write(
+        root.join("updater/progress.log"),
+        "DETECTION target=\"a:b\" outcome=CANDIDATE_FOUND current=1 candidate=2\n\
+         DETECTION target=\"c:d\" outcome=CANDIDATE_FOUND current=1 candidate=3\n\
+         RESULT target=\"a:b\" current=1 candidate=2 validation=INCOMPATIBLE validationDiagnostic=\"BUILD FAILURE \\n [ERROR] x\"\n",
+    )
+    .unwrap();
+    let v = run(&c, "change.progress", input.clone());
+    assert_eq!(v[0]["stage"], "validate", "{v}");
+    assert_eq!(v[0]["candidates"], json!(["a:b", "c:d"]));
+    assert_eq!(v[0]["done"][0]["diagnostic"], "BUILD FAILURE\n[ERROR] x");
+    std::fs::remove_dir_all(&c.ws.state_dir).ok();
 }

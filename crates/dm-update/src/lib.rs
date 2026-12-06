@@ -102,6 +102,32 @@ fn list(s: Option<&String>) -> Vec<String> {
     s.map(|v| v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default()
 }
 
+/// アダプタの標準出力の写し（提案の作業場所の `updater/` の中）。
+pub const PROGRESS_LOG: &str = "progress.log";
+
+/// 値の中の改行（ツールは ` \n ` に置き換えて 1 行にする）を戻す。
+fn unescape(v: &str) -> String {
+    v.replace(" \\n ", "\n").replace("\\n", "\n")
+}
+
+/// 進み具合: 見つけた候補の数と、確かめ終えた候補（レポートの途中まで）。
+#[derive(Serialize, Debug, Clone, Default)]
+pub struct Progress {
+    pub candidates: Vec<String>,
+    pub done: Vec<UpdateEntry>,
+    /// 最後の行（いま何をしているか）
+    pub last_line: Option<String>,
+}
+
+pub fn parse_progress(text: &str) -> Progress {
+    let (detections, done, _) = parse_report(text);
+    Progress {
+        candidates: detections.iter().filter(|d| d.candidate.is_some()).map(|d| d.target.clone()).collect(),
+        done,
+        last_line: text.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(|l| l.chars().take(300).collect()),
+    }
+}
+
 /// レポートを読む。
 pub fn parse_report(report: &str) -> (Vec<Detection>, Vec<UpdateEntry>, Option<String>) {
     let mut detections = Vec::new();
@@ -128,7 +154,7 @@ pub fn parse_report(report: &str) -> (Vec<Detection>, Vec<UpdateEntry>, Option<S
                     }
                     _ => None,
                 };
-                let diagnostic = f.get("validationDiagnostic").or(f.get("applyDiagnostic")).cloned();
+                let diagnostic = f.get("validationDiagnostic").or(f.get("applyDiagnostic")).map(|v| unescape(v));
                 updates.push(UpdateEntry {
                     target,
                     current: f.get("current").cloned().unwrap_or_default(),
@@ -261,7 +287,8 @@ pub fn run_maven(
     let (tool_props, jdk_props) = write_config(tmp, branch, jdk, &home, settings)?;
     let args: Vec<OsString> =
         vec!["-jar".into(), jar_path.clone().into(), workdir.into(), tool_props.into(), jdk_props.into()];
-    let out = dm_exec::run(&java, &args, Some(tmp))?;
+    // 標準出力は進み具合として tmp/progress.log にも書く（change.progress が読む）
+    let out = dm_exec::run_logged(&java, &args, Some(tmp), &tmp.join(PROGRESS_LOG))?;
 
     // レポートファイル（最新）を読む。無ければ標準出力から
     let reports = tmp.join("reports");
@@ -315,7 +342,13 @@ RESULT target="org.postgresql:postgresql" current=42.2.18 candidate=42.2.29 clas
         assert_eq!(u[0].fixes.len(), 2);
         assert_eq!(u[1].validation, "INCOMPATIBLE");
         assert_eq!(u[1].commit, None);
-        assert!(u[1].diagnostic.as_deref().unwrap().contains("BUILD FAILURE"));
+        assert_eq!(u[1].diagnostic.as_deref(), Some("BUILD FAILURE\n[ERROR] x"), "改行を戻す");
+        // 進み具合: 候補 2 件のうち 1 件を確かめ終えたところ
+        let half: String = REPORT.lines().take(5).map(|l| format!("{l}\n")).collect();
+        let p = parse_progress(&half);
+        assert_eq!(p.candidates.len(), 2);
+        assert_eq!(p.done.len(), 1);
+        assert!(p.last_line.unwrap().starts_with("RESULT"));
         assert!(env.is_none());
         let (_, _, env) = parse_report("ENVIRONMENT_FAILURE type=DIRTY_WORKING_TREE message=\"dirty\"\n");
         assert_eq!(env.as_deref(), Some("DIRTY_WORKING_TREE: dirty"));
