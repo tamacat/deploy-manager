@@ -158,6 +158,7 @@ dm -p tamacat change list --system libs --line dao-1.x
 画面のスキャンは、すべてのシステムをまとめても、システムのカードから 1 つずつでも行えます。
 Finding には依存の範囲（`scope`）が付き、成果物に入らない依存（test・provided・dev など）は優先度が後ろになります（深刻度は変えません）。`finding list --shipped-only` と画面の「成果物に入る依存だけ」（既定）で除けます。範囲を出すには software-update-checker-cli が `component.scope` を JSON に出す版である必要があります。
 成果物に入らない道具の lock ファイル（上流のソースにある開発用の package-lock.json など）は、ソースの `scan_exclude`（画面ではソースのダイアログの「スキャンから外すパス」）でスキャンから外せます。
+脆弱性が影響しないと判断したら、VEX として記録します（`vex add --line <系列> --component <purl>`、画面では Finding の詳細の「判断を記録する」）。系列や部品を指定すると、その範囲だけに効きます。影響なし・修正済みとしたものは、`finding list --hide-vex-resolved` と画面の「VEX で対応不要としたものを隠す」（既定）で除け、更新の提案の対象から外れます。
 `change adopt` は GitHub の開いている PR の head を手元に取得し、PR の宛先のブランチの系列の ChangeRequest にします（GitHub には書き込みません）。dependabot・Snyk の題名から更新の内容を読みます。取り込んだ後は、ほかの提案と同じく検証・承認・反映に進めます。
 
 上流の新しい版は、`upstream` に上流の git リポジトリを書くと、収集のときにタグから調べます（検査の `upstream_outdated`）。

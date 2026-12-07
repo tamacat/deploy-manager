@@ -186,7 +186,8 @@ fn scan(ctx: &Context, app: &App, im: &ImageDef, archive: &Path, built: &mut Ima
     }
     let report: serde_json::Value = serde_json::from_str(&out.stdout)
         .map_err(|e| Error::tool(dm_core::tr!("trivy の出力を読めません: {e}", "Cannot read the trivy output: {e}")))?;
-    let ignored = dm_scan::vex_ignored(app)?;
+    // イメージはどの系列のものか決まらないので、システム全体の判断だけを使う
+    let ignored = dm_scan::vex::Vex::load(app)?.system_wide_resolved();
     let threshold = match im.fail_on.as_deref() {
         Some("none") => None,
         Some(s) => Some(Severity::parse(s).ok_or_else(|| {

@@ -219,7 +219,7 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "vex.add",
-            summary: dm_core::text!("VEX（脆弱性の影響有無の判断）を記録する（systems/<system>/vex/openvex.json）", "Record a VEX statement (whether a vulnerability affects the system) (systems/<system>/vex/openvex.json)").get(),
+            summary: dm_core::text!("VEX（脆弱性の影響有無の判断）を記録する（systems/<system>/vex/openvex.json）。系列・部品を指定すると、その範囲だけに効く", "Record a VEX statement (whether a vulnerability affects the system) (systems/<system>/vex/openvex.json). With a line or component, it applies only there").get(),
             access: Access::LocalWrite,
             ai: false,
             input: || {
@@ -227,6 +227,16 @@ pub fn all() -> Vec<Op> {
                     schema::project(),
                     string("system", dm_core::text!("システム ID", "System ID").get(), true),
                     string("vulnerability", dm_core::text!("脆弱性 ID（CVE / GHSA など）", "Vulnerability ID (CVE / GHSA, etc.)").get(), true),
+                    string("line", dm_core::text!("系列 ID（省略時はシステム全体）", "Line ID (defaults to the whole system)").get(), false),
+                    string(
+                        "component",
+                        dm_core::text!(
+                            "部品（purl。版は無視する。省略時は部品を問わない）",
+                            "Component (purl; the version is ignored; defaults to any component)"
+                        )
+                        .get(),
+                        false,
+                    ),
                     enumeration("status", dm_core::text!("状態", "Status").get(), &["not_affected", "affected", "fixed", "under_investigation"], true),
                     enumeration(
                         "justification",
@@ -467,12 +477,14 @@ fn base_rev(
 
 /// 直近のスキャン結果のうち、このリポジトリのセキュリティ上の検出事項（提案・取り込みの対象）。
 /// `line` があれば、その系列のスキャンの検出事項だけ（系列の無い古いスキャン結果はリポジトリで絞る）。
+/// VEX で対応不要（not_affected・fixed）としたものは除く。
 fn security_findings(ctx: &Context, p: &Project, app: &App, repo: &str, line: Option<&str>) -> Result<Vec<FindingRef>> {
+    let vex = dm_scan::vex::Vex::load(app)?;
     Ok(dm_scan::load_app_scan(&ctx.ws, p.id(), &app.id)?
         .map(|s| s.findings)
         .unwrap_or_default()
         .into_iter()
-        .filter(|f| f.repo == repo && is_security(f.kind))
+        .filter(|f| f.repo == repo && is_security(f.kind) && !vex.resolves(f))
         .filter(|f| line.is_none() || f.line.is_none() || f.line.as_deref() == line)
         .map(|f| FindingRef {
             id: f.id.clone(),
@@ -1063,8 +1075,10 @@ fn change_validate(ctx: &Context, input: &Value) -> Result<Value> {
         cr.findings.iter().filter(|f| !after.contains(f.id.as_str())).map(|f| f.id.clone()).collect();
     let remaining: Vec<String> =
         cr.findings.iter().filter(|f| after.contains(f.id.as_str())).map(|f| f.id.clone()).collect();
+    // VEX で対応不要としたものは、新しく出ても問題にしない
+    let vex = dm_scan::vex::Vex::load(app)?;
     let introduced: Vec<&dm_core::finding::Finding> =
-        scan.findings.iter().filter(|f| is_security(f.kind) && !before.contains(&f.id)).collect();
+        scan.findings.iter().filter(|f| is_security(f.kind) && !before.contains(&f.id) && !vex.resolves(f)).collect();
 
     let mut notes = Vec::new();
     let mut failed = false;
@@ -2629,6 +2643,22 @@ fn vex_add(ctx: &Context, input: &Value) -> Result<Value> {
     }
     let status = req(input, "status")?;
     let justification = opt(input, "justification");
+    let line = opt(input, "line");
+    if let Some(l) = line
+        && !app.lines.iter().any(|x| x.id == l)
+    {
+        return Err(Error::not_found(dm_core::tr!(
+            "システム {} に系列 {l} はありません",
+            "System {} has no line {l}",
+            app.id
+        )));
+    }
+    let component = opt(input, "component").map(dm_scan::vex::normalize_component);
+    if let Some(c) = &component
+        && (c.is_empty() || c.chars().any(|ch| ch.is_whitespace() || ch.is_control()))
+    {
+        return Err(Error::invalid(dm_core::tr!("部品 {c:?} は使えません", "Component {c:?} cannot be used")));
+    }
     if status == "not_affected" && justification.is_none() && opt(input, "statement").is_none() {
         return Err(Error::invalid(
             dm_core::text!(
@@ -2662,6 +2692,14 @@ fn vex_add(ctx: &Context, input: &Value) -> Result<Value> {
     }
     if let Some(s) = opt(input, "statement") {
         st["impact_statement"] = s.into();
+    }
+    // 効く範囲（OpenVEX の products）。系列も部品も無ければシステム全体
+    if line.is_some() || component.is_some() {
+        let mut product = json!({ "@id": dm_scan::vex::product_id(p.id(), &app.id, line) });
+        if let Some(c) = &component {
+            product["subcomponents"] = json!([{ "@id": c }]);
+        }
+        st["products"] = json!([product]);
     }
     let statements = doc.get_mut("statements").and_then(Value::as_array_mut).ok_or_else(|| {
         Error::invalid(dm_core::tr!("{}: statements がありません", "{}: no statements", path.display()))

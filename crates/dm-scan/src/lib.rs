@@ -5,6 +5,7 @@
 
 pub mod convert;
 pub mod trivy;
+pub mod vex;
 
 use dm_core::finding::Finding;
 use dm_core::model::{LineDef, RepoDef};
@@ -96,8 +97,6 @@ pub struct AppScan {
     pub scanned_at: String,
     pub tool: Option<String>,
     pub tool_verified: bool,
-    /// VEX で影響なし・修正済みとした脆弱性 ID（CLI の `--ignore` に渡したもの）
-    pub ignored: Vec<String>,
     pub repos: Vec<RepoScan>,
     pub findings: Vec<Finding>,
 }
@@ -127,42 +126,6 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
     }
 }
 
-/// システムの VEX（`systems/<system>/vex/*.json`、OpenVEX）から、影響なし・修正済みの脆弱性 ID を集める。
-pub fn vex_ignored(app: &App) -> Result<Vec<String>> {
-    let dir = app.dir.join("vex");
-    let mut out = BTreeSet::new();
-    if !dir.is_dir() {
-        return Ok(Vec::new());
-    }
-    for entry in fs::read_dir(&dir).map_err(|e| Error::io_at(&dir, e))?.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let text = fs::read_to_string(&path).map_err(|e| Error::io_at(&path, e))?;
-        let doc: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| Error::invalid(format!("{}: {e}", path.display())))?;
-        for st in doc.get("statements").and_then(|s| s.as_array()).into_iter().flatten() {
-            let status = st.get("status").and_then(|s| s.as_str()).unwrap_or("");
-            if !matches!(status, "not_affected" | "fixed") {
-                continue;
-            }
-            let Some(v) = st.get("vulnerability") else { continue };
-            for key in ["name", "@id"] {
-                if let Some(id) = v.get(key).and_then(|x| x.as_str()) {
-                    out.insert(id.to_string());
-                }
-            }
-            for alias in v.get("aliases").and_then(|a| a.as_array()).into_iter().flatten() {
-                if let Some(a) = alias.as_str() {
-                    out.insert(a.to_string());
-                }
-            }
-        }
-    }
-    Ok(out.into_iter().collect())
-}
-
 pub fn scan_path(ws: &Workspace, project: &str, app: &str) -> PathBuf {
     ws.project_state_dir(project).join("scan").join(format!("{app}.json"))
 }
@@ -176,7 +139,6 @@ struct Scanner<'a> {
     ws: &'a Workspace,
     tool: Tool,
     cache: PathBuf,
-    ignored: Vec<String>,
     project: &'a str,
     app: &'a str,
     scanned_at: String,
@@ -202,7 +164,6 @@ impl<'a> Scanner<'a> {
                 ws,
                 tool,
                 cache: state.join("http-cache.json"),
-                ignored: vex_ignored(app)?,
                 project: project.id(),
                 app: &app.id,
                 scanned_at: dm_core::time::now_utc(),
@@ -268,7 +229,7 @@ impl<'a> Scanner<'a> {
                 out.scan.inputs.push(is);
                 continue;
             }
-            let mut args: Vec<OsString> = vec![
+            let args: Vec<OsString> = vec![
                 source.clone().into(),
                 "--format".into(),
                 "json".into(),
@@ -278,10 +239,6 @@ impl<'a> Scanner<'a> {
                 "--lang".into(),
                 self.ws.lang().into(),
             ];
-            if !self.ignored.is_empty() {
-                args.push("--ignore".into());
-                args.push(self.ignored.join(",").into());
-            }
             match dm_exec::run(&self.tool, &args, Some(dir)) {
                 Err(e) => is.error = Some(e.message),
                 Ok(o) if !o.success() => {
@@ -337,7 +294,6 @@ pub fn scan_app(ws: &Workspace, project: &Project, app: &App) -> Result<AppScan>
         scanned_at: scanner.scanned_at.clone(),
         tool: None,
         tool_verified: verified,
-        ignored: scanner.ignored.clone(),
         repos: Vec::new(),
         findings: Vec::new(),
     };

@@ -21,6 +21,24 @@ export const scopeLabel = tmap({
   system: 'system',
 });
 
+// VEX（脆弱性の影響有無の判断）の状態と、影響なしの根拠（OpenVEX）
+export const vexLabel = tmap({
+  not_affected: '影響なし',
+  fixed: '修正済み',
+  affected: '影響あり',
+  under_investigation: '調査中',
+});
+
+export const vexTone = { not_affected: 'ok', fixed: 'ok', affected: 'bad', under_investigation: 'warn' };
+
+export const justificationLabel = tmap({
+  component_not_present: '部品が入っていない',
+  vulnerable_code_not_present: '脆弱なコードが入っていない',
+  vulnerable_code_not_in_execute_path: '脆弱なコードが実行されない',
+  vulnerable_code_cannot_be_controlled_by_adversary: '攻撃者が条件を作れない',
+  inline_mitigations_already_exist: '緩和策がある',
+});
+
 export const kindLabel = tmap({
   malicious: '悪意あるパッケージ',
   vulnerability: '脆弱性',

@@ -6,7 +6,7 @@
   import ProposeProgress from '../components/ProposeProgress.svelte';
   import Tabs from '../components/Tabs.svelte';
   import { t, tmap } from '../lib/i18n.js';
-  import { actor, scopeLabel, severityLabel, shortDigest, stateLabel, stateTone, time } from '../lib/format.js';
+  import { actor, scopeLabel, severityLabel, shortDigest, stateLabel, stateTone, time, vexLabel, vexTone } from '../lib/format.js';
   import {
     ciLabel,
     ciTone,
@@ -435,7 +435,7 @@
                 <tbody>
                   {#each d.scan.findings as f (f.id)}
                     <tr>
-                      <td class="nowrap"><Badge tone="sev-{f.severity}">{severityLabel[f.severity] ?? f.severity}</Badge>{#if f.kev} <Badge tone="bad">KEV</Badge>{/if}</td>
+                      <td class="nowrap"><Badge tone="sev-{f.severity}">{severityLabel[f.severity] ?? f.severity}</Badge>{#if f.kev} <Badge tone="bad">KEV</Badge>{/if}{#if f.vex} <Badge tone={vexTone[f.vex.status] ?? 'muted'}>VEX: {vexLabel[f.vex.status] ?? f.vex.status}</Badge>{/if}</td>
                       <td class="mono small">{f.component}{#if scopeLabel[f.scope]} <Badge tone="muted">{scopeLabel[f.scope]}</Badge>{/if}{#if f.optional} <Badge tone="muted">optional</Badge>{/if}</td>
                       <td class="mono small nowrap">{f.version ?? '—'} → {f.fix ?? '—'}</td>
                       <td class="small">{f.title}</td>

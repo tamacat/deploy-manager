@@ -765,12 +765,9 @@ pub fn render(op: &str, v: &Value) -> String {
                 if !kinds.is_empty() {
                     let _ = writeln!(out, "{}", dm_core::tr!("  種類: {}", "  Kinds: {}", kinds.join(" / ")));
                 }
-                if let Some(ign) = a["ignored_by_vex"].as_array().filter(|x| !x.is_empty()) {
-                    let _ = writeln!(
-                        out,
-                        "{}",
-                        dm_core::tr!("  VEX で除外: {}", "  Excluded by VEX: {}", s(&Value::Array(ign.clone())))
-                    );
+                if let Some(n) = a["resolved_by_vex"].as_u64().filter(|n| *n > 0) {
+                    let _ =
+                        writeln!(out, "{}", dm_core::tr!("  VEX で対応不要: {n} 件", "  No action needed by VEX: {n}"));
                 }
                 for r in a["repos"].as_array().into_iter().flatten() {
                     if !r["error"].is_null() {
@@ -827,6 +824,7 @@ pub fn render(op: &str, v: &Value) -> String {
                         s(&f["kind"]),
                         kev.into(),
                         epss,
+                        f["vex"]["status"].as_str().unwrap_or_default().to_string(),
                         if f["fix"].is_null() { String::new() } else { format!("→ {}", s(&f["fix"])) },
                         truncate(&s(&f["title"]), 80),
                     ]
@@ -840,6 +838,7 @@ pub fn render(op: &str, v: &Value) -> String {
                     dm_core::text!("種類", "Kind").get(),
                     "KEV",
                     "EPSS",
+                    "VEX",
                     dm_core::text!("更新先", "Update to").get(),
                     dm_core::text!("内容", "Details").get(),
                 ],

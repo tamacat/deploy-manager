@@ -1907,7 +1907,7 @@ fn lists_findings_with_severity_counts() {
     };
     let scan = json!({
         "project": "billing", "system": "web-api", "scanned_at": "2026-12-06T00:00:00Z", "tool": null,
-        "tool_verified": false, "ignored": [], "repos": [],
+        "tool_verified": false, "repos": [],
         "findings": [finding("a", "high", "main"), finding("b", "high", "main"), finding("c", "low", "main"), finding("d", "critical", "old")],
     });
     let path = dm_scan::scan_path(&c.ws, "billing", "web-api");
@@ -1933,6 +1933,125 @@ fn lists_findings_with_severity_counts() {
     let c_brief = all["findings"].as_array().unwrap().iter().find(|f| f["id"] == "c").unwrap().clone();
     assert_eq!((c_brief["scope"].as_str(), c_brief["shipped"].as_bool()), (Some("test"), Some(false)));
     std::fs::remove_dir_all(&c.ws.state_dir).ok();
+}
+
+/// VEX を系列・部品に限って記録すると、その系列のその部品の Finding だけが対応不要になる。
+/// ほかの系列の同じ脆弱性は残り、後から affected と記録し直せば戻る。
+#[test]
+fn vex_scoped_to_line_and_component() {
+    use std::process::Command;
+    let mut c = ctx("vex-line", Channel::Cli);
+    c.actor = Actor { kind: ActorKind::Human, id: "solo".into() };
+    let dir = c.ws.state_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    let ws_file = dir.join("workspace.toml");
+    std::fs::write(&ws_file, "").unwrap();
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let out = run(&c, "project.init", json!({ "id": "solo", "path": "mgmt", "environments": "none" }));
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let root = dir.join("mgmt");
+    let git = |args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(&root).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    for (k, v) in [("user.email", "solo@example.invalid"), ("user.name", "solo"), ("commit.gpgsign", "false")] {
+        git(&["config", k, v]);
+    }
+    if out["management"]["commit"].is_null() {
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+    }
+    let pj = |mut v: Value| {
+        v["project"] = "solo".into();
+        v
+    };
+    run(&c, "system.create", pj(json!({ "system": "agent" })));
+    run(&c, "forge.create", pj(json!({ "forge": "local", "kind": "generic", "base_url": "file:///nowhere" })));
+    run(&c, "source.create", pj(json!({ "system": "agent", "source": "agent", "forge": "local", "path": "agent.git" })));
+    for (l, b) in [("1.0", "v5"), ("2.0", "v6")] {
+        run(&c, "line.create", pj(json!({ "system": "agent", "line": l, "source": "agent", "branch": b })));
+    }
+    let finding = |id: &str, line: &str, name: &str| {
+        json!({
+            "id": id, "kind": "vulnerability", "severity": "high", "priority": 3000, "title": id,
+            "project": "solo", "system": "agent", "repo": "agent", "line": line, "source": "go.mod",
+            "component": { "ecosystem": "golang", "group": "github.com/example", "name": name, "version": "v1.0.0",
+                           "purl": format!("pkg:golang/github.com/example/{name}@v1.0.0") },
+            "vulnerability": { "id": "GO-2026-0001", "aliases": ["CVE-2026-0001"] },
+            "detected_by": "test", "detected_at": "2026-12-08T00:00:00Z",
+        })
+    };
+    let scan = json!({
+        "project": "solo", "system": "agent", "scanned_at": "2026-12-08T00:00:00Z", "tool": null,
+        "tool_verified": false, "repos": [],
+        "findings": [finding("a", "1.0", "dbdriver"), finding("b", "1.0", "wire"), finding("c", "2.0", "dbdriver")],
+    });
+    let path = dm_scan::scan_path(&c.ws, "solo", "agent");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, scan.to_string()).unwrap();
+
+    // 系列 1.0 の dbdriver だけを影響なしにする（部品は版つきの purl で渡しても版を除いて記録する）
+    let v = run(
+        &c,
+        "vex.add",
+        pj(json!({
+            "system": "agent", "vulnerability": "CVE-2026-0001", "status": "not_affected",
+            "justification": "vulnerable_code_not_present", "statement": "この機能をビルドに入れていない",
+            "line": "1.0", "component": "pkg:golang/github.com/example/dbdriver@v1.0.0",
+        })),
+    );
+    assert_eq!(
+        v["statement"]["products"],
+        json!([{ "@id": "urn:deploy-manager:solo:agent:line:1.0",
+                 "subcomponents": [{ "@id": "pkg:golang/github.com/example/dbdriver" }] }]),
+        "{v}"
+    );
+    let list = |extra: Value| {
+        let mut i = pj(json!({ "system": "agent" }));
+        for (k, x) in extra.as_object().unwrap() {
+            i[k] = x.clone();
+        }
+        run(&c, "finding.list", i)
+    };
+    let all = list(json!({}));
+    assert_eq!(all["vex_resolved"], 1, "{all}");
+    let by_id = |v: &Value, id: &str| v["findings"].as_array().unwrap().iter().find(|f| f["id"] == id).cloned();
+    let a = by_id(&all, "a").unwrap();
+    assert_eq!((a["vex"]["status"].as_str(), a["vex"]["line"].as_str()), (Some("not_affected"), Some("1.0")), "{a}");
+    assert_eq!(a["component_id"], "pkg:golang/github.com/example/dbdriver");
+    assert!(by_id(&all, "b").unwrap()["vex"].is_null(), "同じ系列のほかの部品には効かない");
+    assert!(by_id(&all, "c").unwrap()["vex"].is_null(), "ほかの系列には効かない");
+    let hidden = list(json!({ "hide_vex_resolved": true }));
+    assert_eq!((hidden["total"].as_u64(), hidden["vex_resolved"].as_u64()), (Some(2), Some(1)), "{hidden}");
+    assert!(by_id(&hidden, "a").is_none());
+    let show = run(&c, "finding.show", pj(json!({ "id": "a" })));
+    assert_eq!(show["vex"]["justification"], "vulnerable_code_not_present", "{show}");
+
+    // 同じ範囲に affected と記録し直すと、対応が要る状態に戻る
+    run(
+        &c,
+        "vex.add",
+        pj(json!({
+            "system": "agent", "vulnerability": "GO-2026-0001", "status": "affected",
+            "line": "1.0", "component": "pkg:golang/github.com/example/dbdriver",
+        })),
+    );
+    let again = list(json!({ "hide_vex_resolved": true }));
+    assert_eq!((again["total"].as_u64(), again["vex_resolved"].as_u64()), (Some(3), Some(0)), "{again}");
+    assert_eq!(by_id(&again, "a").unwrap()["vex"]["status"], "affected");
+
+    // 無い系列・使えない部品は記録しない
+    let bad = |extra: Value| {
+        let mut i = pj(json!({ "system": "agent", "vulnerability": "CVE-2026-0001", "status": "not_affected",
+                               "justification": "component_not_present" }));
+        for (k, x) in extra.as_object().unwrap() {
+            i[k] = x.clone();
+        }
+        execute(&c, "vex.add", &i).is_err()
+    };
+    assert!(bad(json!({ "line": "9.9" })));
+    assert!(bad(json!({ "component": "a b" })));
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// リリース（旧 M5）: 系列のブランチにタグを打って push し（手元の bare リポジトリ）、

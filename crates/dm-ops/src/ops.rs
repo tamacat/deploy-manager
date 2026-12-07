@@ -5,6 +5,7 @@ use crate::{Access, Context, Op};
 use dm_core::finding::{Finding, FindingKind, Severity};
 use dm_core::project::{App, Project};
 use dm_core::{Error, Result};
+use dm_scan::vex::Vex;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -169,6 +170,14 @@ pub fn all() -> Vec<Op> {
                         dm_core::text!(
                             "成果物に入る依存だけ（test・provided・dev など、成果物に入らない範囲の依存を除く）",
                             "Only dependencies that go into the artifact (excludes test, provided, dev and other scopes that are not shipped)"
+                        )
+                        .get(),
+                    ),
+                    boolean(
+                        "hide_vex_resolved",
+                        dm_core::text!(
+                            "VEX で対応不要（not_affected・fixed）としたものを除く",
+                            "Exclude findings that VEX marks as needing no action (not_affected, fixed)"
                         )
                         .get(),
                     ),
@@ -792,6 +801,7 @@ fn scan_run(ctx: &Context, input: &Value) -> Result<Value> {
     let mut out = Vec::new();
     for a in target_apps(&p, input)? {
         let s = dm_scan::scan_app(&ctx.ws, &p, a)?;
+        let vex = Vex::load(a)?;
         out.push(json!({
             "system": a.id,
             "scanned_at": s.scanned_at,
@@ -800,14 +810,30 @@ fn scan_run(ctx: &Context, input: &Value) -> Result<Value> {
             "findings": s.findings.len(),
             "by_kind": count_by(&s.findings, |f| f.kind.as_str()),
             "by_severity": count_by(&s.findings, |f| f.severity.as_str()),
-            "ignored_by_vex": s.ignored,
+            "resolved_by_vex": s.findings.iter().filter(|f| vex.resolves(f)).count(),
             "repos": to_value(&s.repos),
         }));
     }
     Ok(Value::Array(out))
 }
 
-fn finding_brief(f: &Finding) -> Value {
+/// Finding に当てはまる VEX の判断（画面に出す形）
+fn vex_json(s: Option<&dm_scan::vex::Statement>) -> Value {
+    s.map_or(Value::Null, |s| {
+        json!({
+            "status": s.status,
+            "resolves": s.resolves(),
+            "justification": s.justification,
+            "statement": s.statement,
+            "timestamp": s.timestamp,
+            "line": s.line,
+            "component": s.component,
+            "file": s.file,
+        })
+    })
+}
+
+fn finding_brief(f: &Finding, vex: Option<&dm_scan::vex::Statement>) -> Value {
     json!({
         "id": f.id,
         "system": f.app,
@@ -826,6 +852,9 @@ fn finding_brief(f: &Finding) -> Value {
         "kev": f.vulnerability.as_ref().map(|v| v.kev),
         "epss": f.vulnerability.as_ref().and_then(|v| v.epss),
         "fix": f.fix.as_ref().and_then(|x| x.in_series.clone().or(x.in_major.clone()).or(x.minimum.clone())).or(f.latest.clone()),
+        "component_id": dm_scan::vex::component_id(&f.component),
+        "vulnerability": f.vulnerability.as_ref().map(|v| v.cve().unwrap_or(&v.id).to_string()),
+        "vex": vex_json(vex),
     })
 }
 
@@ -837,6 +866,7 @@ fn finding_list(ctx: &Context, input: &Value) -> Result<Value> {
     let mut scanned = Vec::new();
     let mut not_scanned = Vec::new();
     let mut all: Vec<Finding> = Vec::new();
+    let mut vex: BTreeMap<String, Vex> = BTreeMap::new();
     for a in target_apps(&p, input)? {
         match dm_scan::load_app_scan(&ctx.ws, p.id(), &a.id)? {
             None => not_scanned.push(a.id.clone()),
@@ -854,6 +884,7 @@ fn finding_list(ctx: &Context, input: &Value) -> Result<Value> {
                     .collect();
                 scanned.push(json!({ "system": a.id, "scanned_at": s.scanned_at, "tool": s.tool, "errors": errors }));
                 all.extend(s.findings);
+                vex.insert(a.id.clone(), Vex::load(a)?);
             }
         }
     }
@@ -864,6 +895,12 @@ fn finding_list(ctx: &Context, input: &Value) -> Result<Value> {
     let not_shipped = all.iter().filter(|f| !f.component.shipped()).count();
     if input.get("shipped_only").and_then(Value::as_bool).unwrap_or(false) {
         all.retain(|f| f.component.shipped());
+    }
+    let decide = |f: &Finding| vex.get(&f.app).and_then(|v| v.decide(f));
+    // VEX で対応不要とした件数（成果物の絞り込みの後。画面で「n 件を除いています」と出す）
+    let vex_resolved = all.iter().filter(|f| decide(f).is_some_and(|s| s.resolves())).count();
+    if input.get("hide_vex_resolved").and_then(Value::as_bool).unwrap_or(false) {
+        all.retain(|f| !decide(f).is_some_and(|s| s.resolves()));
     }
     // 深刻度ごとの件数（深刻度の絞り込みの前。画面の絞り込みの数に使う）
     let mut counts = serde_json::Map::new();
@@ -882,7 +919,8 @@ fn finding_list(ctx: &Context, input: &Value) -> Result<Value> {
         "shown": total.min(limit),
         "counts": counts,
         "not_shipped": not_shipped,
-        "findings": all.iter().take(limit).map(finding_brief).collect::<Vec<_>>(),
+        "vex_resolved": vex_resolved,
+        "findings": all.iter().take(limit).map(|f| finding_brief(f, decide(f))).collect::<Vec<_>>(),
     }))
 }
 
@@ -893,7 +931,11 @@ fn finding_show(ctx: &Context, input: &Value) -> Result<Value> {
         if let Some(s) = dm_scan::load_app_scan(&ctx.ws, p.id(), &a.id)?
             && let Some(f) = s.findings.into_iter().find(|f| f.id == id)
         {
-            return Ok(to_value(&f));
+            let vex = Vex::load(a)?;
+            let mut v = to_value(&f);
+            v["vex"] = vex_json(vex.decide(&f));
+            v["component_id"] = dm_scan::vex::component_id(&f.component).into();
+            return Ok(v);
         }
     }
     Err(Error::not_found(dm_core::tr!(
@@ -917,12 +959,15 @@ fn finding_summary(ctx: &Context, _: &Value) -> Result<Value> {
             match dm_scan::load_app_scan(&ctx.ws, p.id(), &a.id)? {
                 None => apps.push(json!({ "system": a.id, "scanned_at": null })),
                 Some(s) => {
+                    // 集計なので、VEX を読めないときは判断なしとして数える（finding.list ではエラーにする）
+                    let vex = Vex::load(a).unwrap_or_default();
                     let top = s.findings.first().map(|f| f.title.clone());
                     apps.push(json!({
                         "system": a.id,
                         "scanned_at": s.scanned_at,
                         "findings": s.findings.len(),
                         "not_shipped": s.findings.iter().filter(|f| !f.component.shipped()).count(),
+                        "vex_resolved": s.findings.iter().filter(|f| vex.resolves(f)).count(),
                         "by_kind": count_by(&s.findings, |f| f.kind.as_str()),
                         "by_severity": count_by(&s.findings, |f| f.severity.as_str()),
                         "kev": s.findings.iter().filter(|f| f.vulnerability.as_ref().is_some_and(|v| v.kev)).count(),

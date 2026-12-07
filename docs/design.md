@@ -20,6 +20,7 @@
 | v0.10 | 2026-12-04 | M2（検査と更新の履歴）を実装し、結果を追記（12.7）。`inventory.check` / `inventory.diff` / `inventory.history`。日時ごとのスナップショットを全体の状態として保存する |
 | v0.11 | 2026-12-05 | M3（観測を中心にした GUI）を実装し、結果を追記（12.7）。状態・系列の詳細・検査・変化の画面。ナビゲーションを観測・更新・その他に分けた |
 | v0.12 | 2026-12-05 | M4（系列ごとの更新、既存の PR の取り込み、上流の版の検出）を実装し、結果を追記（12.7）。`change.propose` の `line`、`change.adopt`、`upstream` の `source`・`source_tag`・`track` |
+| v0.29 | 2026-12-08 | VEX を系列・部品ごとに記録できるようにした（[計画の立て直し](review/2026-12-05-plan-reset.md) 20 節）。`vex.add` に `line` と `component`（OpenVEX の `products` と `subcomponents`）。判断は CLI の `--ignore` に渡さず、dm が Finding に当てはめる（範囲の狭いもの、同じなら新しいもの）。`finding.list` に `hide_vex_resolved` と `vex_resolved`、Finding に `vex`。対応不要としたものは更新の提案から外す。画面の Finding に判断の表示と記録のダイアログ |
 | v0.28 | 2026-12-07 | Finding に依存の範囲を足した（[計画の立て直し](review/2026-12-05-plan-reset.md) 19 節）。software-update-checker-cli の JSON に `scope` と `optional` を出してもらい（上流の変更）、成果物に入らない範囲（test・dev・provided・import・parent・system）の Finding は深刻度を変えずに優先度を後ろへ回す。`finding.list` に `shipped_only` と `not_shipped`。ソースに `scan_exclude`（スキャンから外すパス。成果物に入らない道具の lock など） |
 | v0.27 | 2026-12-07 | リリース（旧 M5 の前半）を足した（[計画の立て直し](review/2026-12-05-plan-reset.md) 18 節）。`release.create`（系列のブランチに `release_tag` の形の注釈付きタグを打って push。人だけ。`dry_run`）、`release.verify`（系列の状態を集め、CI が出した Maven の版・イメージのタグがあれば確認済み）、`release.list`。記録は `systems/<system>/releases/<line>/<version>.json`。画面は系列の詳細の「リリースのタグを打つ」と「リリースの記録」。CLI は操作の後ろの `--version` を操作の入力として読む |
 | v0.26 | 2026-12-06 | 表示の設定を足した（テーマ: OS に従う・ライト・ダーク・高コントラスト、言語: 日本語・英語、文字の大きさ、タイムゾーン。端末に保存）。英語は画面の文とツールの文（エラー・検査の結果・操作と入力の説明・コミットのメッセージ）の両方に当てる。Rust は `dm_core::i18n`（`tr!` / `text!`。日本語と英語を並べて書く）、CLI・MCP は `DM_LANG`、GUI は操作ごとに言語を渡す。保存済みの記録（スナップショットの検査の文・変更の経緯）は書いたときの言語のまま。画面の訳の漏れは `npm run i18n:check`、ツールの訳の漏れは英語での操作の説明のテストで見る |
@@ -471,7 +472,7 @@ must_equal = ["stage", "prod"]   # stage と prod で一致すべき
 
 - リリースごとに CycloneDX の SBOM を保存する。
 - 保存済みの SBOM を定期的に software-update-checker-cli でチェックし、**新しく公開された脆弱性を既存リリースについても検出**する。
-- 対応しない判断（影響なし・到達しない等）は VEX として記録し、次回以降の検出から除く（CLI の `--ignore` に渡す）。
+- 対応しない判断（影響なし・到達しない等）は VEX として記録する（`systems/<id>/vex/openvex.json`）。判断はシステム全体、系列、系列やシステムの中の 1 つの部品のどれかに効く（8.1）。
 - 台帳 `systems/<id>/ledger.jsonl` の 1 件（記録の上のキーは、ハッシュの対象なので `app` のまま。[ADR-0013](adr/0013-systems-and-linkage.md)）:
 
 ```json
@@ -559,9 +560,13 @@ must_equal = ["stage", "prod"]   # stage と prod で一致すべき
 
 ```
 software-update-checker-cli <lock / pom / SBOM> --format json --no-fail \
-  --cache <workspace cache>/<project>/http-cache.json \
-  --ignore <VEX で影響なしとした ID> --lang ja
+  --cache <workspace cache>/<project>/http-cache.json --lang ja
 ```
+
+- VEX の判断は CLI の `--ignore` に渡さない（渡すと結果から消え、系列ごとに分けられない）。dm が読み込みのときに Finding へ当てはめ、`finding.list` などで `vex`（状態・根拠・説明・範囲）として返す。
+  - 範囲は OpenVEX の `products` で表す。系列は `urn:deploy-manager:<project>:<system>:line:<line>`、部品はその `subcomponents` の `@id`（purl。版は除いて比べる）。`products` の無い判断はシステム全体に効く。
+  - 1 つの Finding に複数の判断が当てはまるときは、範囲の狭いもの（系列 > システム、部品の指定あり > なし）、同じ広さなら新しいものを使う。後から affected と記録し直せば戻る。
+  - not_affected・fixed は「対応不要」。`finding.list` の `hide_vex_resolved` で除け、更新の提案（`change.propose`）の対象と、検証で新しく出た脆弱性から外す。イメージの検査（trivy）は系列が決まらないので、システム全体の判断だけを使う。
 
 - 結果の JSON を `dm-scan` が自前の Finding モデルへ変換する。CLI の出力形式に依存するのは変換部分だけにする。
 - 系列ごとにスキャンする。作業コピーと違うブランチの系列は、そのブランチの入力ファイルだけを git から取り出してスキャンし（作業コピーは変えない）、Finding に系列を付ける。同じリポジトリに系列が 2 つ以上あるときは、Finding の ID に系列を含める
@@ -811,7 +816,7 @@ P3 以降に回したもの:
 - トークンの保存先を OS のキーストアにする（12.3 で P2 に回したが、P2 は GUI に絞った）
 - 反映の可否（ゲート）で、反映先のブランチへ fast-forward できるかを確かめる。現在は push の時点で拒否され、理由が表示される
 - インストーラの作成と署名（`tauri-cli`）、macOS / Linux での動作確認
-- GUI からの VEX の登録（`vex.add`）、プロジェクトの作成（`project.init`）、設定の検査（`config.check`）の画面
+- プロジェクトの作成（`project.init`）、設定の検査（`config.check`）の画面
 
 （キーストアと fast-forward の確認は 12.5 で対応した）
 
@@ -837,7 +842,7 @@ P3 の最初の区切りとして、コンテナイメージを扱えるよう�
 |---|---|
 | 追加したクレート | `dm-oci`（OCI のアーカイブの読み取り、Distribution API のクライアント、push とタグの付け替え）。外部の依存クレートは増えない |
 | 管理リポジトリの形式 | `registries/<id>.toml`（`url`、`auth`、`token_hosts`）、`app.toml` の `[[image]]`（`repo`、`dockerfile`、`context`、`registry`、`repository`、`fail_on`）、`deploy/<env>.toml` の `[image]`（`image`、`tags`。`{env}` `{app}` `{cr}` `{date}` `{commit}`） |
-| 検証（`change.validate`） | 提案のリポジトリから作る `[[image]]` を podman / docker でビルドし、OCI のアーカイブに保存して trivy でスキャンする。digest・大きさ・深刻度ごとの件数を `validation.images` に記録する。修正版のある脆弱性が `fail_on`（既定 `critical`）以上なら検証を失敗にする（VEX で影響なしとしたものは除く） |
+| 検証（`change.validate`） | 提案のリポジトリから作る `[[image]]` を podman / docker でビルドし、OCI のアーカイブに保存して trivy でスキャンする。digest・大きさ・深刻度ごとの件数を `validation.images` に記録する。修正版のある脆弱性が `fail_on`（既定 `critical`）以上なら検証を失敗にする（システム全体の VEX で影響なし・修正済みとしたものは除く） |
 | 反映（`publish.run`） | `[image]` がある環境では、レジストリに digest が無ければ blob とマニフェストを送り、あればタグだけを付ける。`[target]`（git）と併用でき、イメージを先に反映する。`[image]` だけの環境も作れる |
 | 確認（`change.verify`） | タグが記録した digest を指しているかを確かめる |
 | 認証 | `ecr`（GetAuthorizationToken）、`acr`（Entra ID のトークンを `/oauth2/exchange` で交換）、`token`（環境変数）、`none` |
