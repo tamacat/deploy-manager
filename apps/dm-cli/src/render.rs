@@ -785,6 +785,28 @@ pub fn render(op: &str, v: &Value) -> String {
                             s(&i["error"])
                         };
                         let _ = writeln!(out, "  {}/{}: {status}", s(&r["repo"]), s(&i["source"]));
+                        let go = &i["go"];
+                        if go.is_object() {
+                            let line = if go["error"].is_null() {
+                                let gone: Vec<String> =
+                                    go["not_linked"].as_array().into_iter().flatten().map(s).collect();
+                                dm_core::tr!(
+                                    "    Go {}: バイナリに入るモジュール {}、入らない（Finding あり）{}",
+                                    "    Go {}: {} modules in the binary; not in it (with findings): {}",
+                                    s(&go["target"]),
+                                    s(&go["linked"]),
+                                    if gone.is_empty() { "-".to_string() } else { gone.join(", ") }
+                                )
+                            } else {
+                                dm_core::tr!(
+                                    "    Go {}: 確かめられません（Finding は変えていません）: {}",
+                                    "    Go {}: could not check (findings unchanged): {}",
+                                    s(&go["target"]),
+                                    s(&go["error"])
+                                )
+                            };
+                            let _ = writeln!(out, "{line}");
+                        }
                     }
                 }
             }

@@ -94,8 +94,14 @@ pub struct ComponentRef {
     pub optional: bool,
 }
 
-/// 成果物に入らない依存の範囲（テスト・開発だけ、実行環境が用意するもの、BOM の取り込み）
-pub const NOT_SHIPPED_SCOPES: [&str; 6] = ["test", "dev", "provided", "import", "parent", "system"];
+/// 成果物に入らない依存の範囲（テスト・開発だけ、実行環境が用意するもの、BOM の取り込み、
+/// Go のビルドの対象でバイナリに入らないもの）
+pub const NOT_SHIPPED_SCOPES: [&str; 7] = ["test", "dev", "provided", "import", "parent", "system", NOT_LINKED];
+
+/// Go のモジュールが、ビルドの対象（`go_target`）でバイナリに入らない（`go list -deps` に出ない）
+pub const NOT_LINKED: &str = "not-linked";
+/// Go のモジュールが、ビルドの対象でバイナリに入る
+pub const LINKED: &str = "linked";
 
 /// 成果物に入らない依存の Finding の優先度に足す値（入るものの後ろに並べる）
 pub const NOT_SHIPPED_PRIORITY: u32 = 10_000;

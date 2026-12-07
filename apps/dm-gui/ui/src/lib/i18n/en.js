@@ -927,4 +927,9 @@ export default {
   "この部品だけに効かせる": "Apply only to this component",
   "効く範囲: {scope}": "Applies to: {scope}",
   "影響なしには、根拠か説明が必要です": "Not affected needs a justification or an explanation",
+  "Go のビルドの対象（GOOS/GOARCH）": "Go build target (GOOS/GOARCH)",
+  "GOOS/GOARCH の形で入れてください（例: linux/amd64）": "Enter it as GOOS/GOARCH (e.g. linux/amd64)",
+  "Go のビルドする main パッケージ（1 行に 1 つ。go.mod からの相対パス）": "Go main packages that are built (one per line, relative to go.mod)",
+  "workspace.toml に Go（[tools.go]）があれば、スキャンのときに go.mod の依存のうち、この対象でバイナリに入るものを go list で確かめ、入らないものの Finding を成果物に入らない扱いにします。対象の既定は linux/amd64、main パッケージの既定はモジュールのすべてです。": "If workspace.toml has Go ([tools.go]), scans use go list to check which go.mod dependencies go into the binary for this target, and treat findings for the rest as not shipped. The target defaults to linux/amd64, and the main packages default to all in the module.",
+  "バイナリに入らない": "Not in the binary",
 };

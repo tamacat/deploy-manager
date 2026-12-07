@@ -199,18 +199,84 @@ fn source_fields_schema(create: bool) -> Value {
             dm_core::text!("スキャンから外すパス（改行かカンマで区切る。* を使える。ディレクトリならその下すべて。空で消す）", "Paths excluded from scans (separated by newlines or commas; * allowed; a directory excludes everything under it; empty to remove)").get(),
             false,
         ),
+        string(
+            "go_target",
+            dm_core::text!("Go のビルドの対象（GOOS/GOARCH。既定 linux/amd64。go.mod の依存のうちバイナリに入るものを確かめる。空で消す）", "Go build target (GOOS/GOARCH; default linux/amd64; used to check which go.mod dependencies go into the binary; empty to remove)").get(),
+            false,
+        ),
+        string(
+            "go_packages",
+            dm_core::text!("Go のビルドする main パッケージ（go.mod からの相対パス。改行かカンマで区切る。例 ./cmd/zabbix_agent2。空ならすべての main パッケージ）", "Go main packages that are built (relative to go.mod; separated by newlines or commas; e.g. ./cmd/zabbix_agent2; empty for every main package)").get(),
+            false,
+        ),
     ])
+}
+
+/// 改行・カンマ区切りの文字列を項目に分ける
+fn split_list(key: &str, v: &Value) -> Result<Vec<String>> {
+    let text =
+        v.as_str().ok_or_else(|| Error::invalid(dm_core::tr!("{key} は文字列です", "{key} must be a string")))?;
+    Ok(text.split(['\n', ',']).map(|s| s.trim().replace('\\', "/")).filter(|s| !s.is_empty()).collect())
+}
+
+/// 配列を書く（空なら消す）。変えたら true
+fn write_list(t: &mut dyn toml_edit::TableLike, key: &str, items: &[String]) -> bool {
+    let before: Vec<String> = t
+        .get(key)
+        .and_then(Item::as_array)
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    if before == items {
+        return false;
+    }
+    if items.is_empty() {
+        t.remove(key);
+    } else {
+        let mut arr = toml_edit::Array::new();
+        for i in items {
+            arr.push(i.as_str());
+        }
+        t.insert(key, value(arr));
+    }
+    true
+}
+
+/// `go_target` を書く（GOOS/GOARCH。空なら消す）。変えたら true
+fn set_go_target(t: &mut dyn toml_edit::TableLike, v: Option<&Value>) -> Result<bool> {
+    if let Some(s) = v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        && dm_scan::golang::parse_target(s).is_none()
+    {
+        return Err(Error::invalid(dm_core::tr!(
+            "Go のビルドの対象 {s:?} は使えません（GOOS/GOARCH の形。例 linux/amd64）",
+            "Go build target {s:?} cannot be used (GOOS/GOARCH, e.g. linux/amd64)"
+        )));
+    }
+    crate::setup::set_text(t, "go_target", v)
+}
+
+/// `go_packages` を書く（`./` で始まる相対パスにそろえる。空なら消す）。変えたら true
+fn set_go_packages(t: &mut dyn toml_edit::TableLike, v: Option<&Value>) -> Result<bool> {
+    let Some(v) = v else { return Ok(false) };
+    let mut items = Vec::new();
+    for raw in split_list("go_packages", v)? {
+        let rel = raw.trim_start_matches("./").trim_end_matches('/');
+        if raw.starts_with('/') || rel.split('/').any(|seg| seg == "..") || rel.contains(char::is_whitespace) {
+            return Err(Error::invalid(dm_core::tr!(
+                "Go のパッケージ {raw} は使えません（go.mod からの相対パスで書いてください。例 ./cmd/app）",
+                "Go package {raw} cannot be used (write a path relative to go.mod, e.g. ./cmd/app)"
+            )));
+        }
+        items.push(if rel.is_empty() || rel == "." { ".".to_string() } else { format!("./{rel}") });
+    }
+    Ok(write_list(t, "go_packages", &items))
 }
 
 /// `scan_exclude` を書く（改行・カンマ区切りの文字列 → 配列。空なら消す）。変えたら true
 fn set_scan_exclude(t: &mut dyn toml_edit::TableLike, v: Option<&Value>) -> Result<bool> {
     let Some(v) = v else { return Ok(false) };
-    let text = v.as_str().ok_or_else(|| {
-        Error::invalid(dm_core::text!("scan_exclude は文字列です", "scan_exclude must be a string").get())
-    })?;
-    let items: Vec<String> = text
-        .split(['\n', ','])
-        .map(|s| s.trim().trim_start_matches("./").trim_end_matches('/').replace('\\', "/"))
+    let items: Vec<String> = split_list("scan_exclude", v)?
+        .into_iter()
+        .map(|s| s.trim_start_matches("./").trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
         .collect();
     if let Some(bad) = items.iter().find(|s| s.starts_with('/') || s.split('/').any(|seg| seg == "..")) {
@@ -219,24 +285,7 @@ fn set_scan_exclude(t: &mut dyn toml_edit::TableLike, v: Option<&Value>) -> Resu
             "Excluded path {bad} cannot be used (write a path relative to the repository)"
         )));
     }
-    let before: Vec<String> = t
-        .get("scan_exclude")
-        .and_then(Item::as_array)
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-        .unwrap_or_default();
-    if before == items {
-        return Ok(false);
-    }
-    if items.is_empty() {
-        t.remove("scan_exclude");
-    } else {
-        let mut arr = toml_edit::Array::new();
-        for i in &items {
-            arr.push(i.as_str());
-        }
-        t.insert("scan_exclude", value(arr));
-    }
-    Ok(true)
+    Ok(write_list(t, "scan_exclude", &items))
 }
 
 // ---------------------------------------------------------------- git ホスティング
@@ -594,6 +643,8 @@ fn source_create(ctx: &Context, input: &Value) -> Result<Value> {
     }
     crate::lines::set_jdk(t.as_table_mut(), input.get("jdk"))?;
     set_scan_exclude(t.as_table_mut(), input.get("scan_exclude"))?;
+    set_go_target(t.as_table_mut(), input.get("go_target"))?;
+    set_go_packages(t.as_table_mut(), input.get("go_packages"))?;
     let mut remote = InlineTable::new();
     remote.insert("name", "origin".into());
     remote.insert("forge", forge.into());
@@ -682,6 +733,12 @@ fn source_update(ctx: &Context, input: &Value) -> Result<Value> {
     }
     if set_scan_exclude(t, input.get("scan_exclude"))? {
         changed.push("scan_exclude".to_string());
+    }
+    if set_go_target(t, input.get("go_target"))? {
+        changed.push("go_target".to_string());
+    }
+    if set_go_packages(t, input.get("go_packages"))? {
+        changed.push("go_packages".to_string());
     }
     // 主のリモート（primary。無ければ先頭）を書き換える
     if ["forge", "path", "url"].iter().any(|k| input.get(*k).is_some()) {

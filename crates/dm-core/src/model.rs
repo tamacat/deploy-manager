@@ -189,6 +189,14 @@ pub struct RepoDef {
     /// 成果物に入らない道具の lock（上流のソースにあるアイコン生成の package-lock.json など）を外す
     #[serde(default)]
     pub scan_exclude: Vec<String>,
+    /// Go のビルドの対象（`GOOS/GOARCH`。既定 `linux/amd64`）。Go のツールがあれば、go.mod の依存のうち
+    /// この対象でバイナリに入るものを `go list` で確かめ、入らないものの Finding を成果物に入らない扱いにする
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go_target: Option<String>,
+    /// Go のビルドする main パッケージ（go.mod のディレクトリからの相対パス。例 `./cmd/zabbix_agent2`）。
+    /// 空ならモジュールのすべての main パッケージ
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub go_packages: Vec<String>,
     #[serde(default)]
     pub remotes: Vec<RemoteDef>,
 }

@@ -607,6 +607,27 @@ pub fn tree_names(tool: &Tool, repo: &Path, rev: &str, dir: &str) -> Result<Vec<
     Ok(out.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
 }
 
+/// `rev` の時点の `dir`（リポジトリからの相対パス。空なら全体）の中身を `dest` に書き出す。
+/// 一時的なインデックス（`GIT_INDEX_FILE`）を使うので、リポジトリのインデックスと作業ツリーは変えない。
+/// `dest` は作り直す。
+pub fn export_dir(tool: &Tool, repo: &Path, rev: &str, dir: &str, dest: &Path) -> Result<()> {
+    let dir = dir.trim_matches('/');
+    if rev.starts_with('-') || dir.split('/').any(|s| s == "..") {
+        return Err(Error::invalid(dm_core::tr!("{rev}:{dir} は使えません", "{rev}:{dir} cannot be used")));
+    }
+    let _ = std::fs::remove_dir_all(dest);
+    std::fs::create_dir_all(dest).map_err(|e| Error::io_at(dest, e))?;
+    let index = dest.with_extension("dm-index");
+    let mut t = tool.clone();
+    t.set_env.push(("GIT_INDEX_FILE".into(), index.to_string_lossy().into_owned()));
+    let tree = if dir.is_empty() { rev.to_string() } else { format!("{rev}:{dir}") };
+    let prefix = format!("--prefix={}/", dest.to_string_lossy().replace('\\', "/").trim_end_matches('/'));
+    let out = git(&t, Some(repo), &["read-tree", &tree])
+        .and_then(|_| git(&t, Some(repo), &["checkout-index", "-a", "-f", &prefix]));
+    let _ = std::fs::remove_file(&index);
+    out.map(|_| ())
+}
+
 /// 同期の対象リモート。
 #[derive(Debug, Clone)]
 pub struct RemoteSpec {
@@ -771,6 +792,32 @@ mod tests {
             ],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn exports_a_directory_without_touching_the_index() {
+        let tool = t();
+        let dir = temp("export");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join("src/go/cmd")).unwrap();
+        git(&tool, Some(&repo), &["init", "-q", "-b", "main"]).unwrap();
+        std::fs::write(repo.join("src/go/go.mod"), "module x\n").unwrap();
+        std::fs::write(repo.join("src/go/cmd/main.go"), "package main\n").unwrap();
+        commit(&tool, &repo, "README", "one");
+        let rev = rev_parse(&tool, &repo, "HEAD").unwrap();
+        // 作業ツリーの変更（インデックスに足したもの）はそのまま残る
+        std::fs::write(repo.join("README"), "changed").unwrap();
+        git(&tool, Some(&repo), &["add", "README"]).unwrap();
+        let dest = dir.join("out").join("src/go");
+        export_dir(&tool, &repo, &rev, "src/go", &dest).unwrap();
+        assert_eq!(std::fs::read_to_string(dest.join("go.mod")).unwrap(), "module x\n");
+        assert!(dest.join("cmd/main.go").is_file());
+        assert!(!dest.join("README").exists(), "指定したディレクトリの中だけ");
+        assert!(!dest.with_extension("dm-index").exists(), "一時的なインデックスは消す");
+        let staged = git(&tool, Some(&repo), &["diff", "--cached", "--name-only"]).unwrap();
+        assert_eq!(staged.trim(), "README", "リポジトリのインデックスは変えない");
+        assert!(export_dir(&tool, &repo, &rev, "../x", &dest).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

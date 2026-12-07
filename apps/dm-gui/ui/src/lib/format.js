@@ -19,6 +19,7 @@ export const scopeLabel = tmap({
   import: 'BOM の取り込み',
   parent: '親 POM',
   system: 'system',
+  'not-linked': 'バイナリに入らない',
 });
 
 // VEX（脆弱性の影響有無の判断）の状態と、影響なしの根拠（OpenVEX）

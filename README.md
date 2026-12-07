@@ -36,6 +36,7 @@ cargo build --release
 `target/release/` に `dm`（CLI）と `dm-mcp`（MCP サーバ）ができます。
 GUI（`dm-gui`）は依存が大きいので別の Cargo workspace です（[GUI](#gui) を見てください）。
 スキャンには software-update-checker-cli が必要です。PATH に置くか、`workspace.toml` の `[tools.software-update-checker-cli]` で場所を指定してください。
+Go（`[tools.go]`、または PATH）があれば、go.mod の依存のうちバイナリに入らないもの（ほかの OS 向けのコードやテストの道具だけが使うもの）を `go list` で見分け、その Finding を成果物に入らない扱いにします。ビルドの対象はソースの `go_target`（既定 `linux/amd64`）、たどる main パッケージは `go_packages`（既定はモジュールのすべて）で変えられます。
 
 ## 使い方
 

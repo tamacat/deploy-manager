@@ -4,6 +4,7 @@
 //! software-update-checker-cli を子プロセスで実行し、結果を Finding に変換して保存する。
 
 pub mod convert;
+pub mod golang;
 pub mod trivy;
 pub mod vex;
 
@@ -52,6 +53,9 @@ pub struct InputScan {
     #[serde(default)]
     pub warnings: Vec<String>,
     pub error: Option<String>,
+    /// go.mod の依存がビルドの対象でバイナリに入るか（Go のツールがあるときだけ）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go: Option<golang::GoBuild>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -142,6 +146,8 @@ struct Scanner<'a> {
     project: &'a str,
     app: &'a str,
     scanned_at: String,
+    /// Go のツール（見つからなければ None。go.mod の依存がバイナリに入るかは確かめない）
+    go: Option<Tool>,
 }
 
 /// 1 リポジトリ分の結果。
@@ -167,12 +173,22 @@ impl<'a> Scanner<'a> {
                 project: project.id(),
                 app: &app.id,
                 scanned_at: dm_core::time::now_utc(),
+                go: Some(golang::tool(ws)).filter(|t| t.resolve().is_ok()),
             },
             verified,
         ))
     }
 
-    fn scan_repo(&self, repo: &RepoDef, dir: &Path, managed: bool, line: Option<&str>, line_in_id: bool) -> RepoResult {
+    /// `go_root` は Go のモジュールのソースを取り出した場所（系列のブランチ。None なら `dir` にソースがある）
+    fn scan_repo(
+        &self,
+        repo: &RepoDef,
+        dir: &Path,
+        go_root: Option<&Path>,
+        managed: bool,
+        line: Option<&str>,
+        line_in_id: bool,
+    ) -> RepoResult {
         let mut out = RepoResult {
             scan: RepoScan {
                 repo: repo.id.clone(),
@@ -222,8 +238,14 @@ impl<'a> Scanner<'a> {
             );
         }
         for source in inputs {
-            let mut is =
-                InputScan { source: source.clone(), components: 0, findings: 0, warnings: Vec::new(), error: None };
+            let mut is = InputScan {
+                source: source.clone(),
+                components: 0,
+                findings: 0,
+                warnings: Vec::new(),
+                error: None,
+                go: None,
+            };
             if !dir.join(&source).is_file() {
                 is.error = Some(dm_core::text!("ファイルがありません", "File not found").get().into());
                 out.scan.inputs.push(is);
@@ -264,7 +286,10 @@ impl<'a> Scanner<'a> {
                         });
                     match parsed {
                         Err(e) => is.error = Some(e),
-                        Ok(c) => {
+                        Ok(mut c) => {
+                            if is_go_mod(&source) {
+                                is.go = self.go_build(repo, go_root.unwrap_or(dir), &source, &mut c.findings);
+                            }
                             is.components = c.components;
                             is.findings = c.findings.len();
                             is.warnings = c.warnings;
@@ -279,6 +304,30 @@ impl<'a> Scanner<'a> {
         }
         out
     }
+}
+
+impl Scanner<'_> {
+    /// go.mod の依存がバイナリに入るかを確かめ、入らないものの Finding を成果物に入らない扱いにする。
+    /// Go のツールが無ければ None（Finding は変えない）
+    fn go_build(&self, repo: &RepoDef, root: &Path, source: &str, findings: &mut [Finding]) -> Option<golang::GoBuild> {
+        let tool = self.go.as_ref()?;
+        let target = repo.go_target.clone().unwrap_or_else(|| golang::DEFAULT_TARGET.to_string());
+        let module_dir = root.join(source).parent().map(Path::to_path_buf).unwrap_or_else(|| root.to_path_buf());
+        let mut r = golang::GoBuild { target: target.clone(), ..Default::default() };
+        match golang::resolve(tool, &module_dir, &target, &repo.go_packages) {
+            Err(e) => r.error = Some(e.message),
+            Ok((packages, modules)) => {
+                r.packages = packages;
+                r.linked = modules.len();
+                r.not_linked = golang::apply(findings, source, &modules);
+            }
+        }
+        Some(r)
+    }
+}
+
+fn is_go_mod(source: &str) -> bool {
+    source == "go.mod" || source.ends_with("/go.mod")
 }
 
 fn sort_findings(findings: &mut [Finding]) {
@@ -303,7 +352,7 @@ pub fn scan_app(ws: &Workspace, project: &Project, app: &App) -> Result<AppScan>
         let lines: Vec<&LineDef> = app.lines.iter().filter(|l| l.repo == repo.id).collect();
         let mut results = Vec::new();
         if lines.is_empty() {
-            results.push(scanner.scan_repo(repo, &checkout.path, checkout.managed, None, false));
+            results.push(scanner.scan_repo(repo, &checkout.path, None, checkout.managed, None, false));
         }
         // 系列ごとに、そのブランチの入力ファイルをスキャンする（作業コピーのブランチと同じなら作業コピーのまま）
         let current = checkout.path.is_dir().then(|| dm_git::symbolic_ref(&git, &checkout.path, "HEAD")).flatten();
@@ -315,7 +364,7 @@ pub fn scan_app(ws: &Workspace, project: &Project, app: &App) -> Result<AppScan>
                     scan_line_branch(&scanner, &git, ws, project, app, repo, &checkout, l, b, multi)
                 }
                 _ => {
-                    let mut r = scanner.scan_repo(repo, &checkout.path, checkout.managed, Some(&l.id), multi);
+                    let mut r = scanner.scan_repo(repo, &checkout.path, None, checkout.managed, Some(&l.id), multi);
                     r.scan.branch = branch.map(str::to_string).or(current.clone());
                     r
                 }
@@ -343,6 +392,11 @@ pub fn scan_app(ws: &Workspace, project: &Project, app: &App) -> Result<AppScan>
 /// 系列のブランチの入力ファイルだけを取り出す場所（`state/projects/<p>/scan/lines/<system>/<line>`）
 fn line_dir(ws: &Workspace, project: &str, app: &str, line: &str) -> PathBuf {
     ws.project_state_dir(project).join("scan").join("lines").join(app).join(line)
+}
+
+/// 系列のブランチの Go のモジュールのソースを取り出す場所（`state/projects/<p>/scan/go/<system>/<line>`）
+fn go_dir(ws: &Workspace, project: &str, app: &str, line: &str) -> PathBuf {
+    ws.project_state_dir(project).join("scan").join("go").join(app).join(line)
 }
 
 /// 入力ファイルとして読むパスか（自動検出と同じ規則: 名前・深さ・飛ばすディレクトリ）
@@ -443,7 +497,28 @@ fn scan_line_branch(
         }
         Err(e) => return fail(e.message),
     };
-    let mut r = scanner.scan_repo(repo, &dest, checkout.managed, Some(&line.id), multi);
+    // Go のモジュールは、バイナリに入るかを確かめるためにソースも要る。入力ファイルとは別の場所に、
+    // コミットが変わったときだけ取り出す
+    let go_root = go_dir(ws, project.id(), &app.id, &line.id);
+    if scanner.go.is_some() {
+        let all = dm_git::tree_files(git, &checkout.path, &rev).unwrap_or_default();
+        let mods: Vec<&str> = all
+            .iter()
+            .filter(|f| is_go_mod(f) && is_input_path(f) && !excluded.contains(f))
+            .filter(|f| repo.scan.is_empty() || repo.scan.contains(f))
+            .map(|f| f.strip_suffix("go.mod").unwrap_or("").trim_end_matches('/'))
+            .collect();
+        for m in mods {
+            let target = if m.is_empty() { go_root.clone() } else { go_root.join(m) };
+            let marker = target.join(".dm-rev");
+            if fs::read_to_string(&marker).ok().as_deref() != Some(rev.as_str())
+                && dm_git::export_dir(git, &checkout.path, &rev, m, &target).is_ok()
+            {
+                let _ = fs::write(&marker, &rev);
+            }
+        }
+    }
+    let mut r = scanner.scan_repo(repo, &dest, Some(&go_root), checkout.managed, Some(&line.id), multi);
     r.scan.excluded = excluded;
     r.scan.branch = Some(branch.to_string());
     r.scan.commit = Some(rev);
@@ -476,7 +551,7 @@ pub fn scan_dir(
     let lines: Vec<&LineDef> = app.lines.iter().filter(|l| l.repo == repo.id).collect();
     // 系列の指定が無ければ、リポジトリの系列が 1 つのときはそれとみなす
     let line = line.or_else(|| (lines.len() == 1).then(|| lines[0].id.as_str()));
-    let mut r = scanner.scan_repo(repo, dir, true, line, lines.len() > 1);
+    let mut r = scanner.scan_repo(repo, dir, None, true, line, lines.len() > 1);
     sort_findings(&mut r.findings);
     Ok(DirScan {
         scanned_at: scanner.scanned_at,
