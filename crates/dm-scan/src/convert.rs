@@ -60,6 +60,8 @@ fn component(v: &Value) -> ComponentRef {
         version: s(v, "version"),
         purl: s(v, "purl"),
         direct: v.get("direct").and_then(Value::as_bool),
+        scope: s(v, "scope"),
+        optional: v.get("optional").and_then(Value::as_bool).unwrap_or(false),
     }
 }
 
@@ -124,7 +126,8 @@ pub fn convert(doc: &Value, ctx: &Context) -> Result<Converted, String> {
         },
         kind,
         severity,
-        priority: priority(kind, severity, kev, epss),
+        // 成果物に入らない依存（test・provided・dev など）は、入るものの後ろに並べる。深刻度は変えない
+        priority: priority(kind, severity, kev, epss) + if c.shipped() { 0 } else { NOT_SHIPPED_PRIORITY },
         title,
         project: ctx.project.into(),
         app: ctx.app.into(),
@@ -288,6 +291,29 @@ mod tests {
         assert_eq!(out.findings[0].id, again.findings[0].id);
         let ids: std::collections::BTreeSet<&str> = out.findings.iter().map(|f| f.id.as_str()).collect();
         assert_eq!(ids.len(), out.findings.len());
+    }
+
+    #[test]
+    fn keeps_scope_and_orders_unshipped_last() {
+        let vuln = |name: &str, scope: Option<&str>, optional: bool| {
+            serde_json::json!({"type": "vulnerability",
+                "component": {"ecosystem": "maven", "group": "g", "name": name, "version": "1", "scope": scope, "optional": optional},
+                "vulnerability": {"id": format!("GHSA-{name}"), "severity": "medium"}})
+        };
+        let doc = serde_json::json!({
+            "tool": {"name": "software-update-checker", "version": "0.3.3"},
+            "findings": [vuln("t", Some("test"), false), vuln("p", Some("provided"), false), vuln("o", Some("compile"), true), vuln("old", None, false)],
+            "components": []
+        });
+        let out = convert(&doc, &ctx()).unwrap();
+        let order: Vec<(&str, bool)> =
+            out.findings.iter().map(|f| (f.component.name.as_str(), f.component.shipped())).collect();
+        // 入る依存（optional・範囲の分からない古い形を含む）が先、test・provided は後ろ。深刻度は変えない
+        assert_eq!(order, [("o", true), ("old", true), ("p", false), ("t", false)]);
+        assert!(out.findings.iter().all(|f| f.severity == Severity::Medium));
+        assert!(out.findings[0].component.optional);
+        assert_eq!(out.findings[3].component.scope.as_deref(), Some("test"));
+        assert!(out.findings[2].priority >= NOT_SHIPPED_PRIORITY);
     }
 
     #[test]

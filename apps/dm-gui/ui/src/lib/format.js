@@ -11,6 +11,16 @@ export const severityLabel = tmap({
   info: '情報',
 });
 
+// 依存の範囲（成果物に入らないものだけ札を出す。compile・runtime は出さない）
+export const scopeLabel = tmap({
+  test: 'テストだけ',
+  dev: '開発だけ',
+  provided: '実行環境が用意',
+  import: 'BOM の取り込み',
+  parent: '親 POM',
+  system: 'system',
+});
+
 export const kindLabel = tmap({
   malicious: '悪意あるパッケージ',
   vulnerability: '脆弱性',

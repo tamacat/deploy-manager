@@ -68,7 +68,23 @@ pub struct RepoScan {
     pub path: String,
     pub managed: bool,
     pub inputs: Vec<InputScan>,
+    /// 設定（`scan_exclude`）でスキャンから外した入力ファイル
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<String>,
     pub error: Option<String>,
+}
+
+/// スキャンから外すパスか（`*` の glob に一致するか、書いたディレクトリの下にある）。
+pub fn is_excluded(path: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|p| {
+        let p = p.trim_end_matches('/');
+        dm_core::pattern::glob_match(p, path) || {
+            // ディレクトリ: その下すべて（`*` を含む形も、先頭の部分で照らす）
+            let depth = p.split('/').count();
+            let head: Vec<&str> = path.split('/').take(depth).collect();
+            head.len() == depth && path.split('/').count() > depth && dm_core::pattern::glob_match(p, &head.join("/"))
+        }
+    })
 }
 
 /// システム 1 つのスキャン結果（`state/projects/<project>/scan/<app>.json` に保存）。
@@ -205,6 +221,7 @@ impl<'a> Scanner<'a> {
                 path: dir.display().to_string(),
                 managed,
                 inputs: Vec::new(),
+                excluded: Vec::new(),
                 error: None,
             },
             tool: None,
@@ -229,7 +246,10 @@ impl<'a> Scanner<'a> {
             });
             return out;
         }
-        let inputs = if repo.scan.is_empty() { detect_inputs(dir) } else { repo.scan.clone() };
+        let found = if repo.scan.is_empty() { detect_inputs(dir) } else { repo.scan.clone() };
+        let (excluded, inputs): (Vec<String>, Vec<String>) =
+            found.into_iter().partition(|f| is_excluded(f, &repo.scan_exclude));
+        out.scan.excluded = excluded;
         if inputs.is_empty() {
             out.scan.error = Some(
                 dm_core::text!(
@@ -433,6 +453,7 @@ fn scan_line_branch(
             path: checkout.path.display().to_string(),
             managed: checkout.managed,
             inputs: Vec::new(),
+            excluded: Vec::new(),
             error: Some(msg),
         },
         tool: None,
@@ -455,10 +476,19 @@ fn scan_line_branch(
             "Branch {branch} is not available locally (collecting fetches it)"
         ));
     };
-    if let Err(e) = extract_inputs(git, &checkout.path, &rev, &dest, &repo.scan) {
-        return fail(e.message);
-    }
+    let excluded = match extract_inputs(git, &checkout.path, &rev, &dest, &repo.scan) {
+        Ok(all) => {
+            // 外したファイルは取り出した場所から消す（scan_repo でも外すが、残さない）
+            let ex: Vec<String> = all.into_iter().filter(|f| is_excluded(f, &repo.scan_exclude)).collect();
+            for f in &ex {
+                let _ = fs::remove_file(dest.join(f));
+            }
+            ex
+        }
+        Err(e) => return fail(e.message),
+    };
     let mut r = scanner.scan_repo(repo, &dest, checkout.managed, Some(&line.id), multi);
+    r.scan.excluded = excluded;
     r.scan.branch = Some(branch.to_string());
     r.scan.commit = Some(rev);
     r.scan.path = checkout.path.display().to_string();
@@ -562,6 +592,22 @@ pub fn load_app_scan(ws: &Workspace, project: &str, app: &str) -> Result<Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excludes_paths_by_pattern_and_directory() {
+        let ex = |patterns: &[&str], path: &str| {
+            is_excluded(path, &patterns.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        // ディレクトリ（`*` を含む形も）なら、その下すべて
+        assert!(ex(&["sources/*/sass/icons"], "sources/zabbix-7.0.32/sass/icons/package-lock.json"));
+        assert!(ex(&["sources/*/sass/icons/"], "sources/zabbix-8.0.0/sass/icons/package-lock.json"));
+        assert!(!ex(&["sources/*/sass/icons"], "sources/zabbix-7.0.32/src/go/go.mod"));
+        // ファイルそのもの、`*` の glob
+        assert!(ex(&["web/package-lock.json"], "web/package-lock.json"));
+        assert!(ex(&["*/package-lock.json"], "web/package-lock.json"));
+        assert!(!ex(&["web"], "webapp/package-lock.json"));
+        assert!(!ex(&[], "pom.xml"));
+    }
 
     #[test]
     fn detects_inputs_and_skips_vendor_dirs() {

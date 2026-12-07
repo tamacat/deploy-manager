@@ -21,7 +21,7 @@
     generic: 'repo.git',
   };
 
-  const blank = () => ({ id: '', forge: forges[0]?.id ?? '', path: '', url: '', branch: '', updater: '', jdk: '' });
+  const blank = () => ({ id: '', forge: forges[0]?.id ?? '', path: '', url: '', branch: '', updater: '', jdk: '', exclude: '' });
   let f = $state(blank());
   let probe = $state(null);
   let probing = $state(false);
@@ -38,6 +38,7 @@
         branch: source.branch ?? '',
         updater: source.updater ?? '',
         jdk: source.update?.jdk ? String(source.update.jdk) : '',
+        exclude: (source.scan_exclude ?? []).join('\n'),
       };
     } else f = blank();
   });
@@ -63,13 +64,14 @@
   }
 
   async function save() {
-    const input = { system, source: f.id, forge: f.forge, path: f.path, url: f.url, branch: f.branch, updater: f.updater, jdk: f.updater ? f.jdk : '' };
+    const input = { system, source: f.id, forge: f.forge, path: f.path, url: f.url, branch: f.branch, updater: f.updater, jdk: f.updater ? f.jdk : '', scan_exclude: f.exclude };
     if (source) await act(t('ソース {id} の変更', { id: f.id }), 'source.update', input, { inDialog: true });
     else {
       if (!input.url) delete input.url;
       if (!input.branch) delete input.branch;
       if (!input.updater) delete input.updater;
       if (!input.jdk) delete input.jdk;
+      if (!input.scan_exclude.trim()) delete input.scan_exclude;
       await act(t('ソース {id} の連携', { id: f.id }), 'source.create', input, { inDialog: true });
     }
   }
@@ -121,6 +123,10 @@
     </label>
     {#if f.jdk.trim() && !/^\d+$/.test(f.jdk.trim())}<span class="small bad-text">{t('数で入れてください（例: 21）')}</span>{/if}
   {/if}
+  <label class="field">{t('スキャンから外すパス（1 行に 1 つ。リポジトリからの相対パスで、* を使えます。ディレクトリならその下すべて）')}
+    <textarea rows="2" class="mono" bind:value={f.exclude} placeholder="sources/*/sass/icons"></textarea>
+    <span class="small muted">{t('成果物に入らない道具の lock ファイル（上流のソースにある開発用の package-lock.json など）を外します。外したファイルはスキャンの結果に残ります。')}</span>
+  </label>
   <div class="row">
     <button type="button" onclick={test} disabled={probing || !f.forge || !f.path.trim()}>{probing ? t('確かめています…') : t('確かめる')}</button>
     <span class="small muted">{t('git ls-remote でブランチとタグを、対応するホスティングでは API で PR を読みます（読むだけ）')}</span>

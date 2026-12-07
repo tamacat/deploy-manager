@@ -1861,14 +1861,14 @@ fn valid_ref_name(s: &str) -> bool {
 }
 
 /// push 先（リモート名、URL、git ホスティング接続、ホスティング上のパス）。
-struct Target {
-    remote: String,
-    url: String,
-    forge: String,
-    path: String,
+pub(crate) struct Target {
+    pub(crate) remote: String,
+    pub(crate) url: String,
+    pub(crate) forge: String,
+    pub(crate) path: String,
 }
 
-fn target_of(p: &Project, app: &App, repo_id: &str, remote: Option<&str>) -> Result<Target> {
+pub(crate) fn target_of(p: &Project, app: &App, repo_id: &str, remote: Option<&str>) -> Result<Target> {
     let repo = app.repo(repo_id).ok_or_else(|| {
         Error::invalid(dm_core::tr!(
             "デプロイ管理の反映先のリポジトリ {repo_id} がシステム {} にありません",
@@ -1896,7 +1896,7 @@ fn target_of(p: &Project, app: &App, repo_id: &str, remote: Option<&str>) -> Res
 }
 
 /// push / ls-remote に使う git（dm を資格情報ヘルパーにする設定と、その環境変数）。
-fn git_for(ctx: &Context, p: &Project, forge: &str) -> (dm_exec::Tool, Vec<String>) {
+pub(crate) fn git_for(ctx: &Context, p: &Project, forge: &str) -> (dm_exec::Tool, Vec<String>) {
     let mut tool = git_tool(ctx);
     let config = crate::auth::git_helper_config(ctx, p, forge);
     if !config.is_empty() {

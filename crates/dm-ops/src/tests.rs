@@ -395,6 +395,27 @@ fn links_forges_and_sources() {
     assert!(err.message.contains("JDK 21 の場所がありません"), "{err}");
     run(&c, "source.update", json!({ "project": "link", "system": "app", "source": "app", "jdk": "" }));
     assert!(!std::fs::read_to_string(&f).unwrap().contains("jdk"));
+    // スキャンから外すパス（改行・カンマ区切り → 配列。空で消す。リポジトリの外は書けない）
+    let v = run(
+        &c,
+        "source.update",
+        json!({ "project": "link", "system": "app", "source": "app", "scan_exclude": "sources/*/sass/icons/
+./docs, " }),
+    );
+    assert_eq!(v["changed"], json!(["scan_exclude"]), "{v}");
+    assert!(std::fs::read_to_string(&f).unwrap().contains(r#"scan_exclude = ["sources/*/sass/icons", "docs"]"#));
+    let s = run(&c, "project.structure", json!({ "project": "link" }));
+    assert!(s.to_string().contains("sources/*/sass/icons"), "構成に出る");
+    assert!(
+        execute(
+            &c,
+            "source.update",
+            &json!({ "project": "link", "system": "app", "source": "app", "scan_exclude": "../x" })
+        )
+        .is_err()
+    );
+    run(&c, "source.update", json!({ "project": "link", "system": "app", "source": "app", "scan_exclude": "" }));
+    assert!(!std::fs::read_to_string(&f).unwrap().contains("scan_exclude"));
 
     // 2 つ目は 1 つ目の後ろ（[[line]] より前）に入る。コメントは残る
     let text = std::fs::read_to_string(&f).unwrap();
@@ -1880,7 +1901,7 @@ fn lists_findings_with_severity_counts() {
         json!({
             "id": id, "kind": "vulnerability", "severity": severity, "priority": 10, "title": id,
             "project": "billing", "system": "web-api", "repo": "app", "line": line, "source": "pom.xml",
-            "component": { "ecosystem": "maven", "name": "x" },
+            "component": { "ecosystem": "maven", "name": "x", "scope": if id == "c" { "test" } else { "compile" } },
             "detected_by": "test", "detected_at": "2026-12-06T00:00:00Z",
         })
     };
@@ -1904,5 +1925,175 @@ fn lists_findings_with_severity_counts() {
     let v = run(&c, "finding.list", json!({ "project": "billing", "system": "web-api", "min_severity": "high" }));
     assert_eq!(v["total"], 3, "{v}");
     assert_eq!(v["counts"]["critical"], 1, "{v}");
+    // 成果物に入る依存だけ（c は test）。除いた数は返す
+    let v = run(&c, "finding.list", json!({ "project": "billing", "system": "web-api", "shipped_only": true }));
+    assert_eq!((v["total"].as_u64(), v["not_shipped"].as_u64()), (Some(3), Some(1)), "{v}");
+    assert_eq!(v["counts"].get("low"), None, "{v}");
+    let all = run(&c, "finding.list", json!({ "project": "billing", "system": "web-api" }));
+    let c_brief = all["findings"].as_array().unwrap().iter().find(|f| f["id"] == "c").unwrap().clone();
+    assert_eq!((c_brief["scope"].as_str(), c_brief["shipped"].as_bool()), (Some("test"), Some(false)));
     std::fs::remove_dir_all(&c.ws.state_dir).ok();
+}
+
+/// リリース（旧 M5）: 系列のブランチにタグを打って push し（手元の bare リポジトリ）、
+/// CI が出す成果物（Maven の版。手元のモックサーバ）が出たら確認済みにする。
+#[test]
+fn release_tag_and_verify() {
+    use dm_http::mock::{Reply, Server};
+    use std::process::Command;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let root = std::env::temp_dir().join(format!("dm-ops-release-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |cwd: &Path, args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(cwd).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    let ident = |cwd: &Path| {
+        for (k, v) in [
+            ("user.email", "rel@example.invalid"),
+            ("user.name", "rel"),
+            ("commit.gpgsign", "false"),
+            ("tag.gpgsign", "false"),
+        ] {
+            git(cwd, &["config", k, v]);
+        }
+    };
+    // 開発のリポジトリ（v1.0.0 のタグの後に 1 コミット）
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    ident(&src);
+    std::fs::write(src.join("a.txt"), "1").unwrap();
+    git(&src, &["add", "."]);
+    git(&src, &["commit", "-q", "-m", "1.0.0"]);
+    git(&src, &["tag", "-a", "v1.0.0", "-m", "1.0.0"]);
+    std::fs::write(src.join("a.txt"), "2").unwrap();
+    git(&src, &["commit", "-q", "-am", "fix"]);
+    let head = git(&src, &["rev-parse", "HEAD"]);
+    let first = git(&src, &["rev-parse", "HEAD~1"]);
+    let origin = root.join("origin.git");
+    git(&root, &["clone", "-q", "--bare", src.to_str().unwrap(), origin.to_str().unwrap()]);
+
+    // Maven（CI が 1.0.1 を出したかどうかを切り替える）
+    let published = Arc::new(AtomicBool::new(false));
+    let flag = published.clone();
+    let mvn = Server::start(move |req| match req.path.as_str() {
+        "/maven2/org/ex/app/maven-metadata.xml" => {
+            let extra = if flag.load(Ordering::SeqCst) { "<version>1.0.1</version>" } else { "" };
+            Reply::text(
+                200,
+                &format!(
+                    "<metadata><versioning><versions><version>1.0.0</version>{extra}</versions></versioning></metadata>"
+                ),
+            )
+        }
+        _ => Reply::text(404, ""),
+    });
+
+    // 管理リポジトリ（環境なし、git）
+    let mgmt = root.join("oss");
+    let w = |rel: &str, text: String| {
+        let p = mgmt.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    w("project.toml", "id = \"oss\"\n".into());
+    w("forges/plain.toml", "kind = \"generic\"\n".into());
+    w("channels/mvn.toml", format!("kind = \"maven\"\nurl = \"{}/maven2/\"\n", mvn.url()));
+    w(
+        "systems/app/system.toml",
+        format!(
+            r#"[[source]]
+id = "app"
+remotes = [{{ name = "origin", forge = "plain", path = "o/app", url = "{}", primary = true }}]
+
+[[line]]
+id = "1.0"
+source = "app"
+branch = "main"
+versions = "1.0.*"
+release_tag = "v{{version}}"
+
+[[line.artifact]]
+id = "jar"
+kind = "maven"
+channel = "mvn"
+coordinates = "org.ex:app"
+"#,
+            file_url(&origin)
+        ),
+    );
+    git(&mgmt, &["init", "-q", "-b", "main"]);
+    ident(&mgmt);
+    git(&mgmt, &["add", "-A"]);
+    git(&mgmt, &["commit", "-q", "-m", "init"]);
+    let ws_file = root.join("workspace.toml");
+    std::fs::write(&ws_file, "[[project]]\nid = \"oss\"\npath = \"oss\"\n").unwrap();
+    let mut ws = Workspace::load(&ws_file).unwrap();
+    ws.state_dir = root.join("state");
+    let c = Context::new(ws, Actor { kind: ActorKind::Human, id: "rel".into() }, Channel::Cli);
+    // ツールが管理する clone を作り、タグを打つための名前を付ける（タグは注釈付き）
+    run(&c, "inventory.collect", json!({ "project": "oss", "no_network": true }));
+    let clone = c.ws.checkout("oss", "app", "app").unwrap().path;
+    ident(&clone);
+
+    let input = |version: &str| json!({ "project": "oss", "system": "app", "line": "1.0", "version": version });
+    let with = |mut v: Value, k: &str, x: Value| {
+        v[k] = x;
+        v
+    };
+    // 確かめるだけ: 版の形・既存のタグ・ブランチに無いコミットは断る
+    assert!(execute(&c, "release.create", &with(input("2.0.0"), "dry_run", true.into())).is_err(), "版の形に合わない");
+    let dry = run(&c, "release.create", with(input("1.0.0"), "dry_run", true.into()));
+    assert_eq!(dry["ready"], false, "v1.0.0 はリモートにある: {dry}");
+    let dry =
+        run(&c, "release.create", with(with(input("1.0.1"), "commit", "deadbeef".into()), "dry_run", true.into()));
+    assert_eq!(dry["ready"], false, "{dry}");
+    let dry = run(&c, "release.create", with(input("1.0.1"), "dry_run", true.into()));
+    assert_eq!(
+        (dry["ready"].as_bool(), dry["tag"].as_str(), dry["commit"].as_str()),
+        (Some(true), Some("v1.0.1"), Some(head.as_str())),
+        "{dry}"
+    );
+    assert_eq!(dry["artifacts"][0]["coordinates"], "org.ex:app");
+    assert!(git(&origin, &["tag", "--list", "v1.0.1"]).is_empty(), "dry_run は push しない");
+
+    // AI は打てない
+    let ai = Context::new(c.ws.clone(), Actor { kind: ActorKind::Agent, id: "claude".into() }, Channel::Mcp);
+    assert!(execute(&ai, "release.create", &input("1.0.1")).is_err());
+
+    // タグを打って push する
+    let out = run(&c, "release.create", input("1.0.1"));
+    assert_eq!(out["pushed"], true, "{out}");
+    assert_eq!(git(&origin, &["rev-parse", "v1.0.1^{commit}"]), head);
+    assert_eq!(git(&origin, &["cat-file", "-t", "v1.0.1"]), "tag", "注釈付きタグ");
+    assert!(git(&mgmt, &["log", "-1", "--format=%s"]).contains("v1.0.1"));
+    assert!(execute(&c, "release.create", &input("1.0.1")).is_err(), "同じ版は 2 度打たない");
+
+    // CI がまだ: 確かめられない
+    let v = run(&c, "release.verify", json!({ "project": "oss", "system": "app", "line": "1.0" }));
+    assert_eq!((v["verified"].as_bool(), v["tag_seen"].as_bool()), (Some(false), Some(true)), "{v}");
+    assert_eq!(v["artifacts"][0]["found"], false);
+    // CI が出した: 確認済み
+    published.store(true, Ordering::SeqCst);
+    let v = run(&c, "release.verify", json!({ "project": "oss", "system": "app", "line": "1.0", "version": "1.0.1" }));
+    assert_eq!(v["verified"], true, "{v}");
+    let list = run(&c, "release.list", json!({ "project": "oss", "system": "app" }));
+    assert_eq!(list["releases"][0]["state"], "verified", "{list}");
+    assert!(
+        execute(&c, "release.verify", &json!({ "project": "oss", "system": "app", "line": "1.0" })).is_err(),
+        "確かめていないリリースは無い"
+    );
+
+    // 前のコミットを指定して打つ（ブランチに含まれるコミット）
+    let dry =
+        run(&c, "release.create", with(with(input("1.0.2"), "commit", first[..10].into()), "dry_run", true.into()));
+    assert_eq!((dry["ready"].as_bool(), dry["commit"].as_str()), (Some(true), Some(first.as_str())), "{dry}");
+    assert!(dry["warnings"][0].as_str().unwrap_or("").contains("v1.0.0"), "前のリリースと同じコミット: {dry}");
+    // システムは記録があるので削除しない
+    assert!(execute(&c, "system.delete", &json!({ "project": "oss", "system": "app" })).is_err());
+    std::fs::remove_dir_all(&root).ok();
 }

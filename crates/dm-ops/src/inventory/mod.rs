@@ -260,7 +260,7 @@ impl<'a> Session<'a> {
     }
 }
 
-fn collect(ctx: &Context, input: &Value) -> Result<Value> {
+pub(crate) fn collect(ctx: &Context, input: &Value) -> Result<Value> {
     let p = load(ctx, input)?;
     let (only_app, only_line) = (opt(input, "system"), opt(input, "line"));
     if only_line.is_some() && only_app.is_none() {

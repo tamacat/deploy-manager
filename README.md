@@ -156,6 +156,8 @@ dm -p tamacat change list --system libs --line dao-1.x
 
 `change propose --line` は系列のブランチを元に、系列の `updater` と `update`（`jdk` など）で提案します。系列に JDK が無ければソースの `update.jdk` を使い（画面ではソースと系列のダイアログの「ビルドに使う JDK」）、どちらも無ければアダプタを動かす前に止めます。
 画面のスキャンは、すべてのシステムをまとめても、システムのカードから 1 つずつでも行えます。
+Finding には依存の範囲（`scope`）が付き、成果物に入らない依存（test・provided・dev など）は優先度が後ろになります（深刻度は変えません）。`finding list --shipped-only` と画面の「成果物に入る依存だけ」（既定）で除けます。範囲を出すには software-update-checker-cli が `component.scope` を JSON に出す版である必要があります。
+成果物に入らない道具の lock ファイル（上流のソースにある開発用の package-lock.json など）は、ソースの `scan_exclude`（画面ではソースのダイアログの「スキャンから外すパス」）でスキャンから外せます。
 `change adopt` は GitHub の開いている PR の head を手元に取得し、PR の宛先のブランチの系列の ChangeRequest にします（GitHub には書き込みません）。dependabot・Snyk の題名から更新の内容を読みます。取り込んだ後は、ほかの提案と同じく検証・承認・反映に進めます。
 
 上流の新しい版は、`upstream` に上流の git リポジトリを書くと、収集のときにタグから調べます（検査の `upstream_outdated`）。
@@ -200,6 +202,7 @@ dm -p billing ledger verify
 
 承認は、提案者以外の人が、git の SSH / GPG 署名付きコミットで行います（`git config gpg.format ssh`、`user.signingkey`）。
 環境を使わないシステムは、承認した提案を `change merge`（画面では変更の詳細の「取り込み」）で系列のブランチへ fast-forward で push して完了します（`--dry_run=true` で確かめるだけ）。
+リリースは `release create --system <s> --line <l> --version <版>` で系列のブランチにリリースのタグ（`release_tag` の形）を打って push し、CI が成果物を作り終えたら `release verify` で Maven の版とイメージのタグが出たかを確かめます（画面では系列の詳細の「リリースのタグを打つ」と「リリースの記録」）。タグを打つのは人だけです。
 1 人で保守するプロジェクトでは、`project.toml` の `self_approval = true`（画面では構成のプロジェクトの設定「提案者自身の承認を認める」）で提案者自身も承認でき、その承認は「提案者自身の承認」として記録に残ります。
 署名の検証には管理リポジトリ直下の `allowed_signers`（`git` の形式。プリンシパルは承認者の `user.email`）を使います。
 CLI の操作主体の ID は `DM_ACTOR_ID`（省略時はログオン名）で、`roles.toml` の `user:<ID>` と照合します。

@@ -6,7 +6,7 @@
   import ProposeProgress from '../components/ProposeProgress.svelte';
   import Tabs from '../components/Tabs.svelte';
   import { t, tmap } from '../lib/i18n.js';
-  import { actor, severityLabel, shortDigest, stateLabel, stateTone, time } from '../lib/format.js';
+  import { actor, scopeLabel, severityLabel, shortDigest, stateLabel, stateTone, time } from '../lib/format.js';
   import {
     ciLabel,
     ciTone,
@@ -18,7 +18,7 @@
     severityText,
     severityTone,
   } from '../lib/inventory.js';
-  import { act, call, go, notice, ui } from '../lib/state.svelte.js';
+  import { act, call, go, notice, refresh, ui } from '../lib/state.svelte.js';
 
   let { app, line } = $props();
   let tab = $state('overview');
@@ -36,12 +36,13 @@
   let adopting = $state(null);
 
   async function load() {
-    const [inv, check, diff, crs, scan] = await Promise.all([
+    const [inv, check, diff, crs, scan, rel] = await Promise.all([
       call('inventory.show', { system: app, line }),
       call('inventory.check', { system: app, line }).catch(() => null),
       call('inventory.diff', { system: app, line }).catch(() => null),
       call('change.list', { system: app, line }).catch(() => []),
       call('finding.list', { system: app, line, limit: 500 }).catch(() => null),
+      call('release.list', { system: app, line }).catch(() => null),
     ]);
     const l = inv.lines[0];
     const repo = (inv.repos ?? []).find((r) => r.repo === l.repo);
@@ -50,7 +51,7 @@
     const changes = (diff?.changes ?? []).filter((c) => c.line === line || (c.line == null && c.repo === l.repo));
     // 取り込み済みの PR（進行中の ChangeRequest）
     const adopted = new Map(crs.filter((c) => c.adopted && !TERMINAL.includes(c.state)).map((c) => [c.adopted.id, c.change]));
-    return { inv, l, repo, findings, link, diff, changes, crs, adopted, scan };
+    return { inv, l, repo, findings, link, diff, changes, crs, adopted, scan, releases: rel?.releases ?? [] };
   }
 
   async function collect() {
@@ -92,6 +93,72 @@
     }
   }
 
+  // リリース: 系列のブランチにタグを打って push する（release.create）。先に dry_run で条件と push 先を見せる
+  let releasing = $state(false);
+  let relVersion = $state('');
+  let relPlan = $state(null);
+  let relChecking = $state(false);
+  let lastRelease = $state(null);
+
+  // 前のリリースの版からの候補: 最後が日付（20261204）なら今日の日付、ほかは最後の数字を 1 つ進める（1.7.0 → 1.7.1）
+  function nextVersion(v) {
+    const m = /^(.*?)(\d+)$/.exec(v ?? '');
+    if (!m) return '';
+    if (/^20\d{6}$/.test(m[2])) {
+      const d = new Date();
+      const today = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+      return today > m[2] ? `${m[1]}${today}` : '';
+    }
+    return `${m[1]}${Number(m[2]) + 1}`;
+  }
+
+  function openRelease(l) {
+    lastRelease = l.release?.version ?? null;
+    relVersion = nextVersion(lastRelease);
+    relPlan = null;
+    releasing = true;
+  }
+
+  let relSeq = 0;
+  $effect(() => {
+    if (!releasing) return;
+    const version = relVersion.trim();
+    const seq = ++relSeq;
+    relPlan = null;
+    if (!version) return;
+    relChecking = true;
+    const timer = setTimeout(() => {
+      call('release.create', { system: app, line, version, dry_run: true })
+        .then((v) => seq === relSeq && (relPlan = v))
+        .catch((e) => seq === relSeq && (relPlan = { error: e.message }))
+        .finally(() => seq === relSeq && (relChecking = false));
+    }, 400);
+    return () => clearTimeout(timer);
+  });
+
+  async function doRelease() {
+    const version = relVersion.trim();
+    await act(t('{target} のリリース {version}', { target: `${app}/${line}`, version }), 'release.create', { system: app, line, version }, { inDialog: true });
+    tab = 'releases';
+  }
+
+  let verifying = $state(null);
+  let verified = $state({});
+  async function verifyRelease(r) {
+    verifying = r.version;
+    try {
+      const v = await call('release.verify', { system: app, line, version: r.version });
+      verified[r.version] = v;
+      if (v.verified) notice('ok', t('{tag} の成果物がそろいました', { tag: r.tag }));
+      else notice('info', t('{tag} の成果物はまだそろっていません', { tag: r.tag }));
+      refresh();
+    } catch (e) {
+      notice('bad', e.message, 0);
+    } finally {
+      verifying = null;
+    }
+  }
+
   const basisText = tmap({ release_tag: 'git のリリースタグ', label: 'イメージのラベル（revision）', time: 'イメージの作成日時', version: '版' });
   const linkFor = (link, id) => link?.artifacts?.find((a) => a.id === id);
 </script>
@@ -110,6 +177,7 @@
         <div class="row">
           <span class="muted small">{t('{time} に収集', { time: time(d.inv.collected_at) })}</span>
           <button disabled={collecting} onclick={collect}>{collecting ? t('収集中…') : t('この系列を収集')}</button>
+          {#if l.release !== undefined}<button onclick={() => openRelease(l)}>{t('リリースのタグを打つ')}</button>{/if}
           <button class="primary" onclick={() => (proposing = true)}>{t('更新を提案')}</button>
         </div>
       </header>
@@ -126,6 +194,7 @@
           { id: 'findings', label: t('指摘'), count: d.findings.length },
           { id: 'scan', label: t('依存の検出'), count: d.scan?.findings?.length ?? 0 },
           { id: 'crs', label: t('変更'), count: d.crs.length },
+          { id: 'releases', label: t('リリースの記録'), count: d.releases.length },
           { id: 'changes', label: t('前回からの変化'), count: d.changes.length },
         ]}
         bind:active={tab} />
@@ -367,7 +436,7 @@
                   {#each d.scan.findings as f (f.id)}
                     <tr>
                       <td class="nowrap"><Badge tone="sev-{f.severity}">{severityLabel[f.severity] ?? f.severity}</Badge>{#if f.kev} <Badge tone="bad">KEV</Badge>{/if}</td>
-                      <td class="mono small">{f.component}</td>
+                      <td class="mono small">{f.component}{#if scopeLabel[f.scope]} <Badge tone="muted">{scopeLabel[f.scope]}</Badge>{/if}{#if f.optional} <Badge tone="muted">optional</Badge>{/if}</td>
                       <td class="mono small nowrap">{f.version ?? '—'} → {f.fix ?? '—'}</td>
                       <td class="small">{f.title}</td>
                     </tr>
@@ -400,6 +469,54 @@
               </table>
             {:else}
               <div class="empty">{t('この系列の ChangeRequest はありません')}</div>
+            {/if}
+          </div>
+        </section>
+      {:else if tab === 'releases'}
+        <section class="card">
+          <header><h2>{t('リリースの記録')}</h2><span class="muted small">{t('このツールで打ったタグ。成果物は CI が作り、「確かめる」で Maven の版とイメージのタグが出たかを見ます')}</span></header>
+          <div class="flush">
+            {#if d.releases.length}
+              <table>
+                <thead><tr><th>{t('版')}</th><th>{t('タグ')}</th><th>{t('コミット')}</th><th>{t('状態')}</th><th>{t('成果物')}</th><th>{t('打った人')}</th><th>{t('日時')}</th><th></th></tr></thead>
+                <tbody>
+                  {#each d.releases as r (r.version)}
+                    {@const v = verified[r.version]}
+                    {@const arts = v?.artifacts ?? r.artifacts}
+                    <tr>
+                      <td class="mono">{r.version}</td>
+                      <td class="mono">{r.tag}</td>
+                      <td class="mono small">{r.commit.slice(0, 10)}</td>
+                      <td>
+                        {#if r.state === 'verified'}<Badge tone="ok">{t('確認済み')}</Badge>
+                        {:else}<Badge tone="warn">{t('成果物を待っている')}</Badge>{/if}
+                        {#if v?.ci && v.ci.state}<Badge tone={ciTone[v.ci.state]}>CI {ciLabel[v.ci.state] ?? v.ci.state}</Badge>{/if}
+                      </td>
+                      <td class="small">
+                        {#each arts ?? [] as a (a.id)}
+                          <div>
+                            <Badge tone={a.found ? 'ok' : 'warn'}>{a.found ? t('あり') : t('まだ無い')}</Badge>
+                            <span class="mono">{a.kind === 'maven' ? `${a.coordinates}:${a.version}` : `${a.repository}:${a.tag ?? r.version}`}</span>
+                            {#if a.error}<div class="bad-text selectable">{a.error}</div>{/if}
+                          </div>
+                        {:else}
+                          <span class="muted">—</span>
+                        {/each}
+                        {#if v && !v.tag_seen}<div class="bad-text">{t('集めた状態にタグ {tag} が見えません', { tag: r.tag })}</div>{/if}
+                      </td>
+                      <td class="small">{actor(r.actor)}</td>
+                      <td class="small muted">{time(r.at)}</td>
+                      <td>
+                        {#if r.state !== 'verified'}
+                          <button class="small" disabled={verifying !== null} onclick={() => verifyRelease(r)}>{verifying === r.version ? t('確かめています…') : t('確かめる')}</button>
+                        {/if}
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <div class="empty">{t('このツールで打ったリリースはまだありません')}</div>
             {/if}
           </div>
         </section>
@@ -459,6 +576,44 @@
   <ProposeProgress active={running} system={app} {line} />
 </Modal>
 
+<Modal
+  bind:open={releasing}
+  title={t('{target} のリリースのタグを打つ', { target: `${app} / ${line}` })}
+  confirmLabel={t('タグを push する')}
+  canConfirm={!!relPlan?.ready && relPlan.version === relVersion.trim()}
+  onconfirm={doRelease}>
+  <p class="muted small" style="margin:0">
+    {t('系列のブランチのコミットに注釈付きのタグを作り、リモートへ push します。タグの push で CI が成果物（Maven・イメージ）を作ります。push したタグは取り消せないものとして扱ってください。force はしません。')}
+  </p>
+  <label class="field">{t('版')}
+    <input class="mono" bind:value={relVersion} placeholder="1.7.1" />
+  </label>
+  {#if lastRelease}<div class="small muted">{t('前のリリース: {version}', { version: lastRelease })}</div>{/if}
+  {#if relChecking && !relPlan}
+    <div class="small muted">{t('確かめています…')}</div>
+  {:else if relPlan?.error}
+    <div class="small bad-text selectable">{relPlan.error}</div>
+  {:else if relPlan}
+    <dl class="kv small">
+      <dt>{t('タグ')}</dt><dd class="mono">{relPlan.tag}</dd>
+      <dt>{t('コミット')}</dt><dd class="mono selectable">{relPlan.commit ?? '—'}</dd>
+      <dt>{t('ブランチ')}</dt><dd class="mono">{relPlan.branch}</dd>
+      {#if relPlan.pom_version}<dt>{t('pom.xml の版')}</dt><dd class="mono">{relPlan.pom_version}</dd>{/if}
+      <dt>{t('push 先')}</dt><dd class="mono selectable">{relPlan.target.remote} {relPlan.target.url}</dd>
+      <dt>{t('待つ成果物')}</dt>
+      <dd>
+        {#each relPlan.artifacts as a (a.id)}
+          <div class="mono">{a.kind === 'maven' ? `${a.coordinates}:${relPlan.version}` : `${a.repository} (${(a.tags ?? []).join(', ')})`}</div>
+        {:else}
+          <span class="muted">{t('（成果物の設定なし）')}</span>
+        {/each}
+      </dd>
+    </dl>
+    {#each relPlan.warnings ?? [] as w, n (n)}<div class="small warn-text">{w}</div>{/each}
+    {#each relPlan.blockers ?? [] as b, n (n)}<div class="small bad-text">{b}</div>{/each}
+  {/if}
+</Modal>
+
 <style>
   .kv {
     display: grid;
@@ -496,6 +651,9 @@
   }
   .bad-text {
     color: var(--bad);
+  }
+  .warn-text {
+    color: var(--warn);
   }
   .errbox {
     border-left: 4px solid var(--bad);

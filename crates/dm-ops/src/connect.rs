@@ -71,7 +71,7 @@ pub fn all() -> Vec<Op> {
         },
         Op {
             name: "source.update",
-            summary: dm_core::text!("ソース管理のリポジトリの連携を変える（主のリモート・ブランチ・更新アダプタ。コメントは残す）", "Change a source repository link (primary remote, branch, update adapter; comments are kept)").get(),
+            summary: dm_core::text!("ソース管理のリポジトリの連携を変える（主のリモート・ブランチ・更新アダプタ・スキャンから外すパス。コメントは残す）", "Change a source repository link (primary remote, branch, update adapter, paths excluded from scans; comments are kept)").get(),
             access: Access::LocalWrite,
             ai: false,
             input: || source_fields_schema(false),
@@ -194,7 +194,49 @@ fn source_fields_schema(create: bool) -> Value {
             dm_core::text!("更新の提案でビルドに使う JDK のメジャー版（例: 21。系列に JDK が無いときに使う。空で消す）", "Major version of the JDK used for builds when proposing updates (e.g. 21; used when the line has no JDK; empty to remove)").get(),
             false,
         ),
+        string(
+            "scan_exclude",
+            dm_core::text!("スキャンから外すパス（改行かカンマで区切る。* を使える。ディレクトリならその下すべて。空で消す）", "Paths excluded from scans (separated by newlines or commas; * allowed; a directory excludes everything under it; empty to remove)").get(),
+            false,
+        ),
     ])
+}
+
+/// `scan_exclude` を書く（改行・カンマ区切りの文字列 → 配列。空なら消す）。変えたら true
+fn set_scan_exclude(t: &mut dyn toml_edit::TableLike, v: Option<&Value>) -> Result<bool> {
+    let Some(v) = v else { return Ok(false) };
+    let text = v.as_str().ok_or_else(|| {
+        Error::invalid(dm_core::text!("scan_exclude は文字列です", "scan_exclude must be a string").get())
+    })?;
+    let items: Vec<String> = text
+        .split(['\n', ','])
+        .map(|s| s.trim().trim_start_matches("./").trim_end_matches('/').replace('\\', "/"))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if let Some(bad) = items.iter().find(|s| s.starts_with('/') || s.split('/').any(|seg| seg == "..")) {
+        return Err(Error::invalid(dm_core::tr!(
+            "スキャンから外すパス {bad} は使えません（リポジトリからの相対パスで書いてください）",
+            "Excluded path {bad} cannot be used (write a path relative to the repository)"
+        )));
+    }
+    let before: Vec<String> = t
+        .get("scan_exclude")
+        .and_then(Item::as_array)
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    if before == items {
+        return Ok(false);
+    }
+    if items.is_empty() {
+        t.remove("scan_exclude");
+    } else {
+        let mut arr = toml_edit::Array::new();
+        for i in &items {
+            arr.push(i.as_str());
+        }
+        t.insert("scan_exclude", value(arr));
+    }
+    Ok(true)
 }
 
 // ---------------------------------------------------------------- git ホスティング
@@ -551,6 +593,7 @@ fn source_create(ctx: &Context, input: &Value) -> Result<Value> {
         set_text(t.as_table_mut(), key, input.get(key))?;
     }
     crate::lines::set_jdk(t.as_table_mut(), input.get("jdk"))?;
+    set_scan_exclude(t.as_table_mut(), input.get("scan_exclude"))?;
     let mut remote = InlineTable::new();
     remote.insert("name", "origin".into());
     remote.insert("forge", forge.into());
@@ -636,6 +679,9 @@ fn source_update(ctx: &Context, input: &Value) -> Result<Value> {
     }
     if crate::lines::set_jdk(t, input.get("jdk"))? {
         changed.push("jdk".to_string());
+    }
+    if set_scan_exclude(t, input.get("scan_exclude"))? {
+        changed.push("scan_exclude".to_string());
     }
     // 主のリモート（primary。無ければ先頭）を書き換える
     if ["forge", "path", "url"].iter().any(|k| input.get(*k).is_some()) {

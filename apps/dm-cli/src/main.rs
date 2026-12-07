@@ -128,7 +128,8 @@ fn parse(args: Vec<String>) -> Result<Parsed, String> {
         };
         match name.as_str() {
             "-h" | "--help" => help = true,
-            "-V" | "--version" => return Ok(Parsed::Version),
+            // 操作の後ろの --version は操作の入力（release.create の版など）
+            "-V" | "--version" if words.len() < 2 => return Ok(Parsed::Version),
             "-w" | "--workspace" => global.workspace = Some(PathBuf::from(value(&name)?)),
             "-p" | "--project" => global.project = Some(value(&name)?),
             "--json" => global.json = true,
@@ -371,6 +372,15 @@ mod tests {
             panic!()
         };
         assert_eq!(input["no_register"], true);
+
+        // 操作の後ろの --version は操作の入力。前なら版の表示
+        let Parsed::Run { input, .. } =
+            parse(args("release create -p oss --system app --line 1.0 --version 1.0.1 --dry-run")).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((input["version"].as_str(), input["dry_run"].as_bool()), (Some("1.0.1"), Some(true)));
+        assert!(matches!(parse(args("--version")), Ok(Parsed::Version)));
 
         assert!(parse(args("finding list --nope 1")).is_err());
         assert!(parse(args("finding list --limit x")).is_err());

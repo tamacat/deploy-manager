@@ -164,6 +164,14 @@ pub fn all() -> Vec<Op> {
                         &["critical", "high", "medium", "low", "unknown", "info"],
                         false,
                     ),
+                    boolean(
+                        "shipped_only",
+                        dm_core::text!(
+                            "成果物に入る依存だけ（test・provided・dev など、成果物に入らない範囲の依存を除く）",
+                            "Only dependencies that go into the artifact (excludes test, provided, dev and other scopes that are not shipped)"
+                        )
+                        .get(),
+                    ),
                     integer("limit", dm_core::text!("件数（既定 100）", "Count (default 100)").get(), 1, 10000),
                 ])
             },
@@ -812,6 +820,9 @@ fn finding_brief(f: &Finding) -> Value {
         "title": f.title,
         "component": f.component.display_name(),
         "version": f.component.version,
+        "scope": f.component.scope,
+        "optional": f.component.optional,
+        "shipped": f.component.shipped(),
         "kev": f.vulnerability.as_ref().map(|v| v.kev),
         "epss": f.vulnerability.as_ref().and_then(|v| v.epss),
         "fix": f.fix.as_ref().and_then(|x| x.in_series.clone().or(x.in_major.clone()).or(x.minimum.clone())).or(f.latest.clone()),
@@ -849,6 +860,11 @@ fn finding_list(ctx: &Context, input: &Value) -> Result<Value> {
     let line = opt(input, "line");
     let only = opt(input, "severity").and_then(Severity::parse);
     all.retain(|f| kind.is_none_or(|k| f.kind == k) && line.is_none_or(|l| f.line.as_deref() == Some(l)));
+    // 成果物に入らない依存の件数（絞り込みの前。画面で「n 件を除いています」と出す）
+    let not_shipped = all.iter().filter(|f| !f.component.shipped()).count();
+    if input.get("shipped_only").and_then(Value::as_bool).unwrap_or(false) {
+        all.retain(|f| f.component.shipped());
+    }
     // 深刻度ごとの件数（深刻度の絞り込みの前。画面の絞り込みの数に使う）
     let mut counts = serde_json::Map::new();
     for f in &all {
@@ -865,6 +881,7 @@ fn finding_list(ctx: &Context, input: &Value) -> Result<Value> {
         "total": total,
         "shown": total.min(limit),
         "counts": counts,
+        "not_shipped": not_shipped,
         "findings": all.iter().take(limit).map(finding_brief).collect::<Vec<_>>(),
     }))
 }
@@ -905,6 +922,7 @@ fn finding_summary(ctx: &Context, _: &Value) -> Result<Value> {
                         "system": a.id,
                         "scanned_at": s.scanned_at,
                         "findings": s.findings.len(),
+                        "not_shipped": s.findings.iter().filter(|f| !f.component.shipped()).count(),
                         "by_kind": count_by(&s.findings, |f| f.kind.as_str()),
                         "by_severity": count_by(&s.findings, |f| f.severity.as_str()),
                         "kev": s.findings.iter().filter(|f| f.vulnerability.as_ref().is_some_and(|v| v.kev)).count(),

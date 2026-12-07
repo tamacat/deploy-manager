@@ -18,6 +18,7 @@ mod image;
 mod inventory;
 mod lines;
 mod ops;
+mod release;
 mod schema;
 mod setup;
 mod stores;
@@ -110,6 +111,7 @@ pub fn registry() -> Vec<Op> {
     all.extend(envs::all());
     all.extend(stores::all());
     all.extend(lines::all());
+    all.extend(release::all());
     all
 }
 

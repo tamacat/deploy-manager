@@ -756,6 +756,7 @@ fn deploy_repo(
                 updater: None,
                 update: UpdateSettings::default(),
                 scan: Vec::new(),
+                scan_exclude: Vec::new(),
                 remotes: vec![RemoteDef {
                     name: "origin".into(),
                     forge: forge.clone(),

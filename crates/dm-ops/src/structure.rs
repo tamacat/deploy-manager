@@ -63,6 +63,7 @@ fn repo_json(ctx: &Context, p: &Project, a: &App, r: &dm_core::model::RepoDef) -
         "branch": r.branch,
         "updater": r.updater,
         "update": to_value(&r.update),
+        "scan_exclude": r.scan_exclude,
         "remotes": r.remotes.iter().map(|m| json!({
             "name": m.name,
             "forge": m.forge,

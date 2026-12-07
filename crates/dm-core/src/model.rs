@@ -185,6 +185,10 @@ pub struct RepoDef {
     /// スキャンする入力ファイル（リポジトリからの相対パス）。省略時は自動検出
     #[serde(default)]
     pub scan: Vec<String>,
+    /// スキャンから外すパス（リポジトリからの相対パス。`*` を使える。ディレクトリを書けばその下すべて）。
+    /// 成果物に入らない道具の lock（上流のソースにあるアイコン生成の package-lock.json など）を外す
+    #[serde(default)]
+    pub scan_exclude: Vec<String>,
     #[serde(default)]
     pub remotes: Vec<RemoteDef>,
 }

@@ -4,7 +4,7 @@
   import Loader from '../components/Loader.svelte';
   import SeverityFilter from '../components/SeverityFilter.svelte';
   import { t, tmap } from '../lib/i18n.js';
-  import { kindLabel, severityLabel, time } from '../lib/format.js';
+  import { kindLabel, scopeLabel, severityLabel, time } from '../lib/format.js';
   import { call, ui } from '../lib/state.svelte.js';
 
   let app = $state(ui.filter?.system ?? '');
@@ -12,6 +12,9 @@
   let line = $state(ui.filter?.line ?? '');
   let kind = $state('');
   let severity = $state('');
+  // 成果物に入る依存だけ（test・provided・dev などを除く）。既定で絞る
+  let shippedOnly = $state(true);
+  let notShipped = $state(0);
   let selected = $state(null);
   // 深刻度ごとの数（finding.list の counts。絞り込みの数に使う）
   let counts = $state(null);
@@ -24,8 +27,10 @@
     if (app && line) input.line = line;
     if (kind) input.kind = kind;
     if (severity) input.severity = severity;
+    if (shippedOnly) input.shipped_only = true;
     return call('finding.list', input).then((r) => {
       counts = r.counts ?? null;
+      notShipped = r.not_shipped ?? 0;
       return r;
     });
   }
@@ -52,6 +57,10 @@
       <option value="">{t('すべての種類')}</option>
       {#each Object.entries(kindLabel) as [k, l] (k)}<option value={k}>{l}</option>{/each}
     </select>
+    <label class="row small shipped" title={t('test・provided・dev など、成果物に入らない範囲の依存を除きます')}>
+      <input type="checkbox" bind:checked={shippedOnly} />
+      {t('成果物に入る依存だけ')}{#if notShipped}<span class="muted">{shippedOnly ? t('（{n} 件を除外）', { n: notShipped }) : t('（入らないもの {n} 件を含む）', { n: notShipped })}</span>{/if}
+    </label>
     <!-- 深刻度の数は、システム・系列・種類で絞った後の数（深刻度を選んでも変わらない） -->
     <SeverityFilter
       bind:value={severity}
@@ -63,7 +72,7 @@
 
   <div class="split" class:open={selected}>
     <section class="card list">
-      <Loader {load} deps={[ui.project, ui.tick, app, line, kind, severity]}>
+      <Loader {load} deps={[ui.project, ui.tick, app, line, kind, severity, shippedOnly]}>
         {#snippet children(d)}
           <div class="meta small muted">
             {d.shown < d.total ? t('{total} 件のうち {shown} 件を表示', { total: d.total, shown: d.shown }) : t('{n} 件', { n: d.total })}
@@ -86,7 +95,11 @@
                         {#if f.kev}<Badge tone="bad" title="CISA KEV">KEV</Badge>{/if}
                       </td>
                       <td class="fit small">{f.line != null ? `${f.system} / ${f.line}` : t('{name}（{id}）', { name: f.system, id: f.repo })}</td>
-                      <td class="mono comp">{f.component}</td>
+                      <td class="mono comp">
+                        {f.component}
+                        {#if scopeLabel[f.scope]}<Badge tone="muted" title={t('依存の範囲: {scope}', { scope: f.scope })}>{scopeLabel[f.scope]}</Badge>{/if}
+                        {#if f.optional}<Badge tone="muted" title={t('optional の依存（使う側には伝わりません）')}>optional</Badge>{/if}
+                      </td>
                       <td class="mono small ver">{f.version ?? '—'} → <span class="fix">{f.fix ?? '—'}</span></td>
                       <td class="title"><span class="kind small muted">{kindLabel[f.kind] ?? f.kind}</span>{f.title}</td>
                       <td class="num small fit">{f.epss != null ? (f.epss * 100).toFixed(1) + '%' : '—'}</td>
@@ -116,6 +129,12 @@
                 <dt>{t('深刻度')}</dt><dd><Badge tone="sev-{f.severity}">{severityLabel[f.severity]}</Badge></dd>
                 <dt>{t('コンポーネント')}</dt><dd class="mono selectable">{f.component.purl ?? f.component.name}</dd>
                 <dt>{t('直接の依存')}</dt><dd>{f.component.direct ? t('はい') : t('いいえ（推移的）')}</dd>
+                <dt>{t('依存の範囲')}</dt>
+                <dd>
+                  <span class="mono">{f.component.scope ?? '—'}</span>{#if f.component.optional} <Badge tone="muted">optional</Badge>{/if}
+                  {#if scopeLabel[f.component.scope]}<div class="small muted">{t('成果物に入らない依存です（{label}）', { label: scopeLabel[f.component.scope] })}</div>
+                  {:else if f.component.scope == null}<div class="small muted">{t('範囲を読めなかった結果です（スキャンし直すと分かります）')}</div>{/if}
+                </dd>
                 <dt>{t('検出元')}</dt><dd class="mono">{f.repo}/{f.source}</dd>
                 <dt>{t('修正版')}</dt><dd class="mono">{f.fix?.minimum ?? '—'}{#if f.fix?.in_series}{t('（同系列 {version}）', { version: f.fix.in_series })}{/if}</dd>
                 {#if f.vulnerability}

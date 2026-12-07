@@ -20,6 +20,8 @@
 | v0.10 | 2026-12-04 | M2（検査と更新の履歴）を実装し、結果を追記（12.7）。`inventory.check` / `inventory.diff` / `inventory.history`。日時ごとのスナップショットを全体の状態として保存する |
 | v0.11 | 2026-12-05 | M3（観測を中心にした GUI）を実装し、結果を追記（12.7）。状態・系列の詳細・検査・変化の画面。ナビゲーションを観測・更新・その他に分けた |
 | v0.12 | 2026-12-05 | M4（系列ごとの更新、既存の PR の取り込み、上流の版の検出）を実装し、結果を追記（12.7）。`change.propose` の `line`、`change.adopt`、`upstream` の `source`・`source_tag`・`track` |
+| v0.28 | 2026-12-07 | Finding に依存の範囲を足した（[計画の立て直し](review/2026-12-05-plan-reset.md) 19 節）。software-update-checker-cli の JSON に `scope` と `optional` を出してもらい（上流の変更）、成果物に入らない範囲（test・dev・provided・import・parent・system）の Finding は深刻度を変えずに優先度を後ろへ回す。`finding.list` に `shipped_only` と `not_shipped`。ソースに `scan_exclude`（スキャンから外すパス。成果物に入らない道具の lock など） |
+| v0.27 | 2026-12-07 | リリース（旧 M5 の前半）を足した（[計画の立て直し](review/2026-12-05-plan-reset.md) 18 節）。`release.create`（系列のブランチに `release_tag` の形の注釈付きタグを打って push。人だけ。`dry_run`）、`release.verify`（系列の状態を集め、CI が出した Maven の版・イメージのタグがあれば確認済み）、`release.list`。記録は `systems/<system>/releases/<line>/<version>.json`。画面は系列の詳細の「リリースのタグを打つ」と「リリースの記録」。CLI は操作の後ろの `--version` を操作の入力として読む |
 | v0.26 | 2026-12-06 | 表示の設定を足した（テーマ: OS に従う・ライト・ダーク・高コントラスト、言語: 日本語・英語、文字の大きさ、タイムゾーン。端末に保存）。英語は画面の文とツールの文（エラー・検査の結果・操作と入力の説明・コミットのメッセージ）の両方に当てる。Rust は `dm_core::i18n`（`tr!` / `text!`。日本語と英語を並べて書く）、CLI・MCP は `DM_LANG`、GUI は操作ごとに言語を渡す。保存済みの記録（スナップショットの検査の文・変更の経緯）は書いたときの言語のまま。画面の訳の漏れは `npm run i18n:check`、ツールの訳の漏れは英語での操作の説明のテストで見る |
 | v0.25 | 2026-12-06 | 状態・検査・Finding の画面をそろえた。見出しの下に絞り込みの行（システム → 画面ごとの選択 → 深刻度）を置き、深刻度は同じ形の絞り込み（数は選ぶと出る行の数）にした。「重さ」を「深刻度」にした。`finding.list` に `severity`（その深刻度だけ）と、深刻度ごとの件数 `counts` を足した |
 | v0.24 | 2026-12-06 | 系列の並べ替え `line.order`（人だけ。`[[line]]` の塊をテキストで並べ替え、読み直して確かめる）を足した。ソースの既定のブランチがリモートの既定と同じときは、フォームで追従と固定の違いを出す（[計画の立て直し](review/2026-12-05-plan-reset.md) 17.2） |
@@ -565,6 +567,8 @@ software-update-checker-cli <lock / pom / SBOM> --format json --no-fail \
 - 系列ごとにスキャンする。作業コピーと違うブランチの系列は、そのブランチの入力ファイルだけを git から取り出してスキャンし（作業コピーは変えない）、Finding に系列を付ける。同じリポジトリに系列が 2 つ以上あるときは、Finding の ID に系列を含める
 - 本ツール側では CLI の版を固定し、上流の版を上げるときは記録済みの出力（テスト用データ）で変換を確認してから上げる。
 - 足りない情報（推移的依存の直し方、必要な Java の判定など、現状 GUI にしかないもの）が必要になった場合は、上流の CLI をエンハンスして JSON に出してもらう。
+- 依存の範囲（v0.28）: CLI の JSON の `component.scope`（Maven の compile / runtime / test / provided / import / parent、npm の dev など。入力の値のまま）と `component.optional` を Finding に残す。成果物に入らない範囲（test・dev・provided・import・parent・system）の Finding は、深刻度はそのままにして優先度を後ろへ回す（入るものの後ろに並ぶ）。`finding.list` の `shipped_only` で除け、除いた数を `not_shipped` で返す。画面の Finding は既定で「成果物に入る依存だけ」。optional は使う側には伝わらないが、成果物（配布物・イメージ）に入るかは作り方次第なので、入るものとして数え、札だけ付ける
+- スキャンから外すパス（v0.28）: ソースの `scan_exclude`（リポジトリからの相対パス。`*` を使える。ディレクトリならその下すべて）。成果物に入らない道具の lock（上流のソースにある開発用の package-lock.json など）を外す。外したファイルはスキャンの結果（`excluded`）に残す
 
 ### 8.2 更新アダプタ IF
 
@@ -731,7 +735,13 @@ P1 は、git ホスティングの API と HTTP クライアントが要らな�
 - 承認済み（`approved`）の提案のコミットを、ソースのリポジトリの元のブランチ（系列のブランチ）へ push する。fast-forward だけで、force はしない
 - 条件: 人の操作（AI には公開しない）、数えられる承認が 1 件以上（署名は問わない。環境の `allow_unsigned_approvals` に当たる設定が無いため）、`publisher` ロール（ロールの割り当てが無ければ誰でも）、リモートのブランチが提案の元のコミットのまま（進んでいれば提案を作り直す）
 - `dry_run` で条件と push 先（リモート・URL・いまのコミット）を確かめられる。画面は変更の詳細の「取り込み」
-- 記録は環境の無い反映（`publishes` の `env` が空）として残し、`change.verify` でリモートのブランチが取り込んだコミットを指せば `verified`
+- 記録は環境の無い反映（`publishes` の `env` が空）として残し、`change.verify` でリモートのブランチが取り込んだコミットを含めば `verified`
+
+リリース（v0.27。成果物は各リポジトリの CI が作り、ツールはタグを打って観測で確かめる）:
+
+- `release.create`: 系列の `release_tag`（`{version}` だけを含む形）と版から決まるタグを、注釈付きで系列のブランチのコミット（既定はリモートのブランチの先頭。指定するならブランチに含まれるもの）に作り、ソースの主なリモートへ push する。人だけ。force はしない。版が系列の `versions` に合わない、タグがリモートにある、同じ版の記録がある、ときは打たない。同じコミットに前のリリースのタグがある、`pom.xml` の版がリリースの版と違う（CI がタグと pom の一致を確かめると成果物が作られない）、ときは知らせる。`dry_run` でタグ・コミット・push 先・待つ成果物を返す
+- `release.verify`: 系列だけ `inventory.collect` で集め、タグが見え、成果物（Maven の版、イメージの版のタグ）がそろえば `verified`。そろわなければ CI の状態と、まだ無い成果物を返す（記録は変えない）
+- 記録: `systems/<system>/releases/<line>/<version>.json`（タグ・コミット・push 先・打った人・状態・確かめた成果物）。記録のあるシステムは削除しない
 
 管理リポジトリには、操作ごとに次をコミットする: `apps/<app>/changes/<CR>.json`（ChangeRequest）、`apps/<app>/ledger.jsonl`（台帳。ハッシュチェーン）、`apps/<app>/approvals/<CR>/`、`apps/<app>/sbom/<CR>.cdx.json`、`apps/<app>/vex/openvex.json`。そのため管理リポジトリは git リポジトリである必要がある。
 
@@ -851,7 +861,7 @@ P3 で残っているもの:
 | M2 | リリースの紐づけと検査（タグはあるのに成果物が無い、動くタグが古い、放置されたブランチなど）。スナップショット間の差 | 完了 |
 | M3 | GUI を観測を中心にした一覧（App / 系列 × 状態）と系列の詳細に作り直す | 完了 |
 | M4 | 系列ごとの更新（ブランチと JDK）、既存の PR（dependabot・自動更新）の取り込み、上流の版の検出 | 完了 |
-| M5 | リリースのタグの push → CI が作った成果物の観測 → `verified`。AWS（CodeCommit・PR マージ）を実環境で確認 | 未着手 |
+| M5 | リリースのタグの push → CI が作った成果物の観測 → `verified`。AWS（CodeCommit・PR マージ）を実環境で確認 | 一部（v0.27 でタグの push と成果物の確認を足し、手元の bare リポジトリとモックで確かめた。本物のリポジトリは試験に使わない。AWS は未） |
 
 M0 で行ったこと（[ADR-0012](adr/0012-lines-and-observed-artifacts.md)）:
 

@@ -85,9 +85,26 @@ pub struct ComponentRef {
     pub purl: Option<String>,
     /// 直接依存か（判定できなければ None）
     pub direct: Option<bool>,
+    /// 依存の範囲（入力の値のまま。Maven の compile / runtime / test / provided / import、npm の dev など）。
+    /// 読めなかった古い結果では None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// optional の依存（Maven）。使う側には伝わらない
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
+/// 成果物に入らない依存の範囲（テスト・開発だけ、実行環境が用意するもの、BOM の取り込み）
+pub const NOT_SHIPPED_SCOPES: [&str; 6] = ["test", "dev", "provided", "import", "parent", "system"];
+
+/// 成果物に入らない依存の Finding の優先度に足す値（入るものの後ろに並べる）
+pub const NOT_SHIPPED_PRIORITY: u32 = 10_000;
+
 impl ComponentRef {
+    /// 成果物に入る依存か（範囲が分からなければ入るとみなす）
+    pub fn shipped(&self) -> bool {
+        !self.scope.as_deref().is_some_and(|s| NOT_SHIPPED_SCOPES.contains(&s))
+    }
     /// `group:name` / `@scope/name` / `name`
     pub fn display_name(&self) -> String {
         match &self.group {
