@@ -43,12 +43,16 @@ const GO_ENV: &[&str] = &[
 /// 1 つの go.mod について確かめた結果（スキャンの結果の入力ごとに残す）。
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct GoBuild {
-    /// `GOOS/GOARCH`
-    pub target: String,
+    /// `GOOS/GOARCH`（どれかに入ればバイナリに入るとみなす）
+    #[serde(default, alias = "target", deserialize_with = "dm_core::model::one_or_many")]
+    pub targets: Vec<String>,
+    /// ビルドタグ
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// たどった main パッケージ
     #[serde(default)]
     pub packages: Vec<String>,
-    /// バイナリに入るモジュールの数（メインのモジュールを除く）
+    /// どれかの対象でバイナリに入るモジュールの数（メインのモジュールを除く）
     #[serde(default)]
     pub linked: usize,
     /// go.mod にあるが、バイナリに入らないモジュール（Finding のあるものだけ）
@@ -138,13 +142,33 @@ pub fn linked_modules(pkgs: &[Package]) -> Result<BTreeSet<String>> {
     Ok(out)
 }
 
-/// `module_dir` の go.mod について、`target` でビルドしたときにバイナリに入るモジュールを求める。
-/// `packages` が空なら、モジュールのすべての main パッケージからたどる。
+/// `module_dir` の go.mod について、`targets` のどれかでビルドしたときにバイナリに入るモジュールを求める
+/// （対象ごとの結果を合わせる。1 つでも失敗すれば、結果が欠けるのでエラー）。
+/// `packages` が空なら、対象ごとにモジュールのすべての main パッケージからたどる。たどった main パッケージも返す。
 pub fn resolve(
+    tool: &Tool,
+    module_dir: &Path,
+    targets: &[String],
+    packages: &[String],
+    tags: &[String],
+) -> Result<(Vec<String>, BTreeSet<String>)> {
+    let mut mains = BTreeSet::new();
+    let mut modules = BTreeSet::new();
+    for target in targets {
+        let (m, linked) = resolve_one(tool, module_dir, target, packages, tags)
+            .map_err(|e| Error::tool(format!("{target}: {}", e.message)))?;
+        mains.extend(m);
+        modules.extend(linked);
+    }
+    Ok((mains.into_iter().collect(), modules))
+}
+
+fn resolve_one(
     tool: &Tool,
     module_dir: &Path,
     target: &str,
     packages: &[String],
+    tags: &[String],
 ) -> Result<(Vec<String>, BTreeSet<String>)> {
     let (os, arch) = parse_target(target).ok_or_else(|| {
         Error::invalid(dm_core::tr!(
@@ -159,8 +183,13 @@ pub fn resolve(
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string())),
     );
+    let tag_arg = format!("-tags={}", tags.join(","));
     let list = |args: &[&str]| -> Result<Vec<Package>> {
-        let argv: Vec<OsString> = ["list", "-e"].iter().chain(args).map(OsString::from).collect();
+        let mut argv: Vec<OsString> = vec!["list".into(), "-e".into()];
+        if !tags.is_empty() {
+            argv.push(tag_arg.clone().into());
+        }
+        argv.extend(args.iter().map(OsString::from));
         let out = dm_exec::run(&tool, &argv, Some(module_dir))?;
         if !out.success() {
             return Err(Error::tool(dm_core::tr!(

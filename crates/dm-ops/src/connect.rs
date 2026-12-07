@@ -201,7 +201,12 @@ fn source_fields_schema(create: bool) -> Value {
         ),
         string(
             "go_target",
-            dm_core::text!("Go のビルドの対象（GOOS/GOARCH。既定 linux/amd64。go.mod の依存のうちバイナリに入るものを確かめる。空で消す）", "Go build target (GOOS/GOARCH; default linux/amd64; used to check which go.mod dependencies go into the binary; empty to remove)").get(),
+            dm_core::text!("Go のビルドの対象（GOOS/GOARCH。改行かカンマで区切って複数書ける。既定 linux/amd64。go.mod の依存のうち、どれかの対象でバイナリに入るものを確かめる。空で消す）", "Go build targets (GOOS/GOARCH; several separated by newlines or commas; default linux/amd64; used to check which go.mod dependencies go into the binary for any target; empty to remove)").get(),
+            false,
+        ),
+        string(
+            "go_tags",
+            dm_core::text!("Go のビルドタグ（go build -tags に渡すもの。改行かカンマで区切る。空で消す）", "Go build tags (passed to go build -tags; separated by newlines or commas; empty to remove)").get(),
             false,
         ),
         string(
@@ -219,13 +224,15 @@ fn split_list(key: &str, v: &Value) -> Result<Vec<String>> {
     Ok(text.split(['\n', ',']).map(|s| s.trim().replace('\\', "/")).filter(|s| !s.is_empty()).collect())
 }
 
-/// 配列を書く（空なら消す）。変えたら true
+/// 配列を書く（空なら消す）。変えたら true。前の値が文字列 1 つでも比べる
 fn write_list(t: &mut dyn toml_edit::TableLike, key: &str, items: &[String]) -> bool {
-    let before: Vec<String> = t
-        .get(key)
-        .and_then(Item::as_array)
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-        .unwrap_or_default();
+    let before: Vec<String> = match t.get(key) {
+        Some(i) if i.as_str().is_some() => i.as_str().map(|s| vec![s.to_string()]).unwrap_or_default(),
+        Some(i) => {
+            i.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
     if before == items {
         return false;
     }
@@ -241,17 +248,37 @@ fn write_list(t: &mut dyn toml_edit::TableLike, key: &str, items: &[String]) -> 
     true
 }
 
-/// `go_target` を書く（GOOS/GOARCH。空なら消す）。変えたら true
+/// `go_target` を書く（GOOS/GOARCH の並び。空なら消す）。変えたら true
 fn set_go_target(t: &mut dyn toml_edit::TableLike, v: Option<&Value>) -> Result<bool> {
-    if let Some(s) = v.and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-        && dm_scan::golang::parse_target(s).is_none()
+    let Some(v) = v else { return Ok(false) };
+    let mut items: Vec<String> = Vec::new();
+    for s in split_list("go_target", v)? {
+        if dm_scan::golang::parse_target(&s).is_none() {
+            return Err(Error::invalid(dm_core::tr!(
+                "Go のビルドの対象 {s:?} は使えません（GOOS/GOARCH の形。例 linux/amd64）",
+                "Go build target {s:?} cannot be used (GOOS/GOARCH, e.g. linux/amd64)"
+            )));
+        }
+        if !items.contains(&s) {
+            items.push(s);
+        }
+    }
+    Ok(write_list(t, "go_target", &items))
+}
+
+/// `go_tags` を書く（空なら消す）。変えたら true
+fn set_go_tags(t: &mut dyn toml_edit::TableLike, v: Option<&Value>) -> Result<bool> {
+    let Some(v) = v else { return Ok(false) };
+    let items = split_list("go_tags", v)?;
+    if let Some(bad) =
+        items.iter().find(|s| !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
     {
         return Err(Error::invalid(dm_core::tr!(
-            "Go のビルドの対象 {s:?} は使えません（GOOS/GOARCH の形。例 linux/amd64）",
-            "Go build target {s:?} cannot be used (GOOS/GOARCH, e.g. linux/amd64)"
+            "Go のビルドタグ {bad:?} は使えません",
+            "Go build tag {bad:?} cannot be used"
         )));
     }
-    crate::setup::set_text(t, "go_target", v)
+    Ok(write_list(t, "go_tags", &items))
 }
 
 /// `go_packages` を書く（`./` で始まる相対パスにそろえる。空なら消す）。変えたら true
@@ -644,6 +671,7 @@ fn source_create(ctx: &Context, input: &Value) -> Result<Value> {
     crate::lines::set_jdk(t.as_table_mut(), input.get("jdk"))?;
     set_scan_exclude(t.as_table_mut(), input.get("scan_exclude"))?;
     set_go_target(t.as_table_mut(), input.get("go_target"))?;
+    set_go_tags(t.as_table_mut(), input.get("go_tags"))?;
     set_go_packages(t.as_table_mut(), input.get("go_packages"))?;
     let mut remote = InlineTable::new();
     remote.insert("name", "origin".into());
@@ -736,6 +764,9 @@ fn source_update(ctx: &Context, input: &Value) -> Result<Value> {
     }
     if set_go_target(t, input.get("go_target"))? {
         changed.push("go_target".to_string());
+    }
+    if set_go_tags(t, input.get("go_tags"))? {
+        changed.push("go_tags".to_string());
     }
     if set_go_packages(t, input.get("go_packages"))? {
         changed.push("go_packages".to_string());

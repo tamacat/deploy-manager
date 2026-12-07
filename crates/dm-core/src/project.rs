@@ -757,7 +757,8 @@ fn deploy_repo(
                 update: UpdateSettings::default(),
                 scan: Vec::new(),
                 scan_exclude: Vec::new(),
-                go_target: None,
+                go_target: Vec::new(),
+                go_tags: Vec::new(),
                 go_packages: Vec::new(),
                 remotes: vec![RemoteDef {
                     name: "origin".into(),

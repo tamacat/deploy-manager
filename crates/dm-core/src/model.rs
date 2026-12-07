@@ -6,6 +6,20 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// 文字列 1 つか、文字列の配列を読む（設定で 1 つのときは配列にしなくてよい値）
+pub fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+    })
+}
+
 /// `project.toml`
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
@@ -189,10 +203,14 @@ pub struct RepoDef {
     /// 成果物に入らない道具の lock（上流のソースにあるアイコン生成の package-lock.json など）を外す
     #[serde(default)]
     pub scan_exclude: Vec<String>,
-    /// Go のビルドの対象（`GOOS/GOARCH`。既定 `linux/amd64`）。Go のツールがあれば、go.mod の依存のうち
-    /// この対象でバイナリに入るものを `go list` で確かめ、入らないものの Finding を成果物に入らない扱いにする
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub go_target: Option<String>,
+    /// Go のビルドの対象（`GOOS/GOARCH`。1 つなら文字列、複数なら配列。既定 `linux/amd64`）。Go のツールがあれば、
+    /// go.mod の依存のうち、どれかの対象でバイナリに入るものを `go list` で確かめ、どの対象にも入らないものの
+    /// Finding を成果物に入らない扱いにする（Linux のイメージと Windows の配布物を作るなら両方を書く）
+    #[serde(default, deserialize_with = "one_or_many", skip_serializing_if = "Vec::is_empty")]
+    pub go_target: Vec<String>,
+    /// Go のビルドタグ（`go build -tags` に渡すもの。すべての対象に使う）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub go_tags: Vec<String>,
     /// Go のビルドする main パッケージ（go.mod のディレクトリからの相対パス。例 `./cmd/zabbix_agent2`）。
     /// 空ならモジュールのすべての main パッケージ
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -311,10 +311,11 @@ impl Scanner<'_> {
     /// Go のツールが無ければ None（Finding は変えない）
     fn go_build(&self, repo: &RepoDef, root: &Path, source: &str, findings: &mut [Finding]) -> Option<golang::GoBuild> {
         let tool = self.go.as_ref()?;
-        let target = repo.go_target.clone().unwrap_or_else(|| golang::DEFAULT_TARGET.to_string());
+        let targets =
+            if repo.go_target.is_empty() { vec![golang::DEFAULT_TARGET.to_string()] } else { repo.go_target.clone() };
         let module_dir = root.join(source).parent().map(Path::to_path_buf).unwrap_or_else(|| root.to_path_buf());
-        let mut r = golang::GoBuild { target: target.clone(), ..Default::default() };
-        match golang::resolve(tool, &module_dir, &target, &repo.go_packages) {
+        let mut r = golang::GoBuild { targets: targets.clone(), tags: repo.go_tags.clone(), ..Default::default() };
+        match golang::resolve(tool, &module_dir, &targets, &repo.go_packages, &repo.go_tags) {
             Err(e) => r.error = Some(e.message),
             Ok((packages, modules)) => {
                 r.packages = packages;

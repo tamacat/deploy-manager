@@ -421,14 +421,30 @@ fn links_forges_and_sources() {
     let v = run(
         &c,
         "source.update",
-        json!({ "project": "link", "system": "app", "source": "app", "go_target": "linux/arm64",
-                "go_packages": "cmd/zabbix_agent2/\n./cmd/web" }),
+        json!({ "project": "link", "system": "app", "source": "app", "go_target": "linux/amd64, windows/amd64\nlinux/amd64",
+                "go_tags": "openssl,pcre2", "go_packages": "cmd/zabbix_agent2/\n./cmd/web" }),
     );
-    assert_eq!(v["changed"], json!(["go_target", "go_packages"]), "{v}");
+    assert_eq!(v["changed"], json!(["go_target", "go_tags", "go_packages"]), "{v}");
     let text = std::fs::read_to_string(&f).unwrap();
-    assert!(text.contains(r#"go_target = "linux/arm64""#), "{text}");
+    assert!(text.contains(r#"go_target = ["linux/amd64", "windows/amd64"]"#), "{text}");
+    assert!(text.contains(r#"go_tags = ["openssl", "pcre2"]"#), "{text}");
     assert!(text.contains(r#"go_packages = ["./cmd/zabbix_agent2", "./cmd/web"]"#), "{text}");
-    for bad in [json!({ "go_target": "linux" }), json!({ "go_packages": "../x" }), json!({ "go_packages": "/abs" })] {
+    let st = run(&c, "project.structure", json!({ "project": "link" }));
+    assert!(st.to_string().contains(r#""go_target":["linux/amd64","windows/amd64"]"#), "{st}");
+    // 同じ並びなら変えない
+    let v = run(
+        &c,
+        "source.update",
+        json!({ "project": "link", "system": "app", "source": "app", "go_target": "linux/amd64,windows/amd64" }),
+    );
+    assert_eq!(v["changed"], json!([]), "{v}");
+    for bad in [
+        json!({ "go_target": "linux" }),
+        json!({ "go_target": "linux/amd64,windows" }),
+        json!({ "go_tags": "a b" }),
+        json!({ "go_packages": "../x" }),
+        json!({ "go_packages": "/abs" }),
+    ] {
         let mut i = json!({ "project": "link", "system": "app", "source": "app" });
         i.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
         assert!(execute(&c, "source.update", &i).is_err(), "{bad}");
@@ -436,10 +452,10 @@ fn links_forges_and_sources() {
     run(
         &c,
         "source.update",
-        json!({ "project": "link", "system": "app", "source": "app", "go_target": "", "go_packages": "" }),
+        json!({ "project": "link", "system": "app", "source": "app", "go_target": "", "go_tags": "", "go_packages": "" }),
     );
     let text = std::fs::read_to_string(&f).unwrap();
-    assert!(!text.contains("go_target") && !text.contains("go_packages"), "{text}");
+    assert!(!text.contains("go_target") && !text.contains("go_tags") && !text.contains("go_packages"), "{text}");
 
     // 2 つ目は 1 つ目の後ろ（[[line]] より前）に入る。コメントは残る
     let text = std::fs::read_to_string(&f).unwrap();

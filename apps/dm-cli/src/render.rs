@@ -787,13 +787,21 @@ pub fn render(op: &str, v: &Value) -> String {
                         let _ = writeln!(out, "  {}/{}: {status}", s(&r["repo"]), s(&i["source"]));
                         let go = &i["go"];
                         if go.is_object() {
+                            let targets: Vec<String> = go["targets"].as_array().into_iter().flatten().map(s).collect();
+                            let mut targets = targets.join(" + ");
+                            if let Some(tags) = go["tags"].as_array().filter(|a| !a.is_empty()) {
+                                targets.push_str(&format!(
+                                    " (-tags {})",
+                                    tags.iter().map(s).collect::<Vec<_>>().join(",")
+                                ));
+                            }
                             let line = if go["error"].is_null() {
                                 let gone: Vec<String> =
                                     go["not_linked"].as_array().into_iter().flatten().map(s).collect();
                                 dm_core::tr!(
                                     "    Go {}: バイナリに入るモジュール {}、入らない（Finding あり）{}",
                                     "    Go {}: {} modules in the binary; not in it (with findings): {}",
-                                    s(&go["target"]),
+                                    targets,
                                     s(&go["linked"]),
                                     if gone.is_empty() { "-".to_string() } else { gone.join(", ") }
                                 )
@@ -801,7 +809,7 @@ pub fn render(op: &str, v: &Value) -> String {
                                 dm_core::tr!(
                                     "    Go {}: 確かめられません（Finding は変えていません）: {}",
                                     "    Go {}: could not check (findings unchanged): {}",
-                                    s(&go["target"]),
+                                    targets,
                                     s(&go["error"])
                                 )
                             };

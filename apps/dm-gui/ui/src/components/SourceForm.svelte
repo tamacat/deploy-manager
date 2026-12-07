@@ -21,7 +21,7 @@
     generic: 'repo.git',
   };
 
-  const blank = () => ({ id: '', forge: forges[0]?.id ?? '', path: '', url: '', branch: '', updater: '', jdk: '', exclude: '', goTarget: '', goPackages: '' });
+  const blank = () => ({ id: '', forge: forges[0]?.id ?? '', path: '', url: '', branch: '', updater: '', jdk: '', exclude: '', goTarget: '', goTags: '', goPackages: '' });
   let f = $state(blank());
   let probe = $state(null);
   let probing = $state(false);
@@ -39,7 +39,8 @@
         updater: source.updater ?? '',
         jdk: source.update?.jdk ? String(source.update.jdk) : '',
         exclude: (source.scan_exclude ?? []).join('\n'),
-        goTarget: source.go_target ?? '',
+        goTarget: [source.go_target ?? []].flat().join(', '),
+        goTags: (source.go_tags ?? []).join(', '),
         goPackages: (source.go_packages ?? []).join('\n'),
       };
     } else f = blank();
@@ -47,8 +48,10 @@
 
   const forge = $derived(forges.find((x) => x.id === f.forge));
   const idOk = $derived(/^[a-z0-9][a-z0-9_-]*$/.test(f.id));
-  const goTargetOk = $derived(!f.goTarget.trim() || /^[a-z0-9]+\/[a-z0-9]+$/.test(f.goTarget.trim()));
-  const ok = $derived(idOk && f.forge && f.path.trim() && goTargetOk && (!f.updater || !f.jdk.trim() || /^\d+$/.test(f.jdk.trim())));
+  const listItems = (s) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+  const goTargetOk = $derived(listItems(f.goTarget).every((x) => /^[a-z0-9]+\/[a-z0-9]+$/.test(x)));
+  const goTagsOk = $derived(listItems(f.goTags).every((x) => /^[A-Za-z0-9_.-]+$/.test(x)));
+  const ok = $derived(idOk && f.forge && f.path.trim() && goTargetOk && goTagsOk && (!f.updater || !f.jdk.trim() || /^\d+$/.test(f.jdk.trim())));
   // 確かめた値と今の値が違えば、結果は古い
   const stale = $derived(probe && (probe.forge !== f.forge || probe.path !== f.path.trim().replace(/^\/+|\/+$/g, '')));
 
@@ -67,7 +70,7 @@
   }
 
   async function save() {
-    const input = { system, source: f.id, forge: f.forge, path: f.path, url: f.url, branch: f.branch, updater: f.updater, jdk: f.updater ? f.jdk : '', scan_exclude: f.exclude, go_target: f.goTarget, go_packages: f.goPackages };
+    const input = { system, source: f.id, forge: f.forge, path: f.path, url: f.url, branch: f.branch, updater: f.updater, jdk: f.updater ? f.jdk : '', scan_exclude: f.exclude, go_target: f.goTarget, go_tags: f.goTags, go_packages: f.goPackages };
     if (source) await act(t('ソース {id} の変更', { id: f.id }), 'source.update', input, { inDialog: true });
     else {
       if (!input.url) delete input.url;
@@ -76,6 +79,7 @@
       if (!input.jdk) delete input.jdk;
       if (!input.scan_exclude.trim()) delete input.scan_exclude;
       if (!input.go_target.trim()) delete input.go_target;
+      if (!input.go_tags.trim()) delete input.go_tags;
       if (!input.go_packages.trim()) delete input.go_packages;
       await act(t('ソース {id} の連携', { id: f.id }), 'source.create', input, { inDialog: true });
     }
@@ -132,13 +136,17 @@
     <textarea rows="2" class="mono" bind:value={f.exclude} placeholder="sources/*/sass/icons"></textarea>
     <span class="small muted">{t('成果物に入らない道具の lock ファイル（上流のソースにある開発用の package-lock.json など）を外します。外したファイルはスキャンの結果に残ります。')}</span>
   </label>
-  <label class="field">{t('Go のビルドの対象（GOOS/GOARCH）')}
-    <input class="mono" bind:value={f.goTarget} placeholder="linux/amd64" />
+  <label class="field">{t('Go のビルドの対象（GOOS/GOARCH。カンマで区切って複数書けます）')}
+    <input class="mono" bind:value={f.goTarget} placeholder="linux/amd64, windows/amd64" />
   </label>
   {#if !goTargetOk}<span class="small bad-text">{t('GOOS/GOARCH の形で入れてください（例: linux/amd64）')}</span>{/if}
+  <label class="field">{t('Go のビルドタグ（go build -tags に渡すもの。カンマで区切る）')}
+    <input class="mono" bind:value={f.goTags} placeholder="openssl, pcre2" />
+  </label>
+  {#if !goTagsOk}<span class="small bad-text">{t('タグには英数字と _ . - だけが使えます')}</span>{/if}
   <label class="field">{t('Go のビルドする main パッケージ（1 行に 1 つ。go.mod からの相対パス）')}
     <textarea rows="2" class="mono" bind:value={f.goPackages} placeholder="./cmd/zabbix_agent2"></textarea>
-    <span class="small muted">{t('workspace.toml に Go（[tools.go]）があれば、スキャンのときに go.mod の依存のうち、この対象でバイナリに入るものを go list で確かめ、入らないものの Finding を成果物に入らない扱いにします。対象の既定は linux/amd64、main パッケージの既定はモジュールのすべてです。')}</span>
+    <span class="small muted">{t('workspace.toml に Go（[tools.go]）があれば、スキャンのときに go.mod の依存のうち、どれかの対象でバイナリに入るものを go list で確かめ、どの対象でも入らないものの Finding を成果物に入らない扱いにします。対象の既定は linux/amd64、main パッケージの既定はモジュールのすべてです。')}</span>
   </label>
   <div class="row">
     <button type="button" onclick={test} disabled={probing || !f.forge || !f.path.trim()}>{probing ? t('確かめています…') : t('確かめる')}</button>

@@ -66,6 +66,7 @@ fn repo_json(ctx: &Context, p: &Project, a: &App, r: &dm_core::model::RepoDef) -
         "scan_exclude": r.scan_exclude,
         "go_target": r.go_target,
         "go_packages": r.go_packages,
+        "go_tags": r.go_tags,
         "remotes": r.remotes.iter().map(|m| json!({
             "name": m.name,
             "forge": m.forge,

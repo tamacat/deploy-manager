@@ -479,3 +479,20 @@ tamacat の Finding 330 件を、ツールが管理する clone の pom.xml / lo
 - 脆弱な関数を実際に呼んでいるか（govulncheck の到達性）は見ていない
 - 既定の main パッケージには、テストの道具（zabbix の cmd/mock_server など）も入る。成果物に入るものだけにするには `go_packages` を書く
 - Go のツールの確認は Windows の podman のラッパーだけ。PATH の Go では動かしていない
+
+## 22. Go のビルドの対象を複数に（2026-12-08）
+
+### 22.1 直したもの
+
+- 21 節では対象を 1 つ（既定 `linux/amd64`）しか書けなかった。zabbix 6.0 以降は Windows の agent2（agent2-binaries。タグ `openssl pcre2`）も配るので、Linux だけで見ると Windows だけが使うモジュールを「入らない」と誤る
+- ソースの `go_target` を並びにした（文字列 1 つも読める）。対象ごとに `go list -deps` でたどり、どれかで出てくるモジュールを `linked` にする。どれかの対象で失敗すれば、結果が欠けるので Finding を変えない
+- ソースの `go_tags` を `go list -tags=` に渡す
+- 結果の `go` は `targets`・`tags`。CLI の `scan run` は `linux/amd64 + windows/amd64 (-tags openssl,pcre2)` のように出す。ソースのダイアログで対象をカンマで区切って書き、タグの欄を足した
+
+### 22.2 確かめたこと（手元の写し）
+
+- Linux と Windows の 2 つの対象とビルドタグを書いてスキャンし直し、Linux だけのときに入らない側だった Windows 用のモジュールが、入る側になることを確かめた
+
+### 22.3 残したもの
+
+- 対象の OS ごとに違う成果物（Linux の RPM と Windows の zip）を、Finding の上では区別していない。どれかに入れば「入る」とする
