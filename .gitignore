@@ -7,3 +7,6 @@
 /apps/dm-gui/ui/node_modules/
 /apps/dm-gui/ui/dist/
 /apps/dm-gui/ui/.env.local
+
+# Claude Code の手元の設定
+/.claude/
