@@ -1,0 +1,2 @@
+# シェルスクリプトは Linux でも動くように、常に LF
+*.sh text eol=lf

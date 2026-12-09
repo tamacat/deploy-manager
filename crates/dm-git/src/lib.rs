@@ -609,7 +609,7 @@ pub fn tree_names(tool: &Tool, repo: &Path, rev: &str, dir: &str) -> Result<Vec<
 
 /// `rev` の時点の `dir`（リポジトリからの相対パス。空なら全体）の中身を `dest` に書き出す。
 /// 一時的なインデックス（`GIT_INDEX_FILE`）を使うので、リポジトリのインデックスと作業ツリーは変えない。
-/// `dest` は作り直す。
+/// `dest` は作り直す。改行は変えない（`core.autocrlf` の設定によらず、コミットの中身のまま書き出す）。
 pub fn export_dir(tool: &Tool, repo: &Path, rev: &str, dir: &str, dest: &Path) -> Result<()> {
     let dir = dir.trim_matches('/');
     if rev.starts_with('-') || dir.split('/').any(|s| s == "..") {
@@ -623,7 +623,7 @@ pub fn export_dir(tool: &Tool, repo: &Path, rev: &str, dir: &str, dest: &Path) -
     let tree = if dir.is_empty() { rev.to_string() } else { format!("{rev}:{dir}") };
     let prefix = format!("--prefix={}/", dest.to_string_lossy().replace('\\', "/").trim_end_matches('/'));
     let out = git(&t, Some(repo), &["read-tree", &tree])
-        .and_then(|_| git(&t, Some(repo), &["checkout-index", "-a", "-f", &prefix]));
+        .and_then(|_| git(&t, Some(repo), &["-c", "core.autocrlf=false", "checkout-index", "-a", "-f", &prefix]));
     let _ = std::fs::remove_file(&index);
     out.map(|_| ())
 }
