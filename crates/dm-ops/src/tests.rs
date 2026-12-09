@@ -2007,7 +2007,11 @@ fn vex_scoped_to_line_and_component() {
     };
     run(&c, "system.create", pj(json!({ "system": "agent" })));
     run(&c, "forge.create", pj(json!({ "forge": "local", "kind": "generic", "base_url": "file:///nowhere" })));
-    run(&c, "source.create", pj(json!({ "system": "agent", "source": "agent", "forge": "local", "path": "agent.git" })));
+    run(
+        &c,
+        "source.create",
+        pj(json!({ "system": "agent", "source": "agent", "forge": "local", "path": "agent.git" })),
+    );
     for (l, b) in [("1.0", "v5"), ("2.0", "v6")] {
         run(&c, "line.create", pj(json!({ "system": "agent", "line": l, "source": "agent", "branch": b })));
     }
