@@ -303,4 +303,10 @@ cargo test -p dm-ops -- --ignored real_image_build
 bash scripts/check-deps.sh
 ```
 
+GitHub Actions の CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）は、master への push・PR・毎週月曜に、次を実行します。
+
+- ルートの workspace: 書式、clippy（警告をエラーに）、テスト（Linux と Windows）
+- GUI: 訳の確認、画面のビルド、clippy（Linux）
+- 依存の検査（`scripts/check-deps.sh`）。毎週の実行で、依存を変えていなくても新しく出た勧告に気づけます
+
 依存クレートを追加するときは、理由を docs に残してください（[ADR-0001](docs/adr/0001-implementation-language.md)、[ADR-0002](docs/adr/0002-external-tools-as-subprocess.md)）。

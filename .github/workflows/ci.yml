@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  # 毎週。依存を変えていなくても、新しく出た勧告を見つける
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # CLI・MCP・ライブラリ（ルートの Cargo workspace）
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust（stable）
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - name: テストが作る git のコミットの名前
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.invalid
+          git config --global init.defaultBranch main
+      - name: 書式
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: テスト
+        run: cargo test --workspace --locked
+
+  # GUI（apps/dm-gui は別の Cargo workspace。画面は Svelte）
+  gui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/dm-gui/ui/package-lock.json
+      - name: Tauri のビルドに要るもの
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+      - name: Rust（stable）
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+      - name: 画面の依存
+        working-directory: apps/dm-gui/ui
+        run: npm ci --no-fund
+      - name: 訳（日本語と英語のキーが揃っているか）
+        working-directory: apps/dm-gui/ui
+        run: npm run i18n:check
+      - name: 画面のビルド
+        working-directory: apps/dm-gui/ui
+        run: npm run build
+      - name: clippy
+        working-directory: apps/dm-gui
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+  # 依存の検査（cargo audit・cargo deny・npm audit）。scripts/check-deps.sh と同じ
+  deps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: cargo-audit と cargo-deny
+        run: cargo install --locked cargo-audit cargo-deny
+      - name: 依存の検査
+        run: sh scripts/check-deps.sh
