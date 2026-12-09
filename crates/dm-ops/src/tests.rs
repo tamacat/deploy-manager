@@ -988,7 +988,8 @@ fn publish_gates() {
     assert!(std::process::Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).status().unwrap().success());
     for env in ["dev", "test", "stage", "prod"] {
         let f = root.join(format!("billing/systems/web-api/deploy/{env}.toml"));
-        let text = std::fs::read_to_string(&f).unwrap().replace(
+        // Windows で core.autocrlf=true なら、例のファイルは CRLF で取り出される
+        let text = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n").replace(
             "path = \"billing-web-api-delivery\"\n",
             &format!("path = \"billing-web-api-delivery\"\nurl = \"{}\"\n", file_url(&bare)),
         );
