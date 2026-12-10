@@ -5,5 +5,5 @@ envs = ["dev", "prod"]
 [[source]]
 id = "batch"
 remotes = [
-  { name = "origin", forge = "azdo-main", path = "billing/_git/batch", primary = true },
+  { name = "origin", forge = "dev-git", path = "batch", primary = true },
 ]

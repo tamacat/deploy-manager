@@ -245,9 +245,9 @@ forge の `auth.method` が `entra` / `sigv4` / `token` / `pat` のとき、push
 `git-credential`（既定）と `ssh` はユーザーの git の設定に従います。
 
 ```powershell
-dm -p billing auth status
-dm -p billing auth login --cloud azure-corp                # 人のみ。デバイスコードをブラウザで入力する
-dm -p billing change review --system web-api --change CR-…    # 提案のブランチを push してレビュー用 PR を作る
+dm -p myproj auth status
+dm -p myproj auth login --cloud <cloud-id>                 # 人のみ。デバイスコードをブラウザで入力する
+dm -p myproj change review --system web-api --change CR-…    # 提案のブランチを push してレビュー用 PR を作る
 ```
 
 - `envs/<env>.toml` の `approval_sources = ["forge-pr"]` で、レビュー用 PR の承認（作成者・提案者を除き、提案のコミットに対するもの）を承認数に数えます。既定は `["signed-commit"]`（署名付き承認）です。

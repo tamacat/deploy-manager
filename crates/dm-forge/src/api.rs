@@ -602,7 +602,7 @@ mod tests {
         ForgeFile {
             kind,
             description: None,
-            base_url: Some("https://dev.azure.com/example-org".into()),
+            base_url: Some("https://azure-devops.example.invalid/example-org".into()),
             region: Some("ap-northeast-1".into()),
             api_url: Some(api.into()),
             auth: Default::default(),
@@ -727,7 +727,7 @@ mod tests {
         let http = Client::new(Vec::<String>::new());
         let cred = Credential::Basic { user: String::new(), password: Secret::new("pat") };
         let pr = create_pull_request(&http, &f, "billing/_git/web-api", &cred, &new_pr()).unwrap();
-        assert_eq!(pr.url, "https://dev.azure.com/example-org/billing/_git/web-api/pullrequest/12");
+        assert_eq!(pr.url, "https://azure-devops.example.invalid/example-org/billing/_git/web-api/pullrequest/12");
         let pr = get_pull_request(&http, &f, "billing/_git/web-api", &cred, "12").unwrap();
         assert_eq!(pr.state, PrState::Merged);
         assert_eq!(pr.approvals.len(), 1);

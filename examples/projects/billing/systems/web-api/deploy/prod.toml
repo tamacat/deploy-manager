@@ -1,7 +1,7 @@
 description = "本番は署名付きタグで反映"
 
 [git]
-forge = "codecommit-tokyo"
+forge = "delivery-git"
 path = "billing-web-api-delivery"
 mode = "tag"
 tag_pattern = "web-api/{date}-{seq}"

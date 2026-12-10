@@ -6,7 +6,7 @@ id = "api"
 branch = "main"
 updater = "maven"
 remotes = [
-  { name = "origin", forge = "azdo-main", path = "billing/_git/web-api", primary = true },
+  { name = "origin", forge = "dev-git", path = "web-api", primary = true },
 ]
 # 更新アダプタ（maven = dependency-auto-update-tool）の設定
 [source.update]

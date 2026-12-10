@@ -1,4 +1,0 @@
-# 開発（CI）側: Azure DevOps (Azure Repos + Azure Pipelines)
-kind = "azure-devops"
-base_url = "https://dev.azure.com/example-org"
-auth = { method = "entra", cloud = "azure-corp" }

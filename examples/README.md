@@ -5,12 +5,14 @@ deploy-manager の動作確認用のサンプルです。3 つのプロジェク
 ```
 examples/
   workspace.toml          ワークスペース（相対パスはこのディレクトリから解決）
-  projects/billing/       管理リポジトリの例（Azure DevOps で開発、CodeCommit へ反映）
-  projects/portal/        管理リポジトリの例（GitHub）
+  projects/billing/       管理リポジトリの例（開発用と反映用で git を分ける。どちらも手元の汎用 git）
+  projects/portal/        管理リポジトリの例（手元の汎用 git）
   projects/tamacat/       管理リポジトリの例（GitHub の tamacat の OSS。環境なし、系列と成果物）
   sources/                システムのソースの代わり（local_repos で作業コピーとして指定）
   state/                  実行すると作られる（clone、スキャン結果、監査ログ）。git では管理しない
 ```
+
+`billing`・`portal` の接続先（`forges/`）は、どれも手元のパス（`file:///srv/git/...`）を指す `generic` です。外部のサービスには接続しません。テストもこの例を使うため、自分の管理外のホストやリポジトリを書かないでください。
 
 `sources/` の依存は、スキャンの動作を確かめるため、**既知の脆弱性がある古い版を意図的に指定しています**。実際のアプリでは使わないでください。
 
@@ -30,13 +32,13 @@ cargo run -p dm-cli -- -p billing finding list
 ## 依存の更新と反映（P1a）
 
 `examples/projects/` は git リポジトリではないため、`change.*` / `publish.run` はそのままでは使えません（ChangeRequest・承認・台帳をコミットで記録するため）。
-試すときは `projects/billing` を別の場所にコピーして `git init` し、`systems/web-api/deploy/*.toml` の `[git]`（反映先の CodeCommit のリポジトリ）を、
-手元の bare リポジトリを指す `generic` の forge（例: `forges/local.toml` に `kind = "generic"`、`base_url = "<bare リポジトリの親ディレクトリ>"`）に向けてください。
+試すときは `projects/billing` を別の場所にコピーして `git init` し、反映用の forge（`forges/delivery-git.toml`）の `base_url` を、
+手元の bare リポジトリの親ディレクトリに向けてください。
 本番（`prod`）とステージング（`stage`）は承認が必要です。承認者の公開鍵を管理リポジトリ直下の `allowed_signers` に書きます。
 
 ## 認証（P1b）
 
-`billing` は Azure DevOps（Entra ID）と CodeCommit（IAM Identity Center）の例です。`clouds/` の ID・URL はすべてダミーなので、実際に使うときは自分の組織の値に置き換えてください。
+例の forge は認証の要らない手元の git なので、Azure DevOps（Entra ID）や CodeCommit（IAM Identity Center）の認証は、自分のプロジェクトに `clouds/` と forge の `auth` を書いて使います（[README](../README.md) の「認証と PR」、[設計](../docs/design.md) 6.3）。
 
 ```powershell
 cargo run -p dm-cli -- -p billing auth status

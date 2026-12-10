@@ -1,5 +1,5 @@
 # 請求システムの管理リポジトリ（サンプル）
 id = "billing"
 name = "請求システム"
-description = "Azure DevOps で開発し、CD 用に AWS CodeCommit へ反映する構成の例"
+description = "開発用と反映用で git のホスティングを分ける構成の例（どちらも手元の汎用 git。外部には接続しない）"
 environments = ["dev", "test", "stage", "prod"]

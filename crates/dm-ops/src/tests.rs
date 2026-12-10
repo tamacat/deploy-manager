@@ -64,8 +64,13 @@ fn lists_and_validates_all_projects() {
         assert_eq!(v["ok"], true, "{v}");
     }
     let show = run(&c, "project.show", json!({ "project": "billing" }));
-    let kinds: Vec<&str> = show["forges"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["azure-devops", "codecommit"]);
+    let forges: Vec<(&str, &str)> = show["forges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["id"].as_str().unwrap(), f["kind"].as_str().unwrap()))
+        .collect();
+    assert_eq!(forges, [("delivery-git", "generic"), ("dev-git", "generic")]);
 }
 
 /// 環境の無いプロジェクト（tamacat）の系列と成果物。系列を書かない システムはリポジトリごとの系列を持つ。
@@ -102,13 +107,7 @@ fn resolves_remotes_across_forges() {
     let c = ctx("repo", Channel::Cli);
     let repos = run(&c, "repo.list", json!({ "project": "billing", "system": "web-api" }));
     let urls: Vec<&str> = repos.as_array().unwrap().iter().map(|r| r["remotes"][0]["url"].as_str().unwrap()).collect();
-    assert_eq!(
-        urls,
-        [
-            "https://dev.azure.com/example-org/billing/_git/web-api",
-            "https://git-codecommit.ap-northeast-1.amazonaws.com/v1/repos/billing-web-api-delivery",
-        ]
-    );
+    assert_eq!(urls, ["file:///srv/git/billing/web-api", "file:///srv/git/delivery/billing-web-api-delivery",]);
     let api = &repos[0];
     assert_eq!(api["checkout"]["managed"], false);
     assert_eq!(api["checkout"]["exists"], true);
@@ -821,13 +820,13 @@ fn configures_lines_artifacts_and_stores() {
         &c,
         "line.update",
         pj(
-            json!({ "system": "app", "line": "2.0", "upstream_name": "zabbix", "upstream_path": "sources/zabbix-{version}", "upstream_source": "https://github.com/zabbix/zabbix.git" }),
+            json!({ "system": "app", "line": "2.0", "upstream_name": "zabbix", "upstream_path": "sources/zabbix-{version}", "upstream_source": "https://git.example.invalid/upstream/zabbix.git" }),
         ),
     );
     assert_eq!(v["changed"], json!(["upstream"]), "{v}");
     let sys = read("systems/app/system.toml");
     assert!(
-        sys.contains("upstream = [{ name = \"zabbix\", path = \"sources/zabbix-{version}\", source = \"https://github.com/zabbix/zabbix.git\" }]"),
+        sys.contains("upstream = [{ name = \"zabbix\", path = \"sources/zabbix-{version}\", source = \"https://git.example.invalid/upstream/zabbix.git\" }]"),
         "{sys}"
     );
     run(
@@ -888,19 +887,16 @@ fn shows_project_structure() {
     assert_eq!(step("lines")["state"], "optional", "billing は系列を書いていない");
     assert!(step("repos")["detail"].as_str().unwrap().contains("取得済み 0 / 3"), "{}", step("repos"));
     assert_eq!(v["summary"]["systems"], 2);
-    let forge = v["connections"]["forges"].as_array().unwrap().iter().find(|f| f["id"] == "codecommit-tokyo").unwrap();
+    let forge = v["connections"]["forges"].as_array().unwrap().iter().find(|f| f["id"] == "delivery-git").unwrap();
     assert_eq!(
         forge["used_by"],
         json!([{ "system": "web-api", "repo": "billing-web-api-delivery", "remote": "origin" }])
     );
-    assert_eq!(forge["cloud"], "aws-prod");
-    let cloud = v["connections"]["clouds"].as_array().unwrap().iter().find(|c| c["id"] == "aws-prod").unwrap();
-    assert_eq!(cloud["used_by"], json!(["codecommit-tokyo"]));
     let api = v["systems"].as_array().unwrap().iter().find(|a| a["id"] == "web-api").unwrap();
     assert_eq!(api["sources"].as_array().unwrap().len(), 1, "{}", api["sources"]);
     let delivery =
         api["deploy_repos"].as_array().unwrap().iter().find(|r| r["id"] == "billing-web-api-delivery").unwrap();
-    assert!(delivery["remotes"][0]["url"].as_str().unwrap().contains("git-codecommit.ap-northeast-1"));
+    assert_eq!(delivery["remotes"][0]["url"], "file:///srv/git/delivery/billing-web-api-delivery");
     assert_eq!(api["deployments"].as_array().unwrap().len(), 4);
 
     // 環境の無いプロジェクトは「使わない」。管理リポジトリが git なら、その状態を返す
@@ -989,10 +985,12 @@ fn publish_gates() {
     for env in ["dev", "test", "stage", "prod"] {
         let f = root.join(format!("billing/systems/web-api/deploy/{env}.toml"));
         // Windows で core.autocrlf=true なら、例のファイルは CRLF で取り出される
-        let text = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n").replace(
+        let before = std::fs::read_to_string(&f).unwrap().replace("\r\n", "\n");
+        let text = before.replace(
             "path = \"billing-web-api-delivery\"\n",
             &format!("path = \"billing-web-api-delivery\"\nurl = \"{}\"\n", file_url(&bare)),
         );
+        assert_ne!(text, before, "{env}: 反映先を手元の bare リポジトリに書き換えられない");
         std::fs::write(&f, text).unwrap();
     }
     let base = json!({ "project": "billing", "system": "web-api", "change": cr, "dry_run": true });

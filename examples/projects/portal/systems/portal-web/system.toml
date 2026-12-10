@@ -3,5 +3,5 @@ name = "ポータル Web"
 [[source]]
 id = "web"
 remotes = [
-  { name = "origin", forge = "github", path = "example-org/portal-web", primary = true },
+  { name = "origin", forge = "local-git", path = "portal-web", primary = true },
 ]

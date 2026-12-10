@@ -1,0 +1,3 @@
+kind = "generic"
+description = "git（サンプル。手元のパスを指し、外部には接続しない）"
+base_url = "file:///srv/git/portal"

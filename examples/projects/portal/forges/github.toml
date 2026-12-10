@@ -1,5 +1,0 @@
-kind = "github"
-# PR の作成・承認の取得には API のトークンが要る。CI では GITHUB_TOKEN などを env で渡す。
-# 手元では git の資格情報（git credential fill。Git Credential Manager など）を使う。GitHub App は未対応
-auth = { method = "git-credential" }
-# auth = { method = "token", env = "GITHUB_TOKEN" }
