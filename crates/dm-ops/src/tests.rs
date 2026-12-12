@@ -193,6 +193,66 @@ fn initializes_a_project() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// 既にある管理リポジトリ（別の場所で作って clone したもの）を登録する。リモートには接続しない
+#[test]
+fn registers_an_existing_project() {
+    use std::process::Command;
+    let mut c = ctx("register", Channel::Cli);
+    let dir = c.ws.state_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    let ws_file = dir.join("workspace.toml");
+    std::fs::write(&ws_file, "# 手で書いたコメント\nlang = \"ja\"\n").unwrap();
+    c.ws = Workspace::load(&ws_file).unwrap();
+    // 別の人の手元: 管理リポジトリを作る（登録はしない）
+    let out = run(
+        &c,
+        "project.init",
+        json!({ "id": "shared", "path": "origin/shared", "environments": "dev,prod", "no_register": true }),
+    );
+    assert_eq!(out["registered"], false);
+    let origin = dir.join("origin/shared");
+    let git = |cwd: &Path, args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(cwd).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    if out["management"]["commit"].is_null() {
+        for (k, v) in [("user.email", "a@example.invalid"), ("user.name", "a"), ("commit.gpgsign", "false")] {
+            git(&origin, &["config", k, v]);
+        }
+        git(&origin, &["commit", "-q", "-m", "init"]);
+    }
+    // 自分の手元: clone して登録する
+    git(&dir, &["clone", "-q", &origin.to_string_lossy(), "mine"]);
+
+    // project.toml の無い場所・ID の違いは登録しない
+    assert!(execute(&c, "project.register", &json!({ "path": "origin" })).is_err());
+    assert!(execute(&c, "project.register", &json!({ "path": "mine", "id": "other" })).is_err());
+    let before = std::fs::read_to_string(&ws_file).unwrap();
+    assert!(!before.contains("[[project]]"), "失敗したら workspace.toml を変えない");
+
+    let v = run(&c, "project.register", json!({ "path": "mine" }));
+    assert_eq!((v["project"].as_str(), v["registered"].as_bool()), (Some("shared"), Some(true)), "{v}");
+    assert_eq!(v["management"]["git"], true, "{v}");
+    assert!(v["management"]["commit"].as_str().is_some_and(|s| s.len() == 40), "{v}");
+    assert!(v["management"]["origin"].as_str().unwrap().contains("shared"), "{v}");
+    assert_eq!(v["errors"], 0, "{v}");
+    let text = std::fs::read_to_string(&ws_file).unwrap();
+    assert!(text.starts_with("# 手で書いたコメント\nlang = \"ja\"\n"), "{text}");
+    c.ws = Workspace::load(&ws_file).unwrap();
+    let list = run(&c, "project.list", json!({}));
+    assert_eq!(list[0]["id"], "shared", "{list}");
+    assert!(list[0].get("load_error").is_none(), "{list}");
+
+    // 同じ ID・同じ場所は 2 度登録しない
+    assert!(execute(&c, "project.register", &json!({ "path": "mine" })).is_err());
+    let t = dir.join("mine/project.toml");
+    let s = std::fs::read_to_string(&t).unwrap().replace("id = \"shared\"", "id = \"renamed\"");
+    std::fs::write(&t, s).unwrap();
+    let err = execute(&c, "project.register", &json!({ "path": "mine" })).unwrap_err();
+    assert!(err.message.contains("shared"), "{err}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// 設定の操作（S2）: プロジェクトの作成（git にする）、設定の変更、システムの追加・変更・削除。
 /// コメントを残して書き換え、操作ごとにコミットする。
 #[test]

@@ -20,6 +20,7 @@
 | v0.10 | 2026-12-04 | M2（検査と更新の履歴）を実装し、結果を追記（12.7）。`inventory.check` / `inventory.diff` / `inventory.history`。日時ごとのスナップショットを全体の状態として保存する |
 | v0.11 | 2026-12-05 | M3（観測を中心にした GUI）を実装し、結果を追記（12.7）。状態・系列の詳細・検査・変化の画面。ナビゲーションを観測・更新・その他に分けた |
 | v0.12 | 2026-12-05 | M4（系列ごとの更新、既存の PR の取り込み、上流の版の検出）を実装し、結果を追記（12.7）。`change.propose` の `line`、`change.adopt`、`upstream` の `source`・`source_tag`・`track` |
+| v0.32 | 2026-12-12 | 既にある管理リポジトリを登録する `project.register` を足した。clone した管理リポジトリの `project.toml` の id で `workspace.toml` に登録する（ID・場所の重複は断る。読むのは手元のファイルと git だけ）。画面はサイドバーの「既にある管理リポジトリを登録」 |
 | v0.31 | 2026-12-08 | Go のビルドの対象を複数書けるようにした（[計画の立て直し](review/2026-12-05-plan-reset.md) 22 節）。ソースの `go_target` は 1 つでも並びでもよく、どれかの対象でバイナリに入るモジュールを `linked` にする。ビルドタグ（`go_tags`）を `go list -tags` に渡す。結果の `go` は `targets`・`tags` |
 | v0.30 | 2026-12-08 | Go の依存がバイナリに入るかを確かめるようにした（[計画の立て直し](review/2026-12-05-plan-reset.md) 21 節）。ワークスペースに Go（`[tools.go]`）があれば、go.mod ごとに main パッケージから `go list -deps` でたどり、ビルドの対象（ソースの `go_target`。既定 `linux/amd64`）で出てこないモジュールの Finding を範囲 `not-linked`（成果物に入らない）にする。main パッケージはソースの `go_packages`（既定はモジュールのすべて）。系列のブランチはモジュールのディレクトリを一時的なインデックスで取り出す。結果はスキャンの入力ごとの `go` |
 | v0.29 | 2026-12-08 | VEX を系列・部品ごとに記録できるようにした（[計画の立て直し](review/2026-12-05-plan-reset.md) 20 節）。`vex.add` に `line` と `component`（OpenVEX の `products` と `subcomponents`）。判断は CLI の `--ignore` に渡さず、dm が Finding に当てはめる（範囲の狭いもの、同じなら新しいもの）。`finding.list` に `hide_vex_resolved` と `vex_resolved`、Finding に `vex`。対応不要としたものは更新の提案から外す。画面の Finding に判断の表示と記録のダイアログ |
@@ -700,7 +701,7 @@ apply    → ブランチ作成、コミット、（設定により）push と P
 |---|---|
 | クレート | `dm-core`、`dm-config`、`dm-exec`、`dm-scan`、`dm-git`、`dm-forge`、`dm-ops`、`dm-cli`（`dm`）、`dm-mcp` |
 | 外部の依存クレート | serde、serde_json、toml、sha2 のみ（間接依存を含め 25 クレート） |
-| 操作（`dm-ops`） | `workspace.show`、`project.list/show/validate/init`、`app.list/show`、`env.list`、`repo.list/sync/log`、`scan.run`、`finding.list/show/summary`、`config.show/check`、`diff.env`、`audit.verify`（`project.init` は人のみ。MCP には出さない） |
+| 操作（`dm-ops`） | `workspace.show`、`project.list/show/validate/init/register`、`app.list/show`、`env.list`、`repo.list/sync/log`、`scan.run`、`finding.list/show/summary`、`config.show/check`、`diff.env`、`audit.verify`（`project.init` は人のみ。MCP には出さない） |
 | Forge | 全種類の URL 組み立てと capability の表。使えるのは `git` のみ（API 連携は P1） |
 | git | system git。ツールが管理する clone の clone / fetch / fast-forward。`local_repos` で指定した作業コピーは読み取りのみ |
 | 監査ログ | すべての操作を `state/projects/<project>/audit.jsonl`（プロジェクト外の操作は `state/audit.jsonl`）にハッシュチェーンで記録 |

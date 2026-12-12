@@ -15,6 +15,7 @@
   import Timeline from './views/Timeline.svelte';
   import Structure from './views/Structure.svelte';
   import ProjectCreate from './components/ProjectCreate.svelte';
+  import ProjectRegister from './components/ProjectRegister.svelte';
   import SettingsDialog from './components/SettingsDialog.svelte';
   import { t } from './lib/i18n.js';
   import { applyPrefs } from './lib/prefs.svelte.js';
@@ -55,6 +56,7 @@
 
   let startError = $state(null);
   let creating = $state(false);
+  let registering = $state(false);
   let settings = $state(false);
 
   // 表示の設定（テーマ・言語・文字サイズ）を当てる
@@ -89,11 +91,12 @@
       <span>{t('プロジェクト')}</span>
       <select bind:value={ui.project} onchange={() => go('structure')} disabled={!ui.projects.length}>
         {#each ui.projects as p (p.id)}
-          <option value={p.id}>{t('{name}（{id}）', { name: p.name, id: p.id })}</option>
+          <option value={p.id}>{p.name ? t('{name}（{id}）', { name: p.name, id: p.id }) : p.id}</option>
         {/each}
       </select>
     </label>
     <button type="button" class="new-project" onclick={() => (creating = true)} disabled={!ui.session}>{t('＋ 新しいプロジェクト')}</button>
+    <button type="button" class="new-project" onclick={() => (registering = true)} disabled={!ui.session}>{t('＋ 既にある管理リポジトリを登録')}</button>
 
     <nav>
       {#each NAV as g, gi (gi)}
@@ -134,8 +137,11 @@
       <div class="start-error card">
         <div class="body">
           <h2>{t('プロジェクトがありません')}</h2>
-          <p class="muted">{t('はじめにプロジェクト（管理リポジトリ）を作ります。既にある管理リポジトリは workspace.toml に登録してください。')}</p>
-          <button type="button" class="primary" onclick={() => (creating = true)}>{t('新しいプロジェクトを作る')}</button>
+          <p class="muted">{t('はじめにプロジェクト（管理リポジトリ）を作るか、ほかの人が作って clone した管理リポジトリを登録します。')}</p>
+          <div class="row">
+            <button type="button" class="primary" onclick={() => (creating = true)}>{t('新しいプロジェクトを作る')}</button>
+            <button type="button" onclick={() => (registering = true)}>{t('既にある管理リポジトリを登録')}</button>
+          </div>
         </div>
       </div>
     {:else if ui.project}
@@ -184,6 +190,7 @@
 </div>
 
 <ProjectCreate bind:open={creating} />
+<ProjectRegister bind:open={registering} />
 <SettingsDialog bind:open={settings} />
 
 <svelte:window onkeydown={(e) => e.key === 'F5' && (e.preventDefault(), refresh())} />

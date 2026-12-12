@@ -65,6 +65,19 @@ pub fn all() -> Vec<Op> {
             handler: project_init,
         },
         Op {
+            name: "project.register",
+            summary: dm_core::text!("既にある管理リポジトリ（clone したものなど）をワークスペースに登録する", "Register an existing management repository (such as a clone) in the workspace").get(),
+            access: Access::LocalWrite,
+            ai: false,
+            input: || {
+                object(vec![
+                    string("path", dm_core::text!("管理リポジトリの場所（project.toml のあるディレクトリ。workspace.toml からの相対パスも可）", "Location of the management repository (the directory with project.toml; a path relative to workspace.toml is also allowed)").get(), true),
+                    string("id", dm_core::text!("プロジェクト ID（省略時は project.toml の id。指定したら project.toml の id と同じであること）", "Project ID (defaults to the id in project.toml; if given, it must match the id in project.toml)").get(), false),
+                ])
+            },
+            handler: project_register,
+        },
+        Op {
             name: "system.list",
             summary: dm_core::text!("プロジェクトのシステムの一覧", "List the systems of a project").get(),
             access: Access::Read,
@@ -486,27 +499,10 @@ fn project_init(ctx: &Context, input: &Value) -> Result<Value> {
         };
     }
 
-    let mut registered = false;
     if register {
-        let mut text = if ctx.ws.file.is_file() {
-            fs::read_to_string(&ctx.ws.file).map_err(|e| Error::io_at(&ctx.ws.file, e))?
-        } else {
-            String::new()
-        };
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(&format!(
-            "\n[[project]]\nid = {}\npath = {}\n",
-            toml_str(id),
-            toml_str(&root.to_string_lossy().replace('\\', "/"))
-        ));
-        if let Some(parent) = ctx.ws.file.parent() {
-            fs::create_dir_all(parent).map_err(|e| Error::io_at(parent, e))?;
-        }
-        fs::write(&ctx.ws.file, text).map_err(|e| Error::io_at(&ctx.ws.file, e))?;
-        registered = true;
+        append_project(ctx, id, &root)?;
     }
+    let registered = register;
     Ok(json!({
         "project": id,
         "path": root.display().to_string(),
@@ -514,6 +510,99 @@ fn project_init(ctx: &Context, input: &Value) -> Result<Value> {
         "registered": registered,
         "workspace": ctx.ws.file.display().to_string(),
         "management": git,
+    }))
+}
+
+/// workspace.toml の末尾に `[[project]]` を足す（ほかの内容とコメントはそのまま）。
+fn append_project(ctx: &Context, id: &str, root: &std::path::Path) -> Result<()> {
+    let toml_str = |s: &str| toml::Value::String(s.to_string()).to_string();
+    let mut text = if ctx.ws.file.is_file() {
+        fs::read_to_string(&ctx.ws.file).map_err(|e| Error::io_at(&ctx.ws.file, e))?
+    } else {
+        String::new()
+    };
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&format!(
+        "\n[[project]]\nid = {}\npath = {}\n",
+        toml_str(id),
+        toml_str(&root.to_string_lossy().replace('\\', "/"))
+    ));
+    if let Some(parent) = ctx.ws.file.parent() {
+        fs::create_dir_all(parent).map_err(|e| Error::io_at(parent, e))?;
+    }
+    fs::write(&ctx.ws.file, text).map_err(|e| Error::io_at(&ctx.ws.file, e))
+}
+
+/// 既にある管理リポジトリを登録する。読むのは手元のファイルと git だけ（リモートには接続しない）
+fn project_register(ctx: &Context, input: &Value) -> Result<Value> {
+    let path_input = req(input, "path")?;
+    let root = ctx.ws.resolve(path_input);
+    if !root.join("project.toml").is_file() {
+        return Err(Error::invalid(dm_core::tr!(
+            "{} に project.toml がありません（管理リポジトリを clone した場所を指定してください）",
+            "{} has no project.toml (specify where the management repository was cloned)",
+            root.display()
+        )));
+    }
+    let p = Project::load(&root)?;
+    let id = p.id().to_string();
+    if let Some(want) = opt(input, "id")
+        && want != id
+    {
+        return Err(Error::invalid(dm_core::tr!(
+            "指定した ID {want} と project.toml の id {id} が違います",
+            "The given ID {want} differs from the id {id} in project.toml"
+        )));
+    }
+    if !dm_core::id::is_valid_id(&id) {
+        return Err(Error::invalid(dm_core::tr!(
+            "プロジェクト ID {id:?} は使えません（英小文字・数字・-・_）",
+            "Project ID {id:?} cannot be used (lowercase letters, digits, -, _)"
+        )));
+    }
+    if ctx.ws.entry(&id).is_ok() {
+        return Err(Error::invalid(dm_core::tr!(
+            "プロジェクト {id} は既に登録されています",
+            "Project {id} is already registered"
+        )));
+    }
+    for e in &ctx.ws.def.projects {
+        let other = ctx.ws.resolve(&e.path);
+        if fs::canonicalize(&other).ok().map(dm_core::project::strip_verbatim).as_deref() == Some(p.root.as_path()) {
+            return Err(Error::invalid(dm_core::tr!(
+                "{} は既にプロジェクト {} として登録されています",
+                "{} is already registered as project {}",
+                p.root.display(),
+                e.id
+            )));
+        }
+    }
+    let tool = git_tool(ctx);
+    let is_git = dm_git::is_work_tree(&tool, &p.root);
+    let management = if is_git {
+        let head = dm_git::head(&tool, &p.root).ok();
+        let origin = dm_git::git(&tool, Some(&p.root), &["remote", "get-url", "origin"])
+            .ok()
+            .map(|u| dm_forge::redact_url(u.trim()));
+        json!({ "git": true, "branch": head.as_ref().and_then(|h| h.branch.clone()),
+                "commit": head.map(|h| h.commit), "origin": origin })
+    } else {
+        json!({ "git": false })
+    };
+    append_project(ctx, &id, &p.root)?;
+    let errors = p.issues.iter().filter(|i| i.level == "error").count();
+    Ok(json!({
+        "project": id,
+        "name": p.def.name,
+        "path": p.root.display().to_string(),
+        "registered": true,
+        "workspace": ctx.ws.file.display().to_string(),
+        "management": management,
+        "systems": p.apps.len(),
+        "errors": errors,
+        "warnings": p.issues.len() - errors,
     }))
 }
 

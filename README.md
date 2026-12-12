@@ -59,6 +59,9 @@ dm --help
 
 ```powershell
 dm project init --id myproj --path C:/work/dm/myproj-mgmt --name "マイプロジェクト"
+# ほかの人が作った管理リポジトリは、git で clone してから登録する（ID は project.toml から読む。リモートには接続しない）
+git clone <管理リポジトリの URL> C:/work/dm/billing-mgmt
+dm project register --path C:/work/dm/billing-mgmt
 dm -p myproj project update --description "説明"
 dm -p myproj system create --system web-api --name "請求 API" --envs dev,prod   # 省略時はプロジェクトの全環境
 dm -p myproj system update --system web-api --envs ""                         # 空でプロジェクトの全環境に戻す
